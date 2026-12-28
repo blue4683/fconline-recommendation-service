@@ -43,6 +43,7 @@
 - [카드 상세 조회 agent-card.v1](agent-card-contract.md)
 - [GK 우선 다요소 목적](mf3-gk-priority-objective.md)
 - [능력치 점수 목적(실험)](stat-score-objective.md)
+- [골키퍼 급여 배분과 팀컬러 표시](gk-concession-team-color.md)
 - [다요소 설계(초안)](multi-factor-performance-design.md)
 - [선호 평가](multi-factor-preference-evaluation.md)
 

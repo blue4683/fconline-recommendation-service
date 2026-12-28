@@ -85,6 +85,7 @@ _CLAUSE = re.compile(
 )
 _TOKEN = re.compile(r"\S+")
 _SHOWN_LENGTH = 60
+INPUT_EXAMPLE = "예: 예산 1조, 리버풀, 4-2-3-1, 8강"
 
 
 def interpret(field, text):
@@ -322,7 +323,7 @@ def _unrecognized(original, start, end):
         shown = shown[:_SHOWN_LENGTH] + "…"
     return (
         f"지원하지 않는 조건이거나 해석할 수 없는 표현입니다: '{shown}'. "
-        "정형 조건문으로 다시 입력해 주세요."
+        f"정형 조건문으로 다시 입력해 주세요. {INPUT_EXAMPLE}"
     )
 
 

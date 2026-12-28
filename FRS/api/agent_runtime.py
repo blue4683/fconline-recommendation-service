@@ -23,8 +23,9 @@ from FRS.agent.material import (
     generate_synthetic_material,
 )
 from FRS.agent.mongo_material import MongoObservedMaterial
-from FRS.agent.ollama_selection import OllamaIDSelector, selector_spec
+from FRS.agent.ollama_selection import selector_spec
 from FRS.agent.ollama_transport import LOCAL_ORIGIN
+from FRS.agent.quote_extraction import OllamaQuoteExtractor, quote_spec
 from FRS.agent.real_material import RUN_ID_PATTERN, ObservedMaterial
 from FRS.agent.rule_selection import RuleIDSelector
 from FRS.api.agent_contract import WireModel
@@ -257,6 +258,8 @@ class AgentService:
     _metadata: bytes = field(init=False, repr=False)
     objective: MultiFactorObjective | None = None
     objective_reason: str | None = "not_configured"
+    # 규칙이 읽지 못한 문장만 받는다. None이면 모델 경로가 없다.
+    quote_extractor: object | None = None
 
     def __post_init__(self):
         if self.objective is None:
@@ -281,8 +284,14 @@ class AgentService:
             raise ValueError("검증 가능한 자료 모드별 서비스 설정이 필요합니다.")
         if not callable(getattr(self.selector, "select", None)):
             raise ValueError("명시한 조건 추출기가 필요합니다.")
+        if self.quote_extractor is not None and not callable(
+            getattr(self.quote_extractor, "extract_quotes", None)
+        ):
+            raise ValueError("명시한 인용 추출기가 필요합니다.")
         if self.settings.selector == "rule" and (
-            type(self.selector) is not RuleIDSelector or self.verification is not None
+            type(self.selector) is not RuleIDSelector
+            or self.verification is not None
+            or self.quote_extractor is not None
         ):
             raise ValueError("규칙 선택기는 모델과 검증 기록을 쓰지 않습니다.")
         if self.settings.data_mode == "synthetic":
@@ -347,7 +356,9 @@ class AgentService:
         return SelectionProvenance(
             self.verification.model,
             self.verification.digest,
-            selector_spec()["selector_version"],
+            selector_spec()["selector_version"]
+            if self.quote_extractor is None
+            else quote_spec()["quote_version"],
         )
 
     def objectives(self):
@@ -438,13 +449,16 @@ def build_service(
         settings.data_mode,
     )
     rule = settings.selector == "rule"
+    # 정형 문장은 ollama 설정에서도 규칙이 처리한다. 모델은 인용 추출에만 쓴다.
+    extractor = None if rule else OllamaQuoteExtractor(settings.model)
     service = AgentService(
         settings,
         material,
-        RuleIDSelector() if rule else OllamaIDSelector(settings.model),
+        RuleIDSelector(),
         None,
         objective=objective,
         objective_reason=reason,
+        quote_extractor=extractor,
     )
     # 규칙 선택기는 시작할 때 모델 상태를 묻지 않는다.
     if rule or service.health(clock())["reason"] == "data_expired":
@@ -467,4 +481,5 @@ def build_service(
         verified,
         objective=objective,
         objective_reason=reason,
+        quote_extractor=extractor,
     )

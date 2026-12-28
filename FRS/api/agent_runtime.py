@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 import httpx2
 from dotenv import load_dotenv
 from pydantic import AwareDatetime, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from FRS.agent.json_contract import strict_json
 from FRS.agent.material import (
@@ -159,7 +160,10 @@ class AgentSettings(WireModel):
     @model_validator(mode="after")
     def mode_inputs(self):
         if self.selector == "ollama" and self.model_digest is None:
-            raise ValueError("모델 선택기는 모델 digest를 명시해야 합니다.")
+            # 시작 로그가 빠진 변수를 가리킬 수 있게 오류 종류를 구분한다.
+            raise PydanticCustomError(
+                "model_digest_required", "모델 선택기는 모델 digest를 명시해야 합니다."
+            )
         if self.data_mode == "synthetic":
             if self.material_source != "file":
                 raise ValueError("합성 모드에서는 관측 DB 공급기를 사용할 수 없습니다.")

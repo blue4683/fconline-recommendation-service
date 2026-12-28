@@ -24,6 +24,14 @@ def no_network():
 
 
 @pytest.fixture(scope="module", autouse=True)
+def v1_acceptance():
+    """고정 cases.v1은 별칭을 받기 전 범위로 정한 정답이다. 현재 범위는 cases.v2로 확인한다."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("FRS.agent.candidates._CLUB_ALIASES", {})
+        yield
+
+
+@pytest.fixture(scope="module", autouse=True)
 def preflight_once():
     """사전 증명은 같은 합성 입력·사례에서 항상 같으므로 모듈에서 한 번만 계산한다.
 

@@ -131,8 +131,10 @@ def test_missing_field_schema_requires_empty_array_and_keeps_missing_reason(fiel
         decode_selection(original, registry, json.dumps(payload))
 
 
-def test_all_fixed_selection_cases_fit_their_bound_schema():
+def test_all_fixed_selection_cases_fit_their_bound_schema(monkeypatch):
     # 사전 정답은 그대로 사용한다. 대역 검증은 실제 모델 평가가 아니다.
+    # 고정 cases.v1은 별칭을 받기 전 범위의 정답이다.
+    monkeypatch.setattr("FRS.agent.candidates._CLUB_ALIASES", {})
     for case in load_cases():
         preparation = prepare_candidates(case.original)
         if preparation.issues:

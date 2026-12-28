@@ -25,6 +25,7 @@ from FRS.agent.mongo_material import MongoObservedMaterial
 from FRS.agent.ollama_selection import OllamaIDSelector, selector_spec
 from FRS.agent.ollama_transport import LOCAL_ORIGIN
 from FRS.agent.real_material import RUN_ID_PATTERN, ObservedMaterial
+from FRS.agent.rule_selection import RuleIDSelector
 from FRS.api.agent_contract import WireModel
 from FRS.api.agent_projection import SelectionProvenance
 from FRS.core.candidate_search.search import BatchSelection
@@ -42,6 +43,10 @@ from FRS.schema.models import DataStatus
 from FRS.schema.scope import ROOT
 
 HEALTH_SCHEMA = "agent-health.v2"
+HEALTH_SCHEMA_V3 = "agent-health.v3"
+# 후속 PR(웹이 v3를 받은 뒤)에서 아래 두 값을 "rule"과 True로 바꾼다.
+DEFAULT_SELECTOR = "ollama"
+HEALTH_V3_DEFAULT = False
 OBJECTIVES_SCHEMA = "agent-objectives.v1"
 OBJECTIVE_REASONS = (
     "not_configured",
@@ -131,18 +136,30 @@ def objectives_listing(objective, reason):
     )
 
 
+_NOT_MATERIAL = {
+    "data_mode",
+    "material_source",
+    "model",
+    "model_digest",
+    "selector",
+}
+
+
 class AgentSettings(WireModel):
     data_mode: Literal["synthetic", "observed"] = "synthetic"
     material_source: Literal["file", "mongodb"] = "file"
     run_id: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")]
     observed_at: AwareDatetime | None
     model: Literal["qwen3:8b"]
-    model_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    model_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
+    selector: Literal["rule", "ollama"] = DEFAULT_SELECTOR
     seed: Literal[123]
     members_per_family: Literal[3]
 
     @model_validator(mode="after")
     def mode_inputs(self):
+        if self.selector == "ollama" and self.model_digest is None:
+            raise ValueError("모델 선택기는 모델 digest를 명시해야 합니다.")
         if self.data_mode == "synthetic":
             if self.material_source != "file":
                 raise ValueError("합성 모드에서는 관측 DB 공급기를 사용할 수 없습니다.")
@@ -170,7 +187,8 @@ class AgentSettings(WireModel):
                 if mode == "observed" and not observed_at
                 else datetime.fromisoformat(observed_at),
                 model="qwen3:8b",
-                model_digest=os.environ.get("AGENT_MODEL_DIGEST", ""),
+                model_digest=os.environ.get("AGENT_MODEL_DIGEST", "") or None,
+                selector=os.environ.get("AGENT_SELECTOR", "") or DEFAULT_SELECTOR,
                 seed=123,
                 members_per_family=3,
             )
@@ -261,12 +279,14 @@ class AgentService:
             raise ValueError("검증 가능한 자료 모드별 서비스 설정이 필요합니다.")
         if not callable(getattr(self.selector, "select", None)):
             raise ValueError("명시한 조건 추출기가 필요합니다.")
+        if self.settings.selector == "rule" and (
+            type(self.selector) is not RuleIDSelector or self.verification is not None
+        ):
+            raise ValueError("규칙 선택기는 모델과 검증 기록을 쓰지 않습니다.")
         if self.settings.data_mode == "synthetic":
             data = self.material.to_dict()
             expected = SyntheticLeagueSpec(
-                **self.settings.model_dump(
-                    exclude={"data_mode", "material_source", "model", "model_digest"}
-                )
+                **self.settings.model_dump(exclude=_NOT_MATERIAL)
             )
             if data["data_mode"] != "synthetic" or data[
                 "inputs"
@@ -317,6 +337,9 @@ class AgentService:
 
     @property
     def provenance(self):
+        """모델을 쓰지 않으면 None이며 응답의 model·selector는 unused로 남는다."""
+        if self.settings.selector == "rule":
+            return None
         if self.verification is None:
             raise ValueError("모델 검증 기록이 없습니다.")
         return SelectionProvenance(
@@ -328,30 +351,36 @@ class AgentService:
     def objectives(self):
         return objectives_listing(self.objective, self.objective_reason)
 
-    def health(self, now):
+    def health(self, now, *, schema=None):
+        """schema를 지정하지 않으면 모델 선택기는 v2, 규칙 선택기는 v3다."""
+        rule = self.settings.selector == "rule"
+        if schema is None:
+            schema = HEALTH_SCHEMA_V3 if rule or HEALTH_V3_DEFAULT else HEALTH_SCHEMA
+        if schema not in (HEALTH_SCHEMA, HEALTH_SCHEMA_V3) or (
+            rule and schema != HEALTH_SCHEMA_V3
+        ):
+            # v2는 모델 없는 상태를 표현할 수 없다.
+            raise ValueError("선택기에 맞는 상태 계약이 필요합니다.")
         metadata = json.loads(self._metadata)
         deadline = datetime.fromisoformat(metadata["valid_until"])
         reason = None
         if now < datetime.fromisoformat(metadata["observed_at"]) or now >= deadline:
             reason = "data_expired"
-        verification = self.verification
-        if type(verification) is not ModelVerification:
-            verification = None
-            reason = reason or "model_unverified"
-        elif (
-            verification.model != self.settings.model
-            or verification.digest != self.settings.model_digest
-            or verification.checked_at.tzinfo is None
-            or verification.checked_at > now
-            or not verification.ollama_version
-        ):
-            reason = reason or "model_unverified"
-        return dict(
-            schema_version=HEALTH_SCHEMA,
-            status="ready" if reason is None else "unavailable",
-            reason=reason,
-            data_mode=self.data_mode,
-            model=dict(
+        model = None
+        if not rule:
+            verification = self.verification
+            if type(verification) is not ModelVerification:
+                verification = None
+                reason = reason or "model_unverified"
+            elif (
+                verification.model != self.settings.model
+                or verification.digest != self.settings.model_digest
+                or verification.checked_at.tzinfo is None
+                or verification.checked_at > now
+                or not verification.ollama_version
+            ):
+                reason = reason or "model_unverified"
+            model = dict(
                 name=self.settings.model,
                 digest=self.settings.model_digest,
                 verification="startup_snapshot",
@@ -361,9 +390,18 @@ class AgentService:
                 ollama_version=None
                 if verification is None
                 else verification.ollama_version,
-            ),
+            )
+        state = dict(
+            schema_version=schema,
+            status="ready" if reason is None else "unavailable",
+            reason=reason,
+            data_mode=self.data_mode,
+            model=model,
             material=metadata,
         )
+        if schema == HEALTH_SCHEMA_V3:
+            state["selector"] = self.settings.selector
+        return state
 
 
 def build_service(
@@ -380,11 +418,7 @@ def build_service(
     settings = AgentSettings.model_validate(settings.model_dump())
     if settings.data_mode == "synthetic":
         material = generate_synthetic_material(
-            SyntheticLeagueSpec(
-                **settings.model_dump(
-                    exclude={"data_mode", "material_source", "model", "model_digest"}
-                )
-            )
+            SyntheticLeagueSpec(**settings.model_dump(exclude=_NOT_MATERIAL))
         )
     else:
         root = processed_root or ROOT / "data" / "processed"
@@ -403,15 +437,17 @@ def build_service(
         else objective_settings,
         settings.data_mode,
     )
+    rule = settings.selector == "rule"
     service = AgentService(
         settings,
         material,
-        OllamaIDSelector(settings.model),
+        RuleIDSelector() if rule else OllamaIDSelector(settings.model),
         None,
         objective=objective,
         objective_reason=reason,
     )
-    if service.health(clock())["reason"] == "data_expired":
+    # 규칙 선택기는 시작할 때 모델 상태를 묻지 않는다.
+    if rule or service.health(clock())["reason"] == "data_expired":
         return service
     try:
         verified = verifier(settings, clock=clock)

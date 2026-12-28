@@ -9,7 +9,12 @@ from pydantic import ValidationError
 
 from FRS.agent.candidate_graph import CandidateRunResult, candidate_agent_spec
 from FRS.agent.candidate_selection import selection_spec
-from FRS.agent.candidates import FIELDS, candidate_spec, canonical, prepare_candidates
+from FRS.agent.candidates import (
+    candidate_spec,
+    canonical,
+    canonical_request,
+    prepare_candidates,
+)
 from FRS.agent.graph import agent_spec
 from FRS.agent.presentation import (
     multi_factor_presentation_spec,
@@ -18,7 +23,6 @@ from FRS.agent.presentation import (
 )
 from FRS.api.agent_contract import WEB_CONTRACT, WEB_CONTRACT_V2, WebFinal, WebFinalV2
 from FRS.core.request_normalization import (
-    ExtractedConditions,
     SupportedConditions,
     conditions_spec,
     normalize_conditions,
@@ -355,17 +359,10 @@ def _project(
         or agent.normalization is None
     ):
         raise ValueError("그래프 출처가 일치하지 않습니다.")
-    evidence = ExtractedConditions(
-        **{
-            field: tuple(
-                v.span for v in preparation.registry.candidates if v.field == field
-            )
-            for field in FIELDS
-        }
-    )
+    request, evidence = canonical_request(preparation.registry)
     # 선택을 대신 수행하는 것이 아니라 이미 반환된 전체 근거의 일치만 대조한다.
     if agent.normalization != normalize_conditions(
-        original, evidence, fixed_salary_cap=fixed_salary_cap
+        request, evidence, fixed_salary_cap=fixed_salary_cap
     ):
         raise ValueError("요청의 전체 출현 근거가 일치하지 않습니다.")
     presented = present_agent_result(

@@ -29,7 +29,7 @@ from FRS.api.agent_runtime import (
     build_service,
 )
 
-SOURCE = LEGACY_SOURCE.replace("급여 999", "급여 310")
+SOURCE = LEGACY_SOURCE.replace("급여 999", "급여 315")
 RUN_ID = "real-data-observed-test"
 FILES = {
     "cards": "player_card",

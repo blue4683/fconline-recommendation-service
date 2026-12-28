@@ -310,7 +310,7 @@ def main():
     parser.add_argument(
         "--time-limit",
         type=float,
-        help="탐색 제한(초). 생략하면 서비스 기본 10초",
+        help="탐색 제한(초). 생략하면 서비스 기본 90초",
     )
     parser.add_argument(
         "--compare-pruning",

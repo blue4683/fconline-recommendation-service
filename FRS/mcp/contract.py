@@ -215,7 +215,7 @@ def supported_resource():
             mode="json"
         ),
         limits=dict(original_codepoints=4000, candidates=128, contexts=64),
-        input="급여 상한310 고정. 예산·클럽·포메이션·강화를 명시합니다. 변경 없는 원문과 candidate-selection.v1을 사용하며 급여 ID를 임의 보충하지 않습니다.",
+        input="급여 상한315 고정. 예산·클럽·포메이션·강화를 명시합니다. 변경 없는 원문과 candidate-selection.v1을 사용하며 급여 ID를 임의 보충하지 않습니다.",
         versions=versions(),
     )
 

@@ -336,13 +336,13 @@ def test_stages_share_one_time_budget():
         return actual(self, model)
 
     with (
-        patch("FRS.core.squad_recommend.solver.monotonic", side_effect=(0, 1, 31)),
+        patch("FRS.core.squad_recommend.solver.monotonic", side_effect=(0, 1, 91)),
         patch.object(cp_model.CpSolver, "solve", inspect),
     ):
         result = solve(mf(base()))
-    # 명시 다요소 목적만 기본 30초를 공유하고 OVR 모드는 10초를 유지한다.
-    assert seen == [29] and result.config.max_time_seconds == 30
-    assert solve(snapshot(base())).config.max_time_seconds == 10
+    # 다요소의 모든 단계가 기본 90초를 공유하고 OVR 모드도 90초다.
+    assert seen == [89] and result.config.max_time_seconds == 90
+    assert solve(snapshot(base())).config.max_time_seconds == 90
     assert result.status == "feasible"
     assert [s.status for s in result.objective_stages] == [
         "optimal",

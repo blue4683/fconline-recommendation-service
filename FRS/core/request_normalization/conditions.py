@@ -34,7 +34,7 @@ _INTEGER = re.compile(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)\Z")
 _LEVEL = re.compile(r"([0-9]+)\s*강\Z")
 _RANGE = re.compile(r"([0-9]+)\s*~\s*([0-9]+)\s*강\Z")
 MAX_SALARY = 2**63 - 1
-GAME_SALARY_CAP = 310
+GAME_SALARY_CAP = 315
 GAME_REQUIRED_FIELDS = tuple(field for field in _FIELDS if field != "salary_cap")
 
 
@@ -42,7 +42,7 @@ def validate_salary_policy(fixed_salary_cap):
     if fixed_salary_cap is not None and (
         type(fixed_salary_cap) is not int or fixed_salary_cap != GAME_SALARY_CAP
     ):
-        raise ValueError("고정 급여 정책은310만 허용합니다.")
+        raise ValueError("고정 급여 정책은315만 허용합니다.")
 
 
 class _FrozenModel(BaseModel):
@@ -216,7 +216,7 @@ def conditions_spec(*, fixed_salary_cap=None):
             version=2,
             required_fields=list(GAME_REQUIRED_FIELDS),
             salary=dict(
-                fixed=GAME_SALARY_CAP, source="system_policy", explicit="310_only"
+                fixed=GAME_SALARY_CAP, source="system_policy", explicit="315_only"
             ),
             defaults=dict(salary_cap=GAME_SALARY_CAP),
             evidence="exact_original_spans_only_system_salary_has_no_fabricated_span",
@@ -332,7 +332,7 @@ def normalize_conditions(
                         field,
                         "unsupported",
                         "fixed_salary_cap",
-                        "급여 상한은310으로 고정됩니다. 급여를 생략하거나310으로 수정해 주세요.",
+                        "급여 상한은315로 고정됩니다. 급여를 생략하거나315로 수정해 주세요.",
                         index,
                     )
             except NormalizationError as error:

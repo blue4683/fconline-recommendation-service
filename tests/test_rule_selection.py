@@ -34,7 +34,7 @@ BASE = dict(
 )
 EXPECTED = dict(
     price_cap=10**12,
-    salary_cap=310,
+    salary_cap=315,
     team_color="리버풀",
     formation="4-2-3-1",
     allowed_reinforcements=(8,),
@@ -46,7 +46,7 @@ def sentence(separator=", ", tail="", **changes):
 
 
 def interpret(message):
-    preparation = prepare_candidates(message, fixed_salary_cap=310)
+    preparation = prepare_candidates(message, fixed_salary_cap=315)
     if preparation.issues:
         return None, preparation.issues
     request, evidence = canonical_request(preparation.registry)
@@ -54,7 +54,7 @@ def interpret(message):
     decode_selection(
         message, preparation.registry, RuleIDSelector().select(preparation.registry)
     )
-    result = normalize_conditions(request, evidence, fixed_salary_cap=310)
+    result = normalize_conditions(request, evidence, fixed_salary_cap=315)
     return result.conditions, result.issues
 
 
@@ -90,7 +90,7 @@ def interpret(message):
         (sentence("/"), {}),
         (sentence("\n"), {}),
         (
-            "예산은 1,000억 뮌헨 4231 5강, 7강 급여 310",
+            "예산은 1,000억 뮌헨 4231 5강, 7강 급여 315",
             dict(
                 price_cap=10**11,
                 team_color="바이에른 뮌헨",

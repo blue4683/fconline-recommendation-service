@@ -27,17 +27,17 @@ MESSAGE = "예산 6조, 리버풀, 4-2-3-1, 5강으로 구성해줘"
 
 def test_omitted_and_explicit_salary_use_policy_without_fabricating_evidence():
     omitted = extracted_request(omitted=("salary_cap",))
-    explicit = extracted_request({"salary_cap": "310"})
+    explicit = extracted_request({"salary_cap": "315"})
     a, b = (
-        normalize_conditions(*case, fixed_salary_cap=310)
+        normalize_conditions(*case, fixed_salary_cap=315)
         for case in (omitted, explicit)
     )
-    assert a.conditions == b.conditions and a.conditions.salary_cap == 310
-    assert not a.evidence.salary_cap and b.evidence.salary_cap[0].text == "310"
+    assert a.conditions == b.conditions and a.conditions.salary_cap == 315
+    assert not a.evidence.salary_cap and b.evidence.salary_cap[0].text == "315"
     assert a.normalizer_version == b.normalizer_version
     assert "salary_cap" not in a.supported.required_fields
     assert len(a.supported.required_fields) == 4
-    assert conditions_spec(fixed_salary_cap=310)["salary"]["source"] == "system_policy"
+    assert conditions_spec(fixed_salary_cap=315)["salary"]["source"] == "system_policy"
 
 
 def test_legacy_contract_and_recorded_normalizer_hash_are_preserved():
@@ -53,7 +53,7 @@ def test_legacy_contract_and_recorded_normalizer_hash_are_preserved():
         == "salary_cap"
     )
     assert (
-        conditions_spec(fixed_salary_cap=310)["normalizer_version"]
+        conditions_spec(fixed_salary_cap=315)["normalizer_version"]
         != conditions_spec()["normalizer_version"]
     )
 
@@ -61,32 +61,32 @@ def test_legacy_contract_and_recorded_normalizer_hash_are_preserved():
 @pytest.mark.parametrize("value", ["0", "200", "300", "309", "311", "999"])
 def test_other_explicit_salaries_stop_at_preparation(value):
     message = MESSAGE.replace("예산 6조", f"예산 6조, 급여 {value}")
-    preparation = prepare_candidates(message, fixed_salary_cap=310)
+    preparation = prepare_candidates(message, fixed_salary_cap=315)
     assert preparation.status == "needs_clarification"
     assert any(
-        i.code == "fixed_salary_cap" and "310" in i.message for i in preparation.issues
+        i.code == "fixed_salary_cap" and "315" in i.message for i in preparation.issues
     )
 
 
-@pytest.mark.parametrize("value", ["310", "000310"])
-def test_explicit_310_is_a_valid_original_value(value):
+@pytest.mark.parametrize("value", ["315", "000315"])
+def test_explicit_315_is_a_valid_original_value(value):
     p = prepare_candidates(
-        MESSAGE.replace("예산 6조", f"예산 6조, 급여 {value}"), fixed_salary_cap=310
+        MESSAGE.replace("예산 6조", f"예산 6조, 급여 {value}"), fixed_salary_cap=315
     )
     assert not p.issues
 
 
 def test_bad_original_span_is_not_replaced_with_policy_value():
-    original, evidence = extracted_request({"salary_cap": "310"})
-    altered = original.replace("310", "300")
-    result = normalize_conditions(altered, evidence, fixed_salary_cap=310)
+    original, evidence = extracted_request({"salary_cap": "315"})
+    altered = original.replace("315", "300")
+    result = normalize_conditions(altered, evidence, fixed_salary_cap=315)
     assert result.conditions is None and any(
         i.field == "salary_cap" for i in result.issues
     )
 
 
 def test_selector_requires_empty_salary_ids_for_omission():
-    registry = prepare_candidates(MESSAGE, fixed_salary_cap=310).registry
+    registry = prepare_candidates(MESSAGE, fixed_salary_cap=315).registry
     request = selection_request("qwen3:8b", registry)
     prop = request["format"]["properties"]["salary_cap"]
     assert prop["minItems"] == prop["maxItems"] == 0
@@ -94,9 +94,9 @@ def test_selector_requires_empty_salary_ids_for_omission():
     assert not decoded.salary_cap
     assert (
         normalize_conditions(
-            MESSAGE, decoded, fixed_salary_cap=310
+            MESSAGE, decoded, fixed_salary_cap=315
         ).conditions.salary_cap
-        == 310
+        == 315
     )
 
 
@@ -117,8 +117,8 @@ def service(tmp_path):
     )
 
 
-def test_api_omission_and_explicit_310_return_same_conditions_and_squad(service):
-    assert service.fixed_salary_cap == 310
+def test_api_omission_and_explicit_315_return_same_conditions_and_squad(service):
+    assert service.fixed_salary_cap == 315
     with pytest.raises(TypeError):
         AgentService(
             service.settings,
@@ -131,7 +131,7 @@ def test_api_omission_and_explicit_310_return_same_conditions_and_squad(service)
     with TestClient(
         create_agent_app(service_factory=lambda: service, clock=lambda: OBSERVED)
     ) as client:
-        for message in (MESSAGE, MESSAGE.replace("예산 6조", "예산 6조, 급여 310")):
+        for message in (MESSAGE, MESSAGE.replace("예산 6조", "예산 6조, 급여 315")):
             final = parsed(
                 client.post("/recommend/squad/stream", json=request_body(message))
             )[-1]
@@ -140,8 +140,8 @@ def test_api_omission_and_explicit_310_return_same_conditions_and_squad(service)
     assert outputs[0]["status"] == outputs[1]["status"] == "optimal"
     assert outputs[0]["conditions"] == outputs[1]["conditions"]
     assert outputs[0]["squad"] == outputs[1]["squad"]
-    assert outputs[0]["conditions"]["salary_cap"] == "310"
-    assert int(outputs[0]["squad"]["total_salary"]) <= 310
+    assert outputs[0]["conditions"]["salary_cap"] == "315"
+    assert int(outputs[0]["squad"]["total_salary"]) <= 315
     assert "salary_cap" not in outputs[0]["supported"]["required_fields"]
 
 
@@ -168,9 +168,9 @@ def test_wrong_salary_blocks_model_and_material_before_api_execution(service):
 
 
 @pytest.mark.parametrize(
-    "st_salary,status,total", [(30, "optimal", "310"), (31, "infeasible", None)]
+    "st_salary,status,total", [(35, "optimal", "315"), (36, "infeasible", None)]
 )
-def test_exact_310_total_is_allowed_and_311_minimum_cannot_return_a_table(
+def test_exact_315_total_is_allowed_and_316_minimum_cannot_return_a_table(
     tmp_path, st_salary, status, total
 ):
     records = generate_synthetic_material(config()).to_dict()["records"]
@@ -196,7 +196,7 @@ def test_exact_310_total_is_allowed_and_311_minimum_cannot_return_a_table(
             client.post("/recommend/squad/stream", json=request_body(MESSAGE))
         )[-1]["payload"]
     assert final["status"] == status
-    assert final["conditions"]["salary_cap"] == "310"
+    assert final["conditions"]["salary_cap"] == "315"
     assert (None if final["squad"] is None else final["squad"]["total_salary"]) == total
 
 
@@ -206,16 +206,16 @@ def test_mcp_prompt_resource_and_execution_use_the_same_fixed_policy():
         resource = supported_resource()
         assert (
             "salary_cap" not in resource["supported"]["required_fields"]
-            and "310" in resource["input"]
+            and "315" in resource["input"]
         )
         prompt = json.loads(svc.prompt(MESSAGE))
         assert prompt["output_schema"]["properties"]["salary_cap"]["maxItems"] == 0
-        registry = prepare_candidates(MESSAGE, fixed_salary_cap=310).registry
+        registry = prepare_candidates(MESSAGE, fixed_salary_cap=315).registry
         body = BuildRequest(
-            request_id="fixed-310", original=MESSAGE, selection=selection(registry)
+            request_id="fixed-315", original=MESSAGE, selection=selection(registry)
         )
         response = json.loads(svc.build(body).encode(clock=svc.clock))
-        assert response["presentation"]["conditions"]["salary_cap"] == "310"
+        assert response["presentation"]["conditions"]["salary_cap"] == "315"
         assert response["presentation"]["status"] == "optimal"
     finally:
         svc.close()

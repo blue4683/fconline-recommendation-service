@@ -22,6 +22,7 @@ from FRS.core.squad_recommend.objective import (
     STAGES,
 )
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
+from FRS.core.squad_recommend.stat_score import STAT_SCORE
 from FRS.core.squad_recommend.validator import (
     SnapshotError,
     SnapshotExpired,
@@ -88,6 +89,22 @@ def gk_priority_engine_spec():
     return {**spec, "engine_version": hashlib.sha256(encoded).hexdigest()}
 
 
+def stat_score_engine_spec():
+    """명시 능력치 점수 목적의 엔진 사양."""
+    base = {k: v for k, v in engine_spec().items() if k != "engine_version"}
+    spec = dict(
+        base,
+        objective=STAT_SCORE,
+        secondary_objective="maximum_total_price_at_proven_optimal_score",
+        default_time_seconds=DEFAULT_SECONDS,
+        optimal_status="score_proven_price_status_separate",
+        bound="not_reported",
+        greedy_order="unchanged_ovr_or_cost_baseline",
+    )
+    encoded = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
+    return {**spec, "engine_version": hashlib.sha256(encoded).hexdigest()}
+
+
 class ObjectiveStage(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     name: Literal["outfield_ovr", "gk_ovr", "multi_factor"]
@@ -118,7 +135,7 @@ class EngineResult(BaseModel):
     reasons: tuple[str, ...] = ()
     best_bound: float | None = None
     absolute_gap: float | None = None
-    objective: Literal["ovr", "gk_priority_multi_factor"] = "ovr"
+    objective: Literal["ovr", "gk_priority_multi_factor", "stat_score"] = "ovr"
     objective_stages: tuple[ObjectiveStage, ...] = ()
 
     @model_serializer(mode="wrap")
@@ -136,8 +153,19 @@ def _utc_now():
 
 
 def _label(objective):
+    """목적 객체 또는 스냅샷 메타데이터의 목적 사양을 받는다."""
     if objective is None:
         return {}
+    name = (
+        objective.get("objective")
+        if isinstance(objective, dict)
+        else getattr(objective, "name", GK_PRIORITY)
+    )
+    if name == STAT_SCORE:
+        return dict(
+            objective=STAT_SCORE,
+            engine_version=stat_score_engine_spec()["engine_version"],
+        )
     return dict(
         objective=GK_PRIORITY,
         engine_version=gk_priority_engine_spec()["engine_version"],
@@ -549,9 +577,9 @@ def solve_squad(
     prepared, invalid = _initial(snapshot, "cp_sat", clock())
     if not explicit and (
         (prepared is not None and prepared.objective is not None)
-        or (invalid is not None and invalid.objective == GK_PRIORITY)
+        or (invalid is not None and invalid.objective != "ovr")
     ):
-        # 명시 다요소 목적만 기본 30초를 공유한다. OVR 모드는 10초를 유지한다.
+        # 명시 목적만 기본 30초를 공유한다. OVR 모드는 10초를 유지한다.
         config = SolverConfig(max_time_seconds=DEFAULT_SECONDS)
     if invalid is not None:
         return invalid.model_copy(update={"config": config})
@@ -566,12 +594,15 @@ def solve_squad(
             clock=clock,
             reasons=tuple(f"empty_slot:{slot}" for slot in missing),
         )
-    if prepared.objective is not None:
+    stat_mode = (
+        prepared.objective is not None
+        and _label(prepared.objective)["objective"] == STAT_SCORE
+    )
+    if prepared.objective is not None and not stat_mode:
         return _solve_gk_priority(snapshot, prepared, config=config, clock=clock)
     model, variables, price_digits = _base_model(prepared)
-    model.maximize(
-        sum(c.raw_ovr * x for c, x in zip(prepared.candidates, variables, strict=True))
-    )
+    weights = [c.score_units if stat_mode else c.raw_ovr for c in prepared.candidates]
+    model.maximize(sum(w * x for w, x in zip(weights, variables, strict=True)))
     if model.validate():
         return _finish(
             snapshot,
@@ -612,20 +643,14 @@ def solve_squad(
     price_status = None
     if status in ("optimal", "feasible"):
         chosen = tuple(solver.value(x) for x in variables)
-        bound = solver.best_objective_bound
+        # 상한/간극 보고는 OVR 단위이므로 점수 목적에서는 생략한다.
+        bound = None if stat_mode else solver.best_objective_bound
         price_status = "not_run"
         if status == "optimal":
             try:
-                ovr = sum(
-                    c.raw_ovr * x
-                    for c, x in zip(prepared.candidates, chosen, strict=True)
-                )
+                best = sum(w * x for w, x in zip(weights, chosen, strict=True))
                 model.add(
-                    sum(
-                        c.raw_ovr * x
-                        for c, x in zip(prepared.candidates, variables, strict=True)
-                    )
-                    == ovr
+                    sum(w * x for w, x in zip(weights, variables, strict=True)) == best
                 )
                 chosen, price_status = _maximize_price(
                     model,

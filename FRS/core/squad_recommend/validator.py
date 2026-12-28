@@ -19,6 +19,13 @@ from FRS.core.squad_recommend.snapshot import (
     SnapshotQuery,
     snapshot_spec,
 )
+from FRS.core.squad_recommend.stat_score import (
+    OFF_POSITION_UNITS,
+    STAT_SCORE,
+    StatScoreObjective,
+    off_position_allowed,
+    stat_score_spec,
+)
 from FRS.schema.models import (
     CardId,
     CardPrice,
@@ -63,7 +70,7 @@ class SnapshotCandidate(SquadPick):
     placement_type: str
     matched_positions: tuple[Position, ...]
     observations: SnapshotObservations
-    score_units: Annotated[int, Field(strict=True, ge=0, le=10000)] | None = None
+    score_units: Annotated[int, Field(strict=True, ge=OFF_POSITION_UNITS)] | None = None
     score_input_version: Hash | None = None
 
 
@@ -120,7 +127,7 @@ class PreparedSnapshot:
     snapshot_id: str
     candidates: tuple[SnapshotCandidate, ...]
     valid_until: datetime | None
-    objective: MultiFactorObjective | None = None
+    objective: MultiFactorObjective | StatScoreObjective | None = None
 
 
 def _key(candidate):
@@ -187,12 +194,19 @@ def _read(snapshot, when):
     objective = None
     if "objective" in data["metadata"]:
         try:
-            objective = objective_from_spec(data["metadata"]["objective"])
-        except (ValueError, TypeError, KeyError) as error:
+            spec = data["metadata"]["objective"]
+            if spec.get("objective") == STAT_SCORE:
+                if spec != stat_score_spec():
+                    raise ValueError("objective_mismatch")
+                objective = StatScoreObjective()
+            else:
+                objective = objective_from_spec(spec)
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
             raise SnapshotError("objective_mismatch") from error
     candidates = tuple(
         SnapshotCandidate.model_validate(row) for row in data["candidates"]
     )
+    stat_mode = isinstance(objective, StatScoreObjective)
     keys, used, identities = set(), {}, {}
     for candidate in candidates:
         key = _key(candidate)
@@ -253,9 +267,12 @@ def _read(snapshot, when):
         score = score_performance(
             PerformanceQuery(**pair), card=card, reinforcement=reinforcement
         )
+        off_position = stat_mode and off_position_allowed(
+            card, candidate.slot, allowed.exclusion
+        )
         if (
-            not allowed.allowed
-            or candidate.placement_type != "base"
+            not (allowed.allowed or off_position)
+            or candidate.placement_type != ("off_position" if off_position else "base")
             or candidate.matched_positions != allowed.matched_positions
         ):
             raise SnapshotError("placement_mismatch")
@@ -272,7 +289,10 @@ def _read(snapshot, when):
         else:
             # 제출된 점수를 믿지 않고 스냅샷의 정책 원문으로 원관측에서 다시 계산한다.
             scored = objective.score(
-                PerformanceQuery(**pair), card=card, reinforcement=reinforcement
+                PerformanceQuery(**pair),
+                card=card,
+                reinforcement=reinforcement,
+                **({"off_position": off_position} if stat_mode else {}),
             )
             if scored.exclusion is not None or (
                 candidate.score_units,

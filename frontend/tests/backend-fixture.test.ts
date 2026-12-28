@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.vue';
 import { parseHealth } from '../src/contracts/agentHealth';
 import { ContractError, parseFinal } from '../src/contracts/webAgentV1';
+import { parseFinalV2 } from '../src/contracts/webAgentV2';
 import { buildRequest, runStream } from '../src/services/agentSession';
 import { createHealthChecker, type HealthCheck } from '../src/services/health';
 import { createLiveTransport } from '../src/services/liveTransport';
@@ -360,5 +361,14 @@ describe('8001 앱 fixture — 화면', () => {
     await vi.waitFor(() => expect(w.find('[data-testid=result-title]').exists()).toBe(true));
     expect(w.get('[data-testid=result-title]').text()).toBe(title);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('8001 앱 fixture — 팀컬러', () => {
+  it('성공 결과의 팀컬러 항목을 v2 파서가 대조해 받는다', () => {
+    for (const name of ['synthetic_ovr_success', 'observed_multi_success', 'observed_stat_success']) {
+      const final = parseFinalV2(finalPayload(streamV2(name) as Stream));
+      expect(final.squad?.team_color?.club.name).toBe(final.conditions?.team_color);
+    }
   });
 });

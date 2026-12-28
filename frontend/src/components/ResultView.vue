@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
-import { CARD_STAT_SPECS, type CardDetail, type StatGroup } from '../contracts/agentCard';
+import { CARD_STAT_LABELS, CARD_STAT_SPECS, type CardDetail, type StatGroup } from '../contracts/agentCard';
 import type { Conditions, FinalStatus, SquadRow } from '../contracts/webAgentV1';
 import {
   isFinalV2,
@@ -15,7 +15,8 @@ import {
   type StageStatus,
 } from '../contracts/webAgentV2';
 import type { AnyFinalResult, Outcome } from '../services/agentSession';
-import type { CardFetcher } from '../services/cards';
+import type { CardFetcher, TeamColorFetcher } from '../services/cards';
+import { BONUS_STAT_LABELS, type TeamColorCard } from '../contracts/teamColor';
 import { formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
 import { OBJECTIVE_COPY, placementLabel } from '../utils/objective';
 import FormationPitch from './FormationPitch.vue';
@@ -26,7 +27,11 @@ const props = defineProps<{
   expired: boolean;
   observedAt?: string | null;
   fetchCard?: CardFetcher | null;
+  fetchTeamColor?: TeamColorFetcher | null;
 }>();
+
+/** 팀컬러 적용 전환. 다음 추천에도 유지하도록 부모가 가진다. */
+const teamColorWanted = defineModel<boolean>('teamColor', { default: false });
 
 type Tone = 'ok' | 'info' | 'warn' | 'bad';
 
@@ -103,8 +108,8 @@ const MULTI_NOTE: Partial<Record<FinalStatus, string>> = {
 };
 
 const STAT_NOTE: Partial<Record<FinalStatus, string>> = {
-  optimal: '실험 능력치 점수의 합이 가장 높은 조합으로 확인했습니다. 실험 점수이며 실제 경기 성능을 보장하지 않습니다.',
-  feasible: '조건은 모두 지켰지만 능력치 점수 합이 가장 높은지는 제한 시간 안에 확인하지 못했습니다.',
+  optimal: '실험 능력치 점수로 필드를 먼저 채우고 남은 급여로 골키퍼를 고른 조합입니다. 실험 점수이며 실제 경기 성능을 보장하지 않습니다.',
+  feasible: '조건은 모두 지켰지만 필드 우선·골키퍼 순서의 최적성은 제한 시간 안에 확인하지 못했습니다.',
 };
 
 const STAGE_LABELS: Record<StageName, string> = {
@@ -328,6 +333,88 @@ function footDisplay(card: CardDetail): string {
   return `L${card.left_foot ?? '-'} / R${card.right_foot ?? '-'}`;
 }
 
+const teamColor = computed(() => (showSquad.value ? (v2.value?.squad?.team_color ?? null) : null));
+const colorOn = computed(() => teamColorWanted.value && teamColor.value !== null);
+
+const colorSummary = computed(() => {
+  const c = teamColor.value;
+  if (!c) return '';
+  return [
+    `${c.club.name} ${c.club.tier}단계(${c.club.members}명)`,
+    ...c.enhancements.map((e) => `${e.name} ${e.tier}단계(${e.min_level}강 이상 ${e.members}명)`),
+  ].join(' · ');
+});
+
+type TeamColorState =
+  | { kind: 'idle' }
+  | { kind: 'ok'; key: string; card: TeamColorCard }
+  | { kind: 'error'; key: string; message: string };
+
+const colorState = ref<TeamColorState>({ kind: 'idle' });
+let colorAbort: AbortController | null = null;
+
+onUnmounted(() => colorAbort?.abort());
+
+const colorQuery = computed(() => {
+  const player = selectedPlayer.value;
+  const color = teamColor.value;
+  const rows = final.value?.squad?.rows;
+  if (!colorOn.value || !player || !color || !rows) return null;
+  return {
+    spid: player.spid,
+    level: player.reinforce_level,
+    club: color.club.name,
+    members8: rows.filter((r) => r.reinforce_level >= 8).length,
+    members11: rows.filter((r) => r.reinforce_level >= 11).length,
+  };
+});
+
+watch(
+  [() => JSON.stringify(colorQuery.value), () => props.fetchTeamColor],
+  async () => {
+    colorAbort?.abort();
+    colorAbort = null;
+    colorState.value = { kind: 'idle' };
+    const query = colorQuery.value;
+    const fetcher = props.fetchTeamColor;
+    if (!query || !fetcher) return;
+    const key = `${query.spid}:${query.level}`;
+    const controller = new AbortController();
+    colorAbort = controller;
+    try {
+      const res = await fetcher(query, controller.signal);
+      if (controller.signal.aborted) return;
+      colorState.value = res.kind === 'ok' ? { kind: 'ok', key, card: res.card } : { kind: 'error', key, message: res.message };
+    } catch {
+      if (!controller.signal.aborted) {
+        colorState.value = { kind: 'error', key, message: '팀컬러 적용 능력치를 불러오지 못했습니다.' };
+      }
+    }
+  },
+  { immediate: true },
+);
+
+/** 지금 보이는 선수의 팀컬러 상세. 규칙 버전이 스쿼드와 다르면 섞지 않는다. */
+const colorCard = computed<TeamColorCard | null>(() => {
+  const state = colorState.value;
+  const player = selectedPlayer.value;
+  if (state.kind !== 'ok' || !player || !colorOn.value) return null;
+  if (state.key !== `${player.spid}:${player.reinforce_level}`) return null;
+  return state.card.rules_version === teamColor.value?.rules_version ? state.card : null;
+});
+
+function statValue(key: string, base: number): number {
+  return colorCard.value?.stats[key] ?? base;
+}
+
+function playerOvr(row: SquadRow | SquadRowV2): number {
+  return colorOn.value && 'team_color_ovr' in row ? row.team_color_ovr! : row.raw_ovr;
+}
+
+function statLabel(key: string): string {
+  return CARD_STAT_LABELS[key] ?? BONUS_STAT_LABELS[key] ?? key;
+}
+
 function selectPlayer(slot: string): void {
   selectedSlot.value = slot;
 }
@@ -459,6 +546,17 @@ function versionText(v: Record<string, string>): string {
         <p>추천 강화: {{ final.supported.reinforcements.map((l) => `${l}강`).join(', ') }}</p>
       </div>
 
+      <div v-if="teamColor" class="team-color-bar" data-testid="team-color-bar">
+        <div class="team-color-toggle" role="group" aria-label="능력치 표시 방식">
+          <button type="button" :aria-pressed="!colorOn" data-testid="team-color-off" @click="teamColorWanted = false">기본</button>
+          <button type="button" :aria-pressed="colorOn" data-testid="team-color-on" @click="teamColorWanted = true">팀컬러 적용</button>
+        </div>
+        <p data-testid="team-color-summary">{{ colorSummary }}</p>
+        <p class="team-color-note">
+          추천은 기본 능력치로 골랐습니다.<template v-if="colorOn"> 팀컬러 OVR은 세부 능력치 보너스를 제외한 값입니다.</template>
+        </p>
+      </div>
+
       <!-- 넓은 전술 보드 (좌) + 통합 다크 스카우팅 인스펙터 (우) -->
       <div v-if="showSquad && final.squad && final.conditions" class="squad-layout">
         <FormationPitch
@@ -467,6 +565,7 @@ function versionText(v: Record<string, string>): string {
           :rows="final.squad.rows"
           :selected-slot="selectedSlot"
           :show-score="scored"
+          :team-color="colorOn"
           :card-seasons="cardSeasons"
           @select="selectPlayer"
         />
@@ -488,8 +587,10 @@ function versionText(v: Record<string, string>): string {
             <div class="stat-bars">
               <div class="stat-row">
                 <span class="stat-name">포지션 OVR</span>
-                <span class="stat-track"><span class="stat-fill" :style="{ width: `${barPercent(selectedPlayer.raw_ovr, 150)}%` }" /></span>
-                <span class="stat-val display-num">{{ selectedPlayer.raw_ovr }}</span>
+                <span class="stat-track"><span class="stat-fill" :style="{ width: `${barPercent(playerOvr(selectedPlayer), 150)}%` }" /></span>
+                <span class="stat-val display-num" data-testid="drawer-ovr">
+                  {{ playerOvr(selectedPlayer) }}<small v-if="playerOvr(selectedPlayer) !== selectedPlayer.raw_ovr" class="gain">+{{ playerOvr(selectedPlayer) - selectedPlayer.raw_ovr }}</small>
+                </span>
               </div>
               <div class="stat-row">
                 <span class="stat-name">성능 (OVR/2)</span>
@@ -550,7 +651,7 @@ function versionText(v: Record<string, string>): string {
             <div v-else-if="activeCard" class="card-detail" data-testid="card-detail">
               <div v-if="cardPositionOvrs.length" class="pos-ovrs" aria-label="포지션별 OVR">
                 <span v-for="item in cardPositionOvrs" :key="item.pos" class="pos-ovr-chip mono">
-                  <strong>{{ item.pos }}</strong> {{ item.ovr }}
+                  <strong>{{ item.pos }}</strong> {{ colorCard?.position_ovr[item.pos] ?? item.ovr }}
                 </span>
               </div>
 
@@ -561,14 +662,24 @@ function versionText(v: Record<string, string>): string {
                     <li v-for="stat in grp.items" :key="stat.key" class="stat-item" :data-stat="stat.key">
                       <span class="s-label">{{ stat.label }}</span>
                       <span class="stat-track compact">
-                        <span class="stat-fill" :style="{ width: `${barPercent(stat.value, 160)}%` }" />
+                        <span class="stat-fill" :style="{ width: `${barPercent(statValue(stat.key, stat.value), 160)}%` }" />
                       </span>
-                      <span class="s-val mono">{{ stat.value }}</span>
+                      <span class="s-val mono">
+                        {{ statValue(stat.key, stat.value) }}<small v-if="statValue(stat.key, stat.value) !== stat.value" class="gain">+{{ statValue(stat.key, stat.value) - stat.value }}</small>
+                      </span>
                     </li>
                   </ul>
                 </div>
               </div>
               <p v-else class="drawer-honesty">표시할 세부 능력치가 현재 카드 응답에 없습니다.</p>
+              <ul v-if="colorCard?.missing_stats.length" class="drawer-honesty" data-testid="team-color-missing">
+                <li v-for="key in colorCard.missing_stats" :key="key">
+                  {{ statLabel(key) }} +{{ colorCard.club.stats[key] }} (기본값 미수집)
+                </li>
+              </ul>
+              <p v-if="colorOn && colorState.kind === 'error'" class="card-error" role="status" data-testid="team-color-error">
+                {{ colorState.message }} 세부 능력치는 기본값입니다.
+              </p>
               <p v-if="activeCardStatCount > 0 && activeCardStatCount < CARD_STAT_SPECS.length" class="drawer-honesty">
                 강화 증분이 관측되지 않은 일부 능력치는 제외되었습니다.
               </p>
@@ -624,6 +735,7 @@ function versionText(v: Record<string, string>): string {
         v-if="showSquad && final.squad"
         :squad="final.squad"
         :scores="scored"
+        :team-color="colorOn"
         :score-label="multi ? 'SCORE (EXP)' : 'STAT SCORE (EXP)'"
         :selected-slot="selectedSlot"
         @select="selectPlayer"
@@ -1068,6 +1180,47 @@ function versionText(v: Record<string, string>): string {
 .stage-value {
   text-align: right;
   color: var(--ink-primary);
+}
+
+.team-color-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.team-color-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.team-color-toggle button {
+  border: 0;
+  padding: 0.3125rem 0.75rem;
+  background: var(--bg-shell);
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.team-color-toggle button[aria-pressed='true'] {
+  background: var(--accent-emerald);
+  color: var(--accent-emerald-ink);
+  font-weight: 700;
+}
+
+.team-color-note {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.gain {
+  margin-left: 0.125rem;
+  font-size: 0.6875rem;
+  color: var(--status-verified);
 }
 
 .answer {

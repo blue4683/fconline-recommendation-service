@@ -10,6 +10,7 @@ const props = defineProps<{
   rows: (SquadRow | SquadRowV2)[];
   selectedSlot?: string | null;
   showScore?: boolean;
+  teamColor?: boolean;
   emptyMode?: boolean;
   cardSeasons?: Readonly<Record<string, string | null>>;
 }>();
@@ -110,7 +111,8 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
           >
             <span class="card-head">
               <span class="head-left">
-                <span class="ovr display-num">{{ row.raw_ovr }}</span>
+                <span class="ovr display-num">{{ teamColor && 'team_color_ovr' in row ? row.team_color_ovr : row.raw_ovr }}</span>
+                <span v-if="teamColor && 'team_color_bonus' in row" class="gain mono">+{{ row.team_color_bonus }}</span>
                 <span class="pos display-num">{{ row.slot }}</span>
               </span>
               <span class="head-right">
@@ -144,6 +146,11 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
 </template>
 
 <style scoped>
+.gain {
+  font-size: 0.625rem;
+  color: var(--status-verified);
+}
+
 .pitch-figure {
   margin: 0;
 }

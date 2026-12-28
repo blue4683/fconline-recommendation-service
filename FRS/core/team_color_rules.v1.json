@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "checked_at": "2026-12-28",
+  "sources": [
+    "https://fconline.nexon.com/news/notice/view?n4ArticleSN=5083",
+    "https://fconline.inven.co.kr/dataninfo/teamcolor2/",
+    "https://namu.wiki/w/FC%20%EC%98%A8%EB%9D%BC%EC%9D%B8/%ED%8C%80%EC%BB%AC%EB%9F%AC"
+  ],
+  "club": {
+    "members": 11,
+    "tier": 4,
+    "all_stats": 4,
+    "stats": {
+      "리버풀": {"speed": 3, "reaction_speed": 3},
+      "첼시": {"ball_control": 3, "cross": 3},
+      "바이에른 뮌헨": {"short_pass": 3, "shooting_power": 3}
+    }
+  },
+  "enhancements": [
+    {"name": "은빛 물결", "min_level": 5, "tiers": [{"tier": 1, "members": 5, "all_stats": 1}, {"tier": 2, "members": 8, "all_stats": 3}]},
+    {"name": "금빛 물결", "min_level": 8, "tiers": [{"tier": 1, "members": 5, "all_stats": 3}, {"tier": 2, "members": 8, "all_stats": 4}]},
+    {"name": "백금빛 물결", "min_level": 11, "tiers": [{"tier": 1, "members": 5, "all_stats": 4}, {"tier": 2, "members": 8, "all_stats": 5}]}
+  ]
+}

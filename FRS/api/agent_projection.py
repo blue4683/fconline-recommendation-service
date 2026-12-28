@@ -39,6 +39,7 @@ from FRS.core.request_normalization import (
 from FRS.core.squad_recommend.objective import GK_PRIORITY, MultiFactorObjective
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
+from FRS.core.team_color import rules_version, squad_team_color
 
 ERROR_MESSAGES = {
     "selection_provider_error": "조건 추출 모델을 사용할 수 없습니다. 잠시 후 새 요청을 보내 주세요.",
@@ -128,6 +129,7 @@ def projection_v2_spec():
         ],
         stat_score_presentation=stat_score_presentation_spec()["presentation_version"],
         objective_source="service_pinned_policy_cross_checked_with_snapshot",
+        team_color_rules=rules_version(),
         expiry="data_expired_drops_squad_and_stage_summary",
     )
     return {**spec, "projection_version": hashlib.sha256(canonical(spec)).hexdigest()}
@@ -299,6 +301,15 @@ def _final(body, snapshot, *, contract, objective, presented=None):
         squad.setdefault("total_score", None)
         squad["gk_ovr"] = sum(r["raw_ovr"] for r in squad["rows"] if r["slot"] == "GK")
         squad["outfield_ovr"] = squad["total_ovr"] - squad["gk_ovr"]
+        colored = squad_team_color(
+            body["conditions"]["team_color"],
+            [(r["reinforce_level"], r["raw_ovr"]) for r in squad["rows"]],
+        )
+        if colored is not None:
+            squad["team_color"], bonuses = colored
+            for row, bonus in zip(squad["rows"], bonuses):
+                row["team_color_bonus"] = bonus
+                row["team_color_ovr"] = row["raw_ovr"] + bonus
     final = WebFinalV2.model_validate(body)
     return WebOutcome(
         "final", canonical(final.model_dump(mode="json")), snapshot, WEB_CONTRACT_V2

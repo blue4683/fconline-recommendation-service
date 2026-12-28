@@ -25,6 +25,7 @@ from FRS.core.squad_recommend.objective import (
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.stat_score import (
     DOMINATING_PEOPLE,
+    GK_CONCESSION_UNITS,
     STAT_SCORE,
     Contender,
     undominated,
@@ -113,9 +114,14 @@ def stat_score_engine_spec():
     spec = dict(
         base,
         objective=STAT_SCORE,
-        secondary_objective="maximum_total_price_at_proven_optimal_score",
+        secondary_objective="outfield_first_then_goalkeeper_then_total_price",
+        gk_stage="max_gk_score_plus_outfield_within_outfield_concession",
+        gk_concession_units=GK_CONCESSION_UNITS,
         default_time_seconds=DEFAULT_SECONDS,
-        optimal_status="score_proven_price_status_separate",
+        cp_model_probing_level=PROBING_LEVEL,
+        search_time_budget="shared_across_all_stages",
+        optimal_status="outfield_and_gk_stages_proven_price_status_separate",
+        unfinished_stage="keep_best_valid_solution_later_stages_not_run",
         bound="not_reported",
         greedy_order="unchanged_ovr_or_cost_baseline",
     )
@@ -608,6 +614,100 @@ def _solve_gk_priority(snapshot, prepared, *, config, clock):
     )
 
 
+def _solve_stat_score(snapshot, prepared, *, config, clock):
+    """필드 점수 합 → 양보 폭 안 GK 점수 → 두 값을 고정한 사용액 순으로 푼다."""
+    candidates = prepared.candidates
+    outfield = [0 if c.slot == GK_SLOT else c.score_units for c in candidates]
+    goalkeeper = [c.score_units if c.slot == GK_SLOT else 0 for c in candidates]
+
+    def total(weights, values):
+        return sum(w * x for w, x in zip(weights, values, strict=True))
+
+    def finish(status, *, chosen=(), raw=None, price_status=None, reasons=()):
+        picks = tuple(
+            SquadPick(spid=c.spid, slot=c.slot, reinforce_level=c.reinforce_level)
+            for c, x in zip(candidates if chosen else (), chosen, strict=True)
+            if x
+        )
+        return _finish(
+            snapshot,
+            prepared,
+            config=config,
+            method="cp_sat",
+            status=status,
+            clock=clock,
+            picks=picks,
+            solver_status=raw,
+            price_optimization_status=price_status,
+            reasons=reasons,
+        )
+
+    deadline = monotonic() + config.max_time_seconds
+    try:
+        model, variables, _ = _base_model(prepared)
+        model.maximize(sum(w * x for w, x in zip(outfield, variables, strict=True)))
+        if model.validate():
+            return finish(
+                "internal_error", raw="MODEL_INVALID", reasons=("model_invalid",)
+            )
+        raw, chosen = _solve_stage(model, variables, None, config, deadline)
+        name = "UNKNOWN" if raw is None else cp_model.CpSolver().status_name(raw)
+        if chosen is None:
+            status = "infeasible" if raw == cp_model.INFEASIBLE else "unknown"
+            if raw not in (None, cp_model.INFEASIBLE, cp_model.UNKNOWN):
+                status = "internal_error"
+            return finish(status, raw=name)
+        if raw != cp_model.OPTIMAL:
+            return finish("feasible", chosen=chosen, raw=name, price_status="not_run")
+
+        # 필드를 GK_CONCESSION_UNITS까지 양보해 GK를 최대화하고, 같은 GK면 필드를
+        # 최대화한다. 필드 변동폭이 양보 폭 이하라 계수 '폭+1'이면 순서가 정확하다.
+        floor = total(outfield, chosen) - GK_CONCESSION_UNITS
+        weights = [
+            (GK_CONCESSION_UNITS + 1) * g + f
+            for g, f in zip(goalkeeper, outfield, strict=True)
+        ]
+        model, variables, _ = _base_model(prepared)
+        model.add(sum(w * x for w, x in zip(outfield, variables, strict=True)) >= floor)
+        model.maximize(sum(w * x for w, x in zip(weights, variables, strict=True)))
+        raw, values = _solve_stage(model, variables, chosen, config, deadline)
+        if raw not in (None, cp_model.OPTIMAL, cp_model.FEASIBLE, cp_model.UNKNOWN):
+            raise RuntimeError("GK 탐색이 이미 확인한 유효해와 모순됩니다.")
+        if values is not None and total(weights, values) >= total(weights, chosen):
+            chosen = values
+        if raw != cp_model.OPTIMAL:
+            return finish("feasible", chosen=chosen, raw=name, price_status="not_run")
+
+        model, variables, digits = _base_model(prepared)
+        for fixed in (outfield, goalkeeper):
+            model.add(
+                sum(w * x for w, x in zip(fixed, variables, strict=True))
+                == total(fixed, chosen)
+            )
+        chosen, price_status = _maximize_price(
+            model,
+            variables,
+            candidates,
+            digits,
+            chosen,
+            prepared.query.price_cap,
+            config,
+            deadline,
+            probing_level=PROBING_LEVEL,
+        )
+    except (ValueError, RuntimeError, OverflowError):
+        return _finish(
+            snapshot,
+            prepared,
+            config=config,
+            method="cp_sat",
+            status="internal_error",
+            clock=clock,
+            reasons=("solver_failure",),
+        )
+    return finish("optimal", chosen=chosen, raw=name, price_status=price_status)
+
+
 def solve_squad(
     snapshot: RequestSnapshot,
     *,
@@ -642,12 +742,14 @@ def solve_squad(
         prepared.objective is not None
         and _label(prepared.objective)["objective"] == STAT_SCORE
     )
-    if prepared.objective is not None and not stat_mode:
+    if stat_mode:
+        # 점수 목적은 스냅샷에서 이미 축소했다.
+        return _solve_stat_score(snapshot, prepared, config=config, clock=clock)
+    if prepared.objective is not None:
         return _solve_gk_priority(snapshot, prepared, config=config, clock=clock)
-    # 점수 목적은 스냅샷에서 이미 축소했다.
-    searched = prepared if stat_mode else _without_dominated(prepared)
+    searched = _without_dominated(prepared)
     model, variables, price_digits = _base_model(searched)
-    weights = [c.score_units if stat_mode else c.raw_ovr for c in searched.candidates]
+    weights = [c.raw_ovr for c in searched.candidates]
     model.maximize(sum(w * x for w, x in zip(weights, variables, strict=True)))
     if model.validate():
         return _finish(
@@ -689,8 +791,7 @@ def solve_squad(
     price_status = None
     if status in ("optimal", "feasible"):
         chosen = tuple(solver.value(x) for x in variables)
-        # 상한/간극 보고는 OVR 단위이므로 점수 목적에서는 생략한다.
-        bound = None if stat_mode else solver.best_objective_bound
+        bound = solver.best_objective_bound
         price_status = "not_run"
         if status == "optimal":
             try:

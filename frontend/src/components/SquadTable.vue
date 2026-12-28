@@ -8,6 +8,7 @@ const props = defineProps<{
   squad: Squad | SquadV2;
   scores?: boolean;
   scoreLabel?: string;
+  teamColor?: boolean;
   selectedSlot?: string | null;
 }>();
 
@@ -20,6 +21,10 @@ function rowScore(row: SquadRow): string {
 function totalScore(): string {
   const s = props.squad;
   return 'total_score' in s && typeof s.total_score === 'string' ? s.total_score : '';
+}
+function totalOvr(): number {
+  const s = props.squad;
+  return props.teamColor && 'team_color' in s && s.team_color ? s.team_color.total_ovr : s.total_ovr;
 }
 </script>
 
@@ -62,7 +67,10 @@ function totalScore(): string {
             <td class="num">
               <span class="grade-tag" :data-tier="row.reinforce_level >= 8 ? 'platinum' : 'gold'">{{ row.reinforce_level }}강</span>
             </td>
-            <td class="num strong">{{ row.raw_ovr }}</td>
+            <td class="num strong" data-testid="row-ovr">
+              <template v-if="teamColor && 'team_color_ovr' in row">{{ row.team_color_ovr }} <small class="gain">+{{ row.team_color_bonus }}</small></template>
+              <template v-else>{{ row.raw_ovr }}</template>
+            </td>
             <td class="num">{{ formatScore(row.performance) }}</td>
             <td v-if="scores" class="num strong" data-testid="row-score">{{ rowScore(row) }}</td>
             <td class="num" data-testid="row-price">{{ groupDigits(row.price) }}</td>
@@ -73,7 +81,7 @@ function totalScore(): string {
         <tfoot>
           <tr>
             <th scope="row" colspan="3" class="total-label">TOTAL (11)</th>
-            <td class="num" data-testid="total-ovr">{{ squad.total_ovr }}</td>
+            <td class="num" data-testid="total-ovr">{{ totalOvr() }}</td>
             <td class="num">{{ formatScore(squad.performance) }}</td>
             <td v-if="scores" class="num" data-testid="total-score">{{ totalScore() }}</td>
             <td class="num" data-testid="total-price">{{ groupDigits(squad.total_price) }}</td>
@@ -87,6 +95,11 @@ function totalScore(): string {
 </template>
 
 <style scoped>
+.gain {
+  font-size: 0.6875rem;
+  color: var(--status-verified);
+}
+
 .report-table-card {
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);

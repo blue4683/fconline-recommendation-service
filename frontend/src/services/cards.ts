@@ -6,6 +6,7 @@ import {
   type CardErrorCode,
 } from '../contracts/agentCard';
 import { ContractError } from '../contracts/webAgentV1';
+import { parseTeamColorCard, type TeamColorCard } from '../contracts/teamColor';
 
 export type CardFetchResult =
   | { kind: 'ok'; card: CardDetail }
@@ -14,6 +15,18 @@ export type CardFetchResult =
   | { kind: 'invalid'; detail: string };
 
 export type CardFetcher = (spid: string, level: number, signal?: AbortSignal) => Promise<CardFetchResult>;
+
+export interface TeamColorQuery {
+  spid: string;
+  level: number;
+  club: string;
+  members8: number;
+  members11: number;
+}
+
+export type TeamColorFetchResult = { kind: 'ok'; card: TeamColorCard } | { kind: 'error'; message: string };
+
+export type TeamColorFetcher = (query: TeamColorQuery, signal?: AbortSignal) => Promise<TeamColorFetchResult>;
 
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -63,5 +76,42 @@ export function createCardFetcher(
       }
     }
     return { kind: 'invalid', detail: `예상하지 않은 HTTP ${response.status}` };
+  };
+}
+
+/** GET {base}/cards/{spid}/team-color 한 번. 재시도하지 않는다. */
+export function createTeamColorFetcher(
+  baseUrl: string,
+  fetchImpl: FetchLike = (i, init) => fetch(i, init),
+): TeamColorFetcher {
+  const normalizedBase = baseUrl.replace(/\/+$/, '');
+  return async ({ spid, level, club, members8, members11 }, signal) => {
+    const query = new URLSearchParams({
+      level: String(level),
+      club,
+      members8: String(members8),
+      members11: String(members11),
+    });
+    const url = `${normalizedBase}/cards/${encodeURIComponent(spid)}/team-color?${query.toString()}`;
+    try {
+      const response = await fetchImpl(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+        signal,
+      });
+      if (response.status !== 200) {
+        return { kind: 'error', message: `팀컬러 적용 능력치를 불러오지 못했습니다. (HTTP ${response.status})` };
+      }
+      return { kind: 'ok', card: parseTeamColorCard(await response.json()) };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return {
+        kind: 'error',
+        message: error instanceof ContractError ? error.message : '팀컬러 적용 능력치를 불러오지 못했습니다.',
+      };
+    }
   };
 }

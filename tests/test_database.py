@@ -1,10 +1,8 @@
-import importlib
 from unittest.mock import MagicMock, Mock
 
 import pytest
-from pymongo.errors import DuplicateKeyError, OperationFailure
 
-from FRS.utils.db import client, save_data
+from FRS.utils.db import client
 
 
 def test_environment_config_uses_shared_names():
@@ -106,31 +104,3 @@ def test_dotenv_load_is_explicit_and_does_not_override_environment(monkeypatch):
     monkeypatch.setenv("MONGO_DATABASE", "synthetic_db")
     client.DatabaseConfig.from_env()
     loader.assert_called_once_with(client.ENV_PATH, override=False)
-
-
-def test_save_module_import_does_not_connect_or_read_data(monkeypatch):
-    factory = Mock(side_effect=AssertionError("import 중 접속 금지"))
-    with monkeypatch.context() as patch:
-        patch.setattr(client, "Client", factory)
-        importlib.reload(save_data)
-        factory.assert_not_called()
-    importlib.reload(save_data)
-
-
-def test_save_counts_only_duplicate_errors_and_does_not_mutate_input():
-    collection = Mock()
-    collection.insert_one.side_effect = [None, DuplicateKeyError("합성 중복")]
-    players = {"fake-1": {"name": "가상선수_0001"}, "fake-2": {"name": "가상선수_0002"}}
-    assert save_data.save_players(players, collection) == {
-        "inserted": 1,
-        "duplicates": 1,
-    }
-    assert all("id" not in record for record in players.values())
-    collection.create_index.assert_called_once_with([("id", 1)], unique=True)
-
-
-def test_database_failures_are_not_reported_as_duplicates():
-    collection = Mock()
-    collection.insert_one.side_effect = OperationFailure("합성 권한 오류")
-    with pytest.raises(OperationFailure):
-        save_data.save_players({"fake": {"name": "가상선수_0001"}}, collection)

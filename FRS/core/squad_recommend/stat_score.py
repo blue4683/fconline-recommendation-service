@@ -15,6 +15,8 @@ STAT_SCORE = "stat_score"
 GK_SLOT = Position.GK
 # 등록 계열이 아닌 필드 자리 배치의 감점. 100배 정수 점수 단위다(-5점).
 OFF_POSITION_UNITS = -500
+# GK를 고를 때 필드 10명 점수 합을 최댓값에서 양보하는 폭이다(10점).
+GK_CONCESSION_UNITS = 1000
 # 한 후보를 빼려면 그 후보를 지배하는 서로 다른 인물이 이만큼 있어야 한다.
 # 다른 10자리가 모두 써도 1명이 남는 수다.
 DOMINATING_PEOPLE = 11
@@ -92,7 +94,7 @@ _SLOT_PROFILES = MappingProxyType(
 def stat_score_spec():
     """호출마다 새 사양을 반환한다. 내용이 바뀌면 objective_version이 달라진다."""
     spec = dict(
-        version=2,
+        version=3,
         objective=STAT_SCORE,
         status="experimental",
         weight_unit="per_mille",
@@ -108,8 +110,10 @@ def stat_score_spec():
         sub_position="not_used_no_observation",
         team_color_bonus="not_modelled",
         missing="exclude_pair_no_fallback",
+        selection="outfield_score_sum_then_goalkeeper_within_concession",
+        gk_concession_units=GK_CONCESSION_UNITS,
         eligibility="existing_ovr_contract_then_stat_score_exclusion",
-        price="maximum_total_price_at_proven_score_optimum",
+        price="maximum_total_price_at_proven_outfield_and_goalkeeper",
         candidate_pruning=dict(
             scope="same_slot",
             dominates="strictly_higher_score_and_no_greater_price_and_salary",

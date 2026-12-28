@@ -112,9 +112,14 @@ def random_case(seed):
 def outcome(snap):
     result = solve(snap)
     report = result.validation
+    keeper = None
+    if report:
+        spid = next(p.spid for p in report.players if p.slot == "GK")
+        keeper = next(c["score_units"] for c in rows(snap, "GK") if c["spid"] == spid)
     return (
         result.status,
         result.price_optimization_status,
+        keeper,
         report and report.total_score_units,
         report and report.total_price,
     )

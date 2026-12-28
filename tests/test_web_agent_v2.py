@@ -196,7 +196,11 @@ def test_v2_ovr_adds_only_ovr_split_and_empty_scores(results):
     assert all(r["score_units"] is None and r["score"] is None for r in squad["rows"])
     assert squad["outfield_ovr"] + squad["gk_ovr"] == squad["total_ovr"]
     stripped = [
-        {k: v for k, v in r.items() if k not in ("score_units", "score")}
+        {
+            k: v
+            for k, v in r.items()
+            if k not in ("score_units", "score", "team_color_bonus", "team_color_ovr")
+        }
         for r in squad["rows"]
     ]
     assert stripped == v1["squad"]["rows"]

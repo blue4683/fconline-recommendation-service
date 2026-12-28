@@ -26,7 +26,7 @@ const REASON_COPY: Record<HealthReason, { title: string; note: string }> = {
   },
   not_configured: {
     title: '서버 시작 설정이 없습니다',
-    note: '서버의 자료·모델 설정이 비어 있어 요청을 받지 않습니다.',
+    note: '서버의 시작 설정이 비어 있어 요청을 받지 않습니다.',
   },
 };
 
@@ -81,6 +81,10 @@ const pastValidUntil = computed(() => {
       <div v-if="observedRuns">
         <dt>관측 실행</dt>
         <dd data-testid="server-observed-run">{{ observedRuns }}</dd>
+      </div>
+      <div v-if="health.selector === 'rule'">
+        <dt>모델</dt>
+        <dd data-testid="server-model-free">모델 없이 동작</dd>
       </div>
       <div v-if="health.model">
         <dt>모델</dt>

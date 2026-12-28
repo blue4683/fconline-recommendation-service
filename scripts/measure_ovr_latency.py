@@ -9,6 +9,7 @@
 
 import argparse
 import hashlib
+import itertools
 import json
 import platform
 import random
@@ -57,7 +58,7 @@ OVR_POSITIONS = (
 ).split()
 
 
-def generate(root, *, cards, seed):
+def generate(root, *, cards, seed, salary_noise=4, price_sigma=0.7):
     """실행 결과 폴더 형식의 가상 자료를 만든다. 이름·수치는 모두 가상이다."""
     path = Path(root) / RUN_ID
     if (path / "report.json").is_file():
@@ -117,8 +118,12 @@ def generate(root, *, cards, seed):
             )
         )
         # 92는 평균 급여가 상한 310 / 11 근처에 오도록 둔 값이다.
-        salary = max(4, min(45, ovr - 72 + random_.randint(-4, 4)))
-        base_price = int(1.17 ** (ovr - 60) * random_.lognormvariate(0, 0.7) * 1e6)
+        salary = max(
+            4, min(45, ovr - 72 + random_.randint(-salary_noise, salary_noise))
+        )
+        base_price = int(
+            1.17 ** (ovr - 60) * random_.lognormvariate(0, price_sigma) * 1e6
+        )
         for level in range(5, 12):
             derived = level > 5
             rows["card_salary"].append(
@@ -218,6 +223,73 @@ def request(material, args):
     )
 
 
+def compare_pruning(args):
+    """후보를 많이 빼는 작은 문제들에서 축소를 끈 탐색과 상태·OVR 합·사용액을 비교한다."""
+    from FRS.core.squad_recommend import solver as engine
+    from FRS.schema.scope import FORMATION_SLOTS
+
+    prune = engine._without_dominated
+    # 급여·가격이 OVR을 덜 따르는 자료를 써서 지배 후보가 많이 빠지게 한다.
+    problems = itertools.product(
+        (7, 11), (1011, 2011), FORMATION_SLOTS, ((310, 10**12), (250, 10**11))
+    )
+    mismatches = total = comparable = 0
+    for seed, cards, formation, (salary_cap, price_cap) in problems:
+        with tempfile.TemporaryDirectory() as temporary:
+            generate(
+                temporary,
+                cards=cards,
+                seed=seed,
+                salary_noise=15,
+                price_sigma=2.0,
+            )
+            material = ObservedMaterial(temporary, RUN_ID)
+            query = SnapshotQuery(
+                formation=formation,
+                team_color=args.club,
+                salary_cap=salary_cap,
+                price_cap=price_cap,
+                allowed_reinforcements=tuple(args.levels),
+                batches=material.batches,
+                t0=OBSERVED + timedelta(minutes=1),
+            )
+            snapshot = build_snapshot(query, **material.load(material.batches))
+        prepared = engine.prepare_snapshot(snapshot, when=query.t0)
+        row = dict(
+            seed=seed,
+            cards=cards,
+            formation=formation,
+            salary_cap=salary_cap,
+            candidates=len(prepared.candidates),
+            searched=len(prune(prepared).candidates),
+        )
+        for name, function in (("full", lambda value: value), ("pruned", prune)):
+            engine._without_dominated = function
+            result, seconds = timed(
+                lambda: solve_squad(snapshot, clock=lambda: query.t0)
+            )
+            report = result.validation
+            row[name] = [
+                result.status,
+                result.price_optimization_status,
+                report and report.total_ovr,
+                report and report.total_price,
+                seconds,
+            ]
+        engine._without_dominated = prune
+        full, pruned = row["full"], row["pruned"]
+        total += 1
+        # 시간 제한에 걸린 결과는 비교하지 않는다.
+        if {full[0], pruned[0]} <= {"optimal", "infeasible"}:
+            comparable += 1
+            same = full[0] == pruned[0] and full[2] == pruned[2]
+            if full[1] == pruned[1] == "optimal":
+                same = same and full[3] == pruned[3]
+            mismatches += not same
+        print(json.dumps(row), flush=True)
+    print(json.dumps(dict(problems=total, comparable=comparable, mismatch=mismatches)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data-dir", help="합성 자료 폴더. 생략하면 임시 폴더")
@@ -227,9 +299,17 @@ def main():
     parser.add_argument("--club", default=PRIORITY_CLUBS[0])
     parser.add_argument("--levels", type=int, nargs="+", default=[8, 9, 10, 11])
     parser.add_argument("--salary-cap", type=int, default=310)
-    parser.add_argument("--price-cap", type=int, default=20_000_000_000)
+    parser.add_argument("--price-cap", type=int, default=1_000_000_000_000)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument(
+        "--compare-pruning",
+        action="store_true",
+        help="후보 축소를 끈 탐색과 작은 문제 24개의 결과를 비교한다",
+    )
     args = parser.parse_args()
+    if args.compare_pruning:
+        compare_pruning(args)
+        return
     with tempfile.TemporaryDirectory() as temporary:
         root = args.data_dir or temporary
         generate(root, cards=args.cards, seed=args.seed)

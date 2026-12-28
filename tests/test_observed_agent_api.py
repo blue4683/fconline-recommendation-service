@@ -63,7 +63,9 @@ def write_run(root, records):
                 auto_activation=False,
                 processed_hashes=hashes,
             )
-        )
+        ),
+        encoding="utf-8",
+        newline="\n",
     )
     return root
 

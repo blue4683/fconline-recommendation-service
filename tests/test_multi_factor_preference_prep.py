@@ -35,7 +35,7 @@ PROFILES = tuple(FAMILIES)
 
 @pytest.fixture
 def policy():
-    return ScoringPolicy.model_validate_json(EXAMPLE.read_text())
+    return ScoringPolicy.model_validate_json(EXAMPLE.read_text(encoding="utf-8"))
 
 
 def spec(policy, **changes):
@@ -349,7 +349,9 @@ def test_sheet_errors_are_rejected(policy, mutate, error, message):
 
 
 def test_existing_synthetic_example_cannot_be_relabelled_as_human(policy):
-    example = evaluation.PreferenceSet.model_validate_json(SET_EXAMPLE.read_text())
+    example = evaluation.PreferenceSet.model_validate_json(
+        SET_EXAMPLE.read_text(encoding="utf-8")
+    )
     sheet = JudgmentSheet.model_validate(
         {**judgment_template(example), "judge_id": "judge-01", "play_style": "가상"}
     )
@@ -362,8 +364,8 @@ def write_batch(folder, cards, run_id="synthetic-batch", tamper=False):
     text = "".join(
         json.dumps(c.model_dump(mode="json"), ensure_ascii=False) + "\n" for c in cards
     )
-    (folder / "player_card.jsonl").write_text(text)
-    (folder / "reinforce_stats.jsonl").write_text("")
+    (folder / "player_card.jsonl").write_text(text, encoding="utf-8", newline="\n")
+    (folder / "reinforce_stats.jsonl").write_text("", encoding="utf-8", newline="\n")
     digest = hashlib.sha256(text.encode()).hexdigest()
     (folder / "report.json").write_text(
         json.dumps(
@@ -371,7 +373,9 @@ def write_batch(folder, cards, run_id="synthetic-batch", tamper=False):
                 run_id=run_id,
                 processed_hashes={"player_card.jsonl": "0" * 64 if tamper else digest},
             )
-        )
+        ),
+        encoding="utf-8",
+        newline="\n",
     )
 
 
@@ -380,7 +384,7 @@ def test_cli_prepare_import_and_evaluate_end_to_end(policy, tmp_path, capsys):
     batch = tmp_path / "batch"
     write_batch(batch, cards)
     spec_file = tmp_path / "spec.json"
-    spec_file.write_text(spec(policy).model_dump_json())
+    spec_file.write_text(spec(policy).model_dump_json(), encoding="utf-8", newline="\n")
     out = tmp_path / "prep"
     args = ["prepare", "--material-dir", str(batch), "--policy", str(EXAMPLE)]
     args += ["--spec", str(spec_file), "--output-dir", str(out)]
@@ -394,8 +398,8 @@ def test_cli_prepare_import_and_evaluate_end_to_end(policy, tmp_path, capsys):
         "selection-spec.json",
         "set.pre.json",
     ]
-    manifest = json.loads((out / "manifest.json").read_text())
-    form = (out / "form.html").read_text()
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    form = (out / "form.html").read_text(encoding="utf-8")
     assert manifest["form_sha256"] == hashlib.sha256(form.encode()).hexdigest()
     assert set(manifest["source_hashes"]) == {"player_card.jsonl", "report.json"}
     assert (
@@ -406,15 +410,17 @@ def test_cli_prepare_import_and_evaluate_end_to_end(policy, tmp_path, capsys):
         main(args)
 
     pre = evaluation.PreferenceSet.model_validate_json(
-        (out / "set.pre.json").read_text()
+        (out / "set.pre.json").read_text(encoding="utf-8")
     )
-    sheet = json.loads((out / "judgments.template.json").read_text())
+    sheet = json.loads((out / "judgments.template.json").read_text(encoding="utf-8"))
     sheet.update(judge_id="judge-01", play_style="가상 성향")
     for entry in sheet["entries"]:
         entry.update(
             verdict="prefer_a", rationale="가상 근거", judged_at=OBSERVED.isoformat()
         )
-    (tmp_path / "judgments.json").write_text(json.dumps(sheet, ensure_ascii=False))
+    (tmp_path / "judgments.json").write_text(
+        json.dumps(sheet, ensure_ascii=False), encoding="utf-8", newline="\n"
+    )
     judged_file = tmp_path / "set.judged.json"
     assert (
         main(
@@ -450,7 +456,7 @@ def test_cli_prepare_import_and_evaluate_end_to_end(policy, tmp_path, capsys):
         )
         == 0
     )
-    report = json.loads(report_file.read_text())
+    report = json.loads(report_file.read_text(encoding="utf-8"))
     assert report["quality"]["status"] == "measured"
     assert report["quality"]["passed"] is None
     assert report["splits"]["holdout"]["human"]["comparable"] == 8
@@ -459,7 +465,7 @@ def test_cli_prepare_import_and_evaluate_end_to_end(policy, tmp_path, capsys):
 
 def test_cli_rejects_tampered_or_mismatched_batches(policy, tmp_path):
     spec_file = tmp_path / "spec.json"
-    spec_file.write_text(spec(policy).model_dump_json())
+    spec_file.write_text(spec(policy).model_dump_json(), encoding="utf-8", newline="\n")
     for name, changes in (("tampered", dict(tamper=True)), ("other", dict(run_id="x"))):
         batch = tmp_path / name
         write_batch(batch, pool(), **changes)

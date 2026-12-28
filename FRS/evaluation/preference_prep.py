@@ -520,7 +520,7 @@ def _sha256(path):
 
 
 def _write(path, value):
-    with path.open("x", encoding="utf-8") as handle:
+    with path.open("x", encoding="utf-8", newline="\n") as handle:
         if isinstance(value, str):
             handle.write(value)
         else:

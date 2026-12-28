@@ -66,12 +66,12 @@ def crawling():
 
             player_data[id] = data
             if not len(player_data) % 1000:
-                with open(file_path, "w", encoding="utf8") as f:
+                with open(file_path, "w", encoding="utf8", newline="\n") as f:
                     json.dump(player_data, f, ensure_ascii=False)
 
                 print(f"{len(player_data)}개 크롤링 완료")
 
-        with open(file_path, "w", encoding="utf8") as f:
+        with open(file_path, "w", encoding="utf8", newline="\n") as f:
             json.dump(player_data, f, ensure_ascii=False)
 
         b = time.time()

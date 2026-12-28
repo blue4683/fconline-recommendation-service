@@ -532,7 +532,7 @@ def evaluation_plan(spec):
         raise ValueError("평가용 seed123/계열당3명을 유지해야 합니다.")
     cases = load_cases()
     sources = {
-        str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
+        p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted((ROOT / "FRS").rglob("*.py"))
     }
     plan = dict(
@@ -563,11 +563,14 @@ def evaluation_plan(spec):
         source_sha256=sources,
         git=dict(
             head=subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+                ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, encoding="utf-8"
             ).strip(),
             tracked_dirty=bool(
                 subprocess.check_output(
-                    ["git", "diff", "HEAD", "--name-only"], cwd=ROOT, text=True
+                    ["git", "diff", "HEAD", "--name-only"],
+                    cwd=ROOT,
+                    text=True,
+                    encoding="utf-8",
                 ).strip()
             ),
             untracked_sources=bool(
@@ -575,6 +578,7 @@ def evaluation_plan(spec):
                     ["git", "ls-files", "--others", "--exclude-standard", "FRS/"],
                     cwd=ROOT,
                     text=True,
+                    encoding="utf-8",
                 ).strip()
             ),
         ),
@@ -658,7 +662,9 @@ def run_offline(spec, *, artifact_root=ARTIFACT_ROOT):
     def save():
         report["summary"] = summarize(report["cases"])
         _save(destination / "manifest.json", report)
-        (destination / "report.md").write_text(render_report(report))
+        (destination / "report.md").write_text(
+            render_report(report), encoding="utf-8", newline="\n"
+        )
 
     save()
     try:

@@ -79,7 +79,11 @@ def load_objective(settings, data_mode):
     path = Path(settings.policy_path)
     try:
         policy = ScoringPolicy.model_validate(
-            strict_json((path if path.is_absolute() else ROOT / path).read_text())
+            strict_json(
+                (path if path.is_absolute() else ROOT / path).read_text(
+                    encoding="utf-8"
+                )
+            )
         )
         return (
             MultiFactorObjective(

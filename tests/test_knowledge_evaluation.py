@@ -19,7 +19,9 @@ def prepare(monkeypatch, tmp_path, *, model_error=False, invalid_output=False):
     )
 
     def metadata(request):
-        d = json.loads((root / evaluation.RUN_ID / "manifest.json").read_text())
+        d = json.loads(
+            (root / evaluation.RUN_ID / "manifest.json").read_text(encoding="utf-8")
+        )
         assert d["metadata_attempts"][-1]["status"] == "pending"
         if request.url.path == "/api/version":
             return httpx2.Response(200, json={"version": "test-version"})
@@ -37,7 +39,9 @@ def prepare(monkeypatch, tmp_path, *, model_error=False, invalid_output=False):
 
     class Generator:
         def generate(self, question, hits, version):
-            d = json.loads((root / evaluation.RUN_ID / "manifest.json").read_text())
+            d = json.loads(
+                (root / evaluation.RUN_ID / "manifest.json").read_text(encoding="utf-8")
+            )
             assert len(d["metadata_attempts"]) == 2
             assert d["inference_attempts"][-1]["status"] == "pending"
             if model_error:
@@ -81,7 +85,9 @@ def test_mock_live_run_reserves_attempts_and_cannot_repeat(monkeypatch, tmp_path
         metadata_requests=2,
         trace_requests=0,
     )
-    assert (root / "approval-consumed.lock").read_text() == evaluation.RUN_ID
+    assert (root / "approval-consumed.lock").read_text(
+        encoding="utf-8"
+    ) == evaluation.RUN_ID
     before = (root / evaluation.RUN_ID / "manifest.json").read_bytes()
     with pytest.raises(FileExistsError):
         evaluation.run_live()

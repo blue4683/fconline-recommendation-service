@@ -33,7 +33,9 @@ from FRS.core.squad_recommend.objective import GK_PRIORITY
 
 POLICY_PATH = "docs/examples/multi-factor-core-policy.json"
 POLICY = ScoringPolicy.model_validate(
-    json.loads((Path(__file__).resolve().parents[1] / POLICY_PATH).read_text())
+    json.loads(
+        (Path(__file__).resolve().parents[1] / POLICY_PATH).read_text(encoding="utf-8")
+    )
 )
 CONFIGURED = ObjectiveSettings(POLICY_PATH, POLICY.version)
 

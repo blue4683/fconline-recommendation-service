@@ -16,5 +16,5 @@ def update_spid():
         response.close()
     file_path = Path(__file__).resolve().parents[1] / "data/spid.json"
     file_path.parent.mkdir(parents=True, exist_ok=True)
-    with file_path.open("w", encoding="utf-8") as destination:
+    with file_path.open("w", encoding="utf-8", newline="\n") as destination:
         json.dump(contents, destination, ensure_ascii=False)

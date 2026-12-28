@@ -530,7 +530,7 @@ def test_real_stdio_fixed_context_matches_direct_success_and_exits(service, tmp_
             assert not actual.is_error and content(actual) == expected
 
     asyncio.run(exercise())
-    assert marker.read_text() == "exited"
+    assert marker.read_text(encoding="utf-8") == "exited"
 
 
 @pytest.mark.parametrize(

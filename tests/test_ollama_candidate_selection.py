@@ -275,7 +275,9 @@ def test_fixed_cases_and_manual_ground_truth_preserve_repeated_occurrences():
 def success_factory(root, run_id, calls):
     def factory(model):
         def sample(registry):
-            saved = json.loads((root / run_id / "manifest.json").read_text())
+            saved = json.loads(
+                (root / run_id / "manifest.json").read_text(encoding="utf-8")
+            )
             assert saved["attempts"][-1]["status"] == "pending"
             assert saved["attempts"][-1]["number"] == len(calls) + 1
             assert saved["plan"]["plan_sha256"]
@@ -366,7 +368,9 @@ def test_interrupt_preserves_unknown_attempt_and_lock(tmp_path):
             factory=lambda _: Mock(sample=sample),
             metadata=lambda: {},
         )
-    result = json.loads((tmp_path / "interrupt" / "manifest.json").read_text())
+    result = json.loads(
+        (tmp_path / "interrupt" / "manifest.json").read_text(encoding="utf-8")
+    )
     assert result["status"] == "interrupted_or_failed"
     assert result["attempts"][0]["status"] == "pending"
     with pytest.raises(FileExistsError):

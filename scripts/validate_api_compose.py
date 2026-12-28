@@ -104,7 +104,9 @@ def main():
                         }
                     }
                 }
-            )
+            ),
+            encoding="utf-8",
+            newline="\n",
         )
         env_file = Path(temporary) / "empty.env"
         env_file.touch()
@@ -128,6 +130,7 @@ def main():
                 text=True,
                 capture_output=True,
                 check=True,
+                encoding="utf-8",
             ).stdout
 
         try:
@@ -261,7 +264,7 @@ def main():
                 nexon_requests=0,
             )
             (output / "compose-verification.json").write_text(
-                json.dumps(summary, indent=2) + "\n"
+                json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n"
             )
             print(json.dumps(summary))
         finally:

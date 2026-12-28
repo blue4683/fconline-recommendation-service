@@ -228,7 +228,7 @@ def test_model_contract_is_checked_before_writing(tmp_path, training, change):
 
 
 def rewrite_manifest(path, change):
-    value = json.loads((path / "manifest.json").read_text())
+    value = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
     change(value)
     value["model_version"] = digest(
         {k: v for k, v in value.items() if k != "model_version"}
@@ -273,8 +273,10 @@ def test_invalid_bundle_fails_before_deserialization(bundle, monkeypatch, change
     elif change == "incomplete":
         (path / "manifest.json").unlink()
     else:
-        text = (path / "manifest.json").read_text()
-        (path / "manifest.json").write_text('{"contract_version":1,' + text[1:])
+        text = (path / "manifest.json").read_text(encoding="utf-8")
+        (path / "manifest.json").write_text(
+            '{"contract_version":1,' + text[1:], encoding="utf-8", newline="\n"
+        )
 
     def forbidden(*args, **kwargs):
         pytest.fail("검증 실패 후 역직렬화하면 안 됩니다.")

@@ -153,7 +153,9 @@ def verify(database):
 
 def main():
     compose = Path(__file__).resolve().parents[1] / "docker-compose.yml"
-    image = re.search(r"image: (mongo:[^\s]+)", compose.read_text()).group(1)
+    image = re.search(
+        r"image: (mongo:[^\s]+)", compose.read_text(encoding="utf-8")
+    ).group(1)
     name = "frs-candidate-validation-" + uuid4().hex[:12]
     username, password = "synthetic-validator", secrets.token_urlsafe(32)
     environment = {
@@ -182,9 +184,12 @@ def main():
             ],
             env=environment,
             text=True,
+            encoding="utf-8",
         ).strip()
         details = json.loads(
-            subprocess.check_output(["docker", "inspect", container], text=True)
+            subprocess.check_output(
+                ["docker", "inspect", container], text=True, encoding="utf-8"
+            )
         )[0]
         port = int(details["NetworkSettings"]["Ports"]["27017/tcp"][0]["HostPort"])
         client = MongoClient(

@@ -30,7 +30,7 @@ MATERIAL_EXAMPLE = ROOT / "docs/examples/multi-factor-preference-material.json"
 
 @pytest.fixture
 def policy():
-    return ScoringPolicy.model_validate_json(EXAMPLE.read_text())
+    return ScoringPolicy.model_validate_json(EXAMPLE.read_text(encoding="utf-8"))
 
 
 def player(person, value=140, feet=(3, 5), ovr=128, season=123, **changes):
@@ -318,7 +318,7 @@ def test_duplicate_pairs_and_baseline_policy_name_are_rejected(policy):
 
 def test_policy_version_and_membership_mismatches_are_rejected(policy):
     pset = preference_set(policy, pair("p1", A, B, judge("prefer_b")))
-    changed = json.loads(EXAMPLE.read_text())
+    changed = json.loads(EXAMPLE.read_text(encoding="utf-8"))
     changed["weak_foot_scores"] = [0, 15, 35, 70, 100]
     other = ScoringPolicy.model_validate(changed)
     with pytest.raises(ValueError, match="정책 버전"):
@@ -548,8 +548,8 @@ def test_evaluation_is_pure_and_does_not_mutate_inputs(policy, monkeypatch):
 
 
 def test_examples_are_synthetic_and_unevaluated(policy):
-    pset = PreferenceSet.model_validate_json(SET_EXAMPLE.read_text())
-    raw = json.loads(MATERIAL_EXAMPLE.read_text())
+    pset = PreferenceSet.model_validate_json(SET_EXAMPLE.read_text(encoding="utf-8"))
+    raw = json.loads(MATERIAL_EXAMPLE.read_text(encoding="utf-8"))
     assert {c["source"] for c in raw["player_card"]} == {"synthetic"}
     assert all(c["name"].startswith("가상선수_") for c in raw["player_card"])
     judgments = [j for p in pset.pairs for j in p.judgments]
@@ -564,7 +564,7 @@ def test_examples_are_synthetic_and_unevaluated(policy):
 
 
 def test_cli_writes_once_from_json_or_jsonl_material(policy, tmp_path, capsys):
-    raw = json.loads(MATERIAL_EXAMPLE.read_text())
+    raw = json.loads(MATERIAL_EXAMPLE.read_text(encoding="utf-8"))
     output = tmp_path / "out" / "report.json"
     args = [
         "--set",
@@ -575,12 +575,12 @@ def test_cli_writes_once_from_json_or_jsonl_material(policy, tmp_path, capsys):
         str(output),
     ]
     assert main([*args, "--material", str(MATERIAL_EXAMPLE), "--sensitivity", "5"]) == 0
-    written = json.loads(output.read_text())
+    written = json.loads(output.read_text(encoding="utf-8"))
     summary = json.loads(capsys.readouterr().out)
     assert summary["quality"] == "not_evaluated"
     assert summary["report_version"] == written["report_version"]
     expected = evaluate_preferences(
-        PreferenceSet.model_validate_json(SET_EXAMPLE.read_text()),
+        PreferenceSet.model_validate_json(SET_EXAMPLE.read_text(encoding="utf-8")),
         policies=[policy],
         cards=[PlayerCard.model_validate(c) for c in raw["player_card"]],
         sensitivity_steps=(5,),
@@ -591,22 +591,26 @@ def test_cli_writes_once_from_json_or_jsonl_material(policy, tmp_path, capsys):
     folder = tmp_path / "batch"
     folder.mkdir()
     (folder / "player_card.jsonl").write_text(
-        "\n".join(json.dumps(c, ensure_ascii=False) for c in raw["player_card"]) + "\n"
+        "\n".join(json.dumps(c, ensure_ascii=False) for c in raw["player_card"]) + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
-    (folder / "reinforce_stats.jsonl").write_text("")
+    (folder / "reinforce_stats.jsonl").write_text("", encoding="utf-8", newline="\n")
     other = tmp_path / "jsonl.json"
     args[-1] = str(other)
     assert main([*args, "--material-dir", str(folder), "--sensitivity", "5"]) == 0
-    assert json.loads(other.read_text()) == expected
+    assert json.loads(other.read_text(encoding="utf-8")) == expected
     bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({**raw, "card_price": []}))
+    bad.write_text(
+        json.dumps({**raw, "card_price": []}), encoding="utf-8", newline="\n"
+    )
     with pytest.raises(SystemExit):
         main([*args[:-1], str(tmp_path / "x.json"), "--material", str(bad)])
 
 
 def test_example_reference_time_is_within_material_validity():
-    pset = PreferenceSet.model_validate_json(SET_EXAMPLE.read_text())
-    raw = json.loads(MATERIAL_EXAMPLE.read_text())
+    pset = PreferenceSet.model_validate_json(SET_EXAMPLE.read_text(encoding="utf-8"))
+    raw = json.loads(MATERIAL_EXAMPLE.read_text(encoding="utf-8"))
     reference = pset.material.reference_time
     for c in (PlayerCard.model_validate(row) for row in raw["player_card"]):
         assert c.observed_at <= reference < c.valid_until

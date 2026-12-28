@@ -1,9 +1,9 @@
 """승인된 Stage 1-C 축소 수집. 같은 실행의 체크포인트와 요청 상한을 유지한다."""
 
 import argparse
-import fcntl
 import hashlib
 import json
+import sys
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 
@@ -27,25 +27,47 @@ from FRS.utils.crawling.pilot import (
     write_json,
 )
 
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
 COLLECTION_ID = "stage-1-c-20261018"
 SAMPLE_SIZE = 1000
 MAX_ATTEMPTS = 2100
 
 
+def _lock(handle):
+    if sys.platform == "win32":
+        # msvcrt는 현재 위치의 바이트를 잠그므로 항상 첫 바이트를 대상으로 한다.
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(handle):
+    if sys.platform == "win32":
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 @contextmanager
 def collection_lock(path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as handle:
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+            _lock(handle)
+        except (BlockingIOError, PermissionError):
             raise PilotStopped(
                 "같은 실행의 수집 프로세스가 이미 동작 중입니다."
             ) from None
         try:
             yield
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            _unlock(handle)
 
 
 def plan():
@@ -169,7 +191,7 @@ class CardCollection(Pilot):
                 duration_ms=None,
             )
             self.logs.append(log)
-            with log_path.open("a", encoding="utf-8") as target:
+            with log_path.open("a", encoding="utf-8", newline="\n") as target:
                 target.write(log.model_dump_json() + "\n")
         for entry in self.state.get("responses", []):
             body = (raw_path / entry["path"]).read_bytes()

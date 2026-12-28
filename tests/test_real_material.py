@@ -62,15 +62,19 @@ def test_batches_must_match_the_explicit_run(finished):
 
 def test_tampered_or_unfinished_material_is_rejected(finished):
     path = finished / RUN_ID / "card_price.jsonl"
-    path.write_text(path.read_text() + "\n")
+    path.write_text(
+        path.read_text(encoding="utf-8") + "\n", encoding="utf-8", newline="\n"
+    )
     with pytest.raises(RealMaterialError):
         ObservedMaterial(finished, RUN_ID)
 
 
 def test_stopped_run_and_bad_ids_are_rejected(finished):
     report = finished / RUN_ID / "report.json"
-    value = json.loads(report.read_text())
-    report.write_text(json.dumps({**value, "status": "stopped"}))
+    value = json.loads(report.read_text(encoding="utf-8"))
+    report.write_text(
+        json.dumps({**value, "status": "stopped"}), encoding="utf-8", newline="\n"
+    )
     with pytest.raises(RealMaterialError):
         ObservedMaterial(finished, RUN_ID)
     for bad in ("latest", "../real-data-x", "synthetic"):

@@ -296,11 +296,11 @@ def test_new_batch_verifier_rejects_tampering(run, case):
         (run.raw_path / entry["path"]).write_bytes(b"changed")
     elif case == "derived":
         path = run.processed_path / "card_salary.jsonl"
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         value = json.loads(lines[0])
         value["salary"] += 1
         lines[0] = json.dumps(value)
-        path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
         run.state["processed_hashes"][path.name] = hashlib.sha256(
             path.read_bytes()
         ).hexdigest()

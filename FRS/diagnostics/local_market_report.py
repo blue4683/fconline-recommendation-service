@@ -99,7 +99,9 @@ def build_local_report(
     target = output_dir / "price_observations.jsonl"
     temporary = target.with_suffix(".tmp")
     temporary.write_text(
-        "".join(price.model_dump_json() + "\n" for price in prices), encoding="utf-8"
+        "".join(price.model_dump_json() + "\n" for price in prices),
+        encoding="utf-8",
+        newline="\n",
     )
     temporary.replace(target)
     return report

@@ -46,7 +46,7 @@ def now():
 def write_json(path, value):
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
     )
     temporary.replace(path)
 
@@ -279,7 +279,7 @@ class Pilot:
             )
             self.logs.append(log)
             with (self.processed_path / "crawl_log.jsonl").open(
-                "a", encoding="utf-8"
+                "a", encoding="utf-8", newline="\n"
             ) as target:
                 target.write(log.model_dump_json() + "\n")
             self.flush()
@@ -347,7 +347,7 @@ class Pilot:
 
     def save_record(self, collection, record):
         with (self.processed_path / f"{collection}.jsonl").open(
-            "a", encoding="utf-8"
+            "a", encoding="utf-8", newline="\n"
         ) as target:
             target.write(record.model_dump_json() + "\n")
         self.records[collection].append(record)

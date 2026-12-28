@@ -8,7 +8,6 @@ const props = defineProps<{
   baseUrl: string;
   check: HealthCheck | null;
   checking: boolean;
-  /** 진행 중에는 다시 확인을 막는다. 서버는 한 번에 한 요청만 받는다. */
   locked: boolean;
   now: () => number;
 }>();
@@ -52,14 +51,12 @@ const view = computed(() => {
 
 const health = computed(() => (props.check?.kind === 'ready' || props.check?.kind === 'unavailable' ? props.check.health : null));
 
-/** 관측 모드의 실행 ID. 서버가 명시한 배치 값만 보이며 최신 실행을 추측하지 않는다. */
 const observedRuns = computed(() => {
   const material = health.value?.material;
   if (health.value?.data_mode !== 'observed' || !material) return null;
   return [...new Set(Object.values(material.batches))].join(', ');
 });
 
-/** 브라우저 시계 기준 안내일 뿐이다. 실제 만료 판단은 서버가 한다. */
 const pastValidUntil = computed(() => {
   const until = health.value?.material?.valid_until;
   return props.check?.kind === 'ready' && until !== undefined && props.now() >= Date.parse(until);
@@ -70,41 +67,27 @@ const pastValidUntil = computed(() => {
   <section class="server" :data-tone="view.tone" aria-live="polite" data-testid="server-status">
     <div class="head">
       <h2 class="title" data-testid="server-title">{{ view.title }}</h2>
+      <div class="inline-facts" v-if="health">
+        <span v-if="health.data_mode" data-testid="server-data-mode">
+          {{ health.data_mode === 'observed' ? '넥슨 데이터센터 관측 자료' : '합성 가상 리그 자료' }}
+        </span>
+        <span v-if="observedRuns" class="mono" data-testid="server-observed-run">{{ observedRuns }}</span>
+        <span v-if="health.selector === 'rule'" data-testid="server-model-free">모델 없이 동작</span>
+        <span v-else-if="health.model" class="mono">
+          {{ health.model.name }} <span class="quiet" :title="health.model.digest">{{ health.model.digest.slice(0, 12) }}</span>
+        </span>
+      </div>
       <button type="button" class="refresh" :disabled="checking || locked" @click="emit('refresh')">다시 확인</button>
     </div>
+
     <p v-if="view.note" class="note">{{ view.note }}</p>
-    <dl v-if="health" class="facts">
-      <div v-if="health.data_mode">
-        <dt>자료 모드</dt>
-        <dd data-testid="server-data-mode">{{ health.data_mode === 'observed' ? '넥슨 데이터센터 관측 자료' : '합성 가상 리그 자료' }}</dd>
-      </div>
-      <div v-if="observedRuns">
-        <dt>관측 실행</dt>
-        <dd data-testid="server-observed-run">{{ observedRuns }}</dd>
-      </div>
-      <div v-if="health.selector === 'rule'">
-        <dt>모델</dt>
-        <dd data-testid="server-model-free">모델 없이 동작</dd>
-      </div>
-      <div v-if="health.model">
-        <dt>모델</dt>
-        <dd>
-          {{ health.model.name }} <span class="quiet" :title="health.model.digest">{{ health.model.digest.slice(0, 12) }}</span>
-        </dd>
-      </div>
-      <div v-if="health.model?.checked_at">
-        <dt>모델 확인</dt>
-        <dd>{{ formatTime(health.model.checked_at) }} (서버 시작 때)</dd>
-      </div>
-      <div v-if="health.material">
-        <dt>관측 시각</dt>
-        <dd data-testid="server-observed-at">{{ formatTime(health.material.observed_at) }}</dd>
-      </div>
-      <div v-if="health.material">
-        <dt>유효 기한</dt>
-        <dd data-testid="server-valid-until">{{ formatTime(health.material.valid_until) }}</dd>
-      </div>
-    </dl>
+
+    <div v-if="health?.material || health?.model?.checked_at" class="time-row mono">
+      <span v-if="health.material">관측 시각 <span data-testid="server-observed-at">{{ formatTime(health.material.observed_at) }}</span></span>
+      <span v-if="health.material">유효 기한 <span data-testid="server-valid-until">{{ formatTime(health.material.valid_until) }}</span></span>
+      <span v-if="health.model?.checked_at">모델 확인 {{ formatTime(health.model.checked_at) }}</span>
+    </div>
+
     <p v-if="health?.data_mode === 'observed'" class="note">가격은 참고가격이며 거래를 보장하지 않습니다. 현재 기준 절대 BP이며 별도로 환산하지 않습니다.</p>
     <p v-if="pastValidUntil" class="warn" data-testid="server-past-deadline">
       이 화면의 시계로는 유효 기한이 지났습니다. 다시 확인해 주세요.
@@ -117,70 +100,89 @@ const pastValidUntil = computed(() => {
 
 <style scoped>
 .server {
-  --tone: var(--info);
-  border-top: 1px solid var(--rule);
-  padding-top: 1rem;
+  --tone: var(--status-info);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 0.625rem 0.875rem;
   display: grid;
   gap: 0.375rem;
-  font-size: var(--step--1);
+  font-size: 0.8125rem;
 }
+
 .server[data-tone='ok'] {
-  --tone: var(--ok);
+  --tone: var(--status-verified);
 }
+
 .server[data-tone='bad'] {
-  --tone: var(--bad);
+  --tone: var(--status-alert);
+  border-color: var(--status-alert-border);
+  background: var(--status-alert-bg);
 }
+
 .head {
   display: flex;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.5rem 1rem;
 }
+
 .title {
-  font-size: var(--step-0);
+  font-size: var(--step--1);
   font-weight: 700;
   color: var(--tone);
 }
-.refresh {
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  background: var(--surface);
-  padding: 0.25rem 0.625rem;
-  font-size: var(--step--1);
-  color: var(--ink-2);
-  cursor: pointer;
-  flex-shrink: 0;
+
+.inline-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 0.875rem;
+  flex: 1 1 auto;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
 }
+
+.refresh {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  padding: 0.25rem 0.625rem;
+  min-height: 2rem;
+  font-size: 0.75rem;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.refresh:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
 .refresh:disabled {
   cursor: not-allowed;
-  opacity: 0.6;
+  opacity: 0.55;
 }
+
+.time-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
 .note {
-  color: var(--ink-2);
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
-.facts {
-  margin: 0.25rem 0 0;
-  display: grid;
-  gap: 0.125rem;
-}
-.facts div {
-  display: grid;
-  grid-template-columns: 4.75rem 1fr;
-  gap: 0.5rem;
-}
-.facts dt {
-  color: var(--ink-3);
-}
-.facts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
+
 .quiet {
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
 }
+
 .warn {
-  color: var(--warn);
+  color: var(--status-warn);
+  font-size: 0.75rem;
 }
 </style>

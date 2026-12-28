@@ -514,3 +514,49 @@ OVR 분할 구현(`--split-ovr`, 네트워크 0):
 
 후속(같은 날, 사용자 승인): data 체크아웃의 로컬 master를 `cfcbe82`에서 `994561e`로 fast-forward했다(작업 트리 변경·의존성 파일 변경 없음, `.env` 바이트 불변, `--check-environment` 통과). 상주 Agent는 시작하지 않았다. 새 `.env.example` 키 `AGENT_SCORING_POLICY_PATH`·`AGENT_SCORING_POLICY_VERSION`은 data 체크아웃 `.env`에 없으므로, 그대로 시작하면 다요소 방식은 꺼진다. 이 값 설정은 별도 결정이다. 같은 요청으로 #166을 #167로 master에 merge commit `21b9e5f` 병합했다(master tree = develop tree).
 
+### 12.25 능력치를 목록 응답으로 받는 `--list-stats` (2026-12-28)
+
+배경: 전체 수집 `real-data-20261022-b`의 요청 5,531회 중 5,445회가 카드별 능력치 상세였다. `stat_score`가 읽는 18개 능력치·등록 포지션 OVR·양발은 검색 목록에 있다. 3클럽 예상 요청은 282회(1회차 목록 83 + 급여 대조 3 + 최종 49칸 × 4)다.
+
+**계약 변경:** "목록 결과를 `PlayerCard`로 저장하지 않는다"는 규칙에 `--list-stats`의 5회 대조를 통과한 경우만 예외로 둔다. 다른 목록 실행에는 기존 규칙을 유지한다.
+
+확인 요청(사용자 승인 1회, 소진): 리버풀·급여 36~99·5강·`finishing, composure, shortpassing, gkdiving`. 응답 열 `data-type`이 요청과 순서까지 같았고 21장의 값이 10월 상세와 모두 같았다. 10월 같은 칸은 22장이었고 1장(596181291, 급여 40)은 응답에 없었다(원인 미확인, 추가 요청 없음). **나머지 새 열 값 10개**(`crossing, dribbling, agility, interceptions, standingtackle, marking, headingaccuracy, jumping, gkreflexes, gkpositioning`)는 서버로 확인하지 않았다. 이름이 다르면 해당 회차의 열 대조에서 중단한다.
+
+| 회차 | 요청 값 | 저장 이름 |
+|---|---|---|
+| 1 | sprintspeed, acceleration, strength, stamina | speed, accelartion, struggle, stamina |
+| 2 | finishing, composure, shortpassing, crossing | goal_determination, composure, short_pass, cross |
+| 3 | dribbling, agility, interceptions, standingtackle | dribble, agility, intercept, tackle |
+| 4 | marking, headingaccuracy, jumping, gkreflexes | man-to-man_defense, header, jump, gk_reaction_speed |
+| 5 | gkdiving, gkpositioning, sprintspeed, stamina | gk_diving, gk_positioning, speed, stamina(1회차와 대조) |
+
+수집 규칙:
+
+- 1회차는 기존 목록 수집·200장 분할·11강 급여 대조다. 2~5회차는 1회차의 최종 칸만 열을 바꿔 다시 요청하고 새로 분할하지 않는다. 능력치 상세 요청은 0회다.
+- 중단: 회차 사이 카드 집합·이름·급여·등록 포지션·OVR·양발 불일치, 능력치 값 불일치, 200장 이상 응답, 1회차의 잘린 칸, 양발 누락, 상한·차단·연결 오류. 가공 파일은 만들지 않는다.
+- 가격은 1회차 관측만 쓴다. 이후 회차에서 달라진 가격 키는 건수(`later_price_changes`)만 남긴다.
+- `--catalog-only`·`--prices-only`·`--nation`(국적은 상세 국기로 확인)과 함께 쓸 수 없다. 기본은 계획 출력이고 `--run`은 실행마다 run-id·상한 승인이 필요하다.
+
+카드 생성: 18개 능력치·등록 포지션과 그 OVR·양발·이름만 넣고 키·몸무게·체형·개인기·특성은 `null`이다. `observed_at`은 쓰인 회차 중 가장 이른 시각(기한 7일), `version`은 사용한 응답 해시를 회차 순서로 묶은 SHA256이다. 6~11강 급여·강화 파생은 기존 규칙이다. 가공 파일 5종·`completed`·보고서 `mode=list_stats`·`list_stat_names`라 공급기·가격 갱신(`refresh_prices.py`)이 그대로 읽는다.
+
+검증기 `verify_realdata`: 기존 원본·간격·재생 검사에 더해 주 파서 없이 회차별 요청 폼·최종 칸 재사용·18개 능력치·양발·이름·포지션·OVR·급여·관측 시각·기한·버전을 원본에서 다시 확인한다.
+
+**타 포지션 배치:** 목록에는 등록 외 포지션 OVR이 없어, 이 배치에서는 타 포지션 후보가 기존 `missing_ovr` 규칙으로 빠진다(의도한 동작). OVR을 능력치로 역산하지 않고 엔진 규칙은 바꾸지 않았다.
+
+오프라인 확인(새 요청 0):
+
+- 10월 목록 원본의 5강 행 5,445장을 새 파서로 읽어 상세 카드와 대조: 이름·등록 포지션·급여·네 능력치·양발·OVR 불일치 0. 상세에 OVR 키가 없는 LF·RF 6장(값 9개)은 목록에만 값이 있다.
+- 기존 세 모드(전체·측정·가격)는 합성 실행의 요청·원본·가공·보고서 245개 파일이 변경 전과 바이트가 같고, `real-data-20261022-b`(5,531회) 재생 검증을 통과했다.
+- `stat_score` 비교(4-2-3-1·8강·급여 310, 평가 시각은 b의 마지막 관측 +1초, 평가용이며 현재 추천 아님). 상세 배치와, 같은 카드에서 18개 능력치·등록 포지션 OVR·양발만 남긴 임시 배치를 풀었다. 12건 모두 `optimal`.
+
+| 클럽 | 예산 BP | 점수 합(상세 → 목록 형태) | 타 포지션 배치 수 |
+|---|---|---|---|
+| 리버풀 | 10억 | 1498.12 → 1497.73 (−0.39) | 1 → 0 |
+| 리버풀 | 1조 | 1502.54 → 1502.08 (−0.46) | 1 → 0 |
+| 첼시 | 10억 / 1조 | 1508.24 / 1519.84 (같음) | 0 → 0 |
+| 바이에른 뮌헨 | 10억 / 1조 | 1512.13 / 1517.88 (같음) | 0 → 0 |
+
+이 6개 조건 밖(다른 포메이션·강화·예산)의 점수 차이는 확인하지 않았다. 첼시·뮌헨 4건은 총 가격도 같고 같은 선수의 자리만 바뀌었으며, 리버풀 2건은 선수 구성과 총 가격이 달랐다.
+
+남은 일: 본 수집(run-id·상한 승인 필요)과 `verify_realdata`. `stat_score`의 웹·API 연결, DB 적재, 서비스 자료 전환은 범위 밖이다. 제공자 허용(0-B)은 계속 미확정이다.
+

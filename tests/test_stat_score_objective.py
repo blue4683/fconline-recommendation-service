@@ -15,6 +15,7 @@ from FRS.core.squad_recommend.solver import stat_score_engine_spec
 from FRS.core.squad_recommend.stat_score import (
     _PROFILES,
     _SLOT_PROFILES,
+    GK_CONCESSION_UNITS,
     StatScoreObjective,
     stat_score_spec,
 )
@@ -101,7 +102,7 @@ def test_goalkeeper_never_crosses_field_slots():
 def brute_score(snap):
     query = snap.to_dict()["query"]
     pools = [rows(snap, slot) for slot in SLOTS]
-    best = None
+    feasible = []
     for picked in itertools.product(*pools):
         if len({r["spid"] for r in picked}) != 11:
             continue
@@ -109,19 +110,24 @@ def brute_score(snap):
         salary = sum(r["observations"]["card_salary"]["salary"] for r in picked)
         if price > query["price_cap"] or salary > query["salary_cap"]:
             continue
-        total = sum(r["score_units"] for r in picked)
-        best = max((total, price), best or (total, price))
-    return best
+        keeper = picked[SLOTS.index("GK")]["score_units"]
+        field = sum(r["score_units"] for r in picked) - keeper
+        feasible.append((field, keeper, price))
+    # 필드 최댓값에서 양보 폭 안의 해 중 GK, 필드, 사용액 순으로 가장 큰 해다.
+    floor = max(row[0] for row in feasible) - GK_CONCESSION_UNITS
+    keeper, field, price = max((k, f, p) for f, k, p in feasible if f >= floor)
+    return field + keeper, keeper, price
 
 
-def test_solver_matches_brute_force_score_then_spend():
+def test_solver_matches_brute_force_field_then_goalkeeper_then_spend():
     data = base()
     # 최고 ST 후보는 예산 때문에 다른 자리를 낮춰야만 쓸 수 있는 가상 구성이다.
     add(data, "ST", 40, stats=stats(150), price=40, left_foot=1, right_foot=5)
     add(data, "CB", 41, stats=stats(130), price=30, left_foot=3, right_foot=5)
+    add(data, "GK", 42, stats=stats(140), price=45, left_foot=1, right_foot=5)
     snap = scored(data, price_cap=140)
     # 전수 탐색이 가능하도록 자리별 기본 후보와 신규 2명만 남긴다.
-    keep = {123000040, 123000041}
+    keep = {123000040, 123000041, 123000042}
 
     def prune(content):
         # data_set은 슬롯 순서대로 자리마다 한 명씩 만든다.
@@ -146,7 +152,9 @@ def test_solver_matches_brute_force_score_then_spend():
     assert result.engine_version == stat_score_engine_spec()["engine_version"]
     assert result.best_bound is None and result.absolute_gap is None
     report = result.validation
-    assert (report.total_score_units, report.total_price) == brute_score(snap)
+    keeper = next(p.spid for p in report.players if p.slot == "GK")
+    score = next(c["score_units"] for c in rows(snap, "GK") if c["spid"] == keeper)
+    assert (report.total_score_units, score, report.total_price) == brute_score(snap)
 
 
 def test_validator_rejects_forged_score_placement_and_weights():

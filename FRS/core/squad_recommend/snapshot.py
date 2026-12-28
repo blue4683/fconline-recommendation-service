@@ -256,7 +256,7 @@ def build_snapshot(
     )
     policy = snapshot_spec()
     families = placement_spec()["families"]
-    cache = {}
+    cache, groups = {}, {}
     eligible, exclusions = [], []
     for slot in FORMATION_SLOTS[query.formation]:
         family = families.get(slot, slot)
@@ -279,7 +279,10 @@ def build_snapshot(
                         batches=query.batches,
                     )
                     cache[key] = candidate_search(
-                        search_query, **material, supported_clubs=supported_clubs
+                        search_query,
+                        **material,
+                        supported_clubs=supported_clubs,
+                        group_cache=groups,
                     )
                 result = cache[key]
                 for candidate in result.candidates:

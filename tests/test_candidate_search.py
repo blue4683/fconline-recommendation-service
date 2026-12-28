@@ -414,3 +414,19 @@ def test_indexes_are_explicit_nonunique_and_do_not_destroy_conflicting_evidence(
         db[resource].create_index.assert_called_once_with(
             list(keys), name="candidate_lookup"
         )
+
+
+def test_shared_group_cache_matches_uncached_search_across_positions_and_levels():
+    data = dataset()
+    data["salaries"] += dataset(6)["salaries"]
+    data["prices"] += dataset(6)["prices"]
+    cache = {}
+    for position in ("ST", "CB"):
+        for level in (5, 6):
+            q = query(position=position, reinforce_level=level)
+            cached = candidate_search(
+                q, **data, supported_clubs=CLUBS, group_cache=cache
+            )
+            assert cached == search(data, q)
+    # 선수·팀컬러 1개씩, 급여·가격·강화는 강화별 1개씩이며 위치 수와 무관하다.
+    assert len(cache) == 2 + 3 * 2

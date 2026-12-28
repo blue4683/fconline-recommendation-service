@@ -10,8 +10,9 @@ import StatusStrip from './components/StatusStrip.vue';
 import { optionFor, parseObjectives } from './contracts/agentObjectives';
 import type { DataMode } from './contracts/webAgentV1';
 import { DEFAULT_OBJECTIVE, type ObjectiveId } from './contracts/webAgentV2';
-import { OBJECTIVE_LISTINGS, objectivesResponse, SCENARIOS, type ObjectiveListingId, type ScenarioId } from './mocks/fixtures';
+import { OBJECTIVE_LISTINGS, mockCardFor, objectivesResponse, SCENARIOS, type ObjectiveListingId, type ScenarioId } from './mocks/fixtures';
 import { createMockTransport } from './mocks/mockTransport';
+import { createCardFetcher, type CardFetcher } from './services/cards';
 import { createHealthChecker, type HealthCheck, type HealthChecker } from './services/health';
 import { createObjectivesChecker, type ObjectivesCheck, type ObjectivesChecker } from './services/objectives';
 import { createLiveTransport, normalizeBaseUrl } from './services/liveTransport';
@@ -24,6 +25,7 @@ const props = withDefaults(
     makeTransport?: (mode: TransportMode, scenario: () => ScenarioId) => Transport | null;
     checkHealth?: HealthChecker;
     checkObjectives?: ObjectivesChecker;
+    fetchCard?: CardFetcher;
     now?: () => number;
     mockDelayMs?: number;
   }>(),
@@ -32,6 +34,7 @@ const props = withDefaults(
     makeTransport: undefined,
     checkHealth: undefined,
     checkObjectives: undefined,
+    fetchCard: undefined,
     now: undefined,
     mockDelayMs: 450,
   },
@@ -87,6 +90,7 @@ const listing = computed(() => (objectives.value?.kind === 'listed' ? objectives
 
 watch(mode, (m) => {
   rec.reset();
+  requestStartedAt.value = null;
   if (m === 'live') {
     void refreshHealth();
   } else {
@@ -139,16 +143,30 @@ const blockedReason = computed(() => {
   return null;
 });
 
+const cardFetcher = computed<CardFetcher | null>(() => {
+  if (props.fetchCard) return props.fetchCard;
+  if (mode.value === 'live' && baseUrl.value) return createCardFetcher(baseUrl.value);
+  if (mode.value === 'mock') {
+    return (spid, level) => Promise.resolve(mockCardFor(spid, level, nowFn()));
+  }
+  return null;
+});
+
 const running = computed(() => rec.phase.value === 'running');
+const requestStartedAt = ref<number | null>(null);
 
 watch(running, (now, before) => {
-  if (before && !now && mode.value === 'live') void refreshHealth();
+  if (before && !now) {
+    requestStartedAt.value = null;
+    if (mode.value === 'live') void refreshHealth();
+  }
 });
 
 function onSubmit(message: string): void {
   if (mode.value === null) return;
   const transport = transportFor(mode.value);
   if (!transport) return;
+  requestStartedAt.value = nowFn();
   void rec.send(message, transport, objective.value);
 }
 </script>
@@ -245,6 +263,8 @@ function onSubmit(message: string): void {
           :started="rec.started.value"
           :steps="rec.progress.value"
           :running="running"
+          :started-at="requestStartedAt"
+          :now="props.now"
         />
       </section>
 
@@ -255,10 +275,11 @@ function onSubmit(message: string): void {
           :outcome="rec.outcome.value"
           :expired="rec.expired.value"
           :observed-at="observedAt"
+          :fetch-card="cardFetcher"
         />
         <div v-else-if="running" class="pending-box" data-testid="pending">
           <p class="pending-lead">결과는 서버 검증이 끝난 뒤 한 번에 표시됩니다.</p>
-          <p class="pending-sub">OR-Tools CP-SAT 조합 최적화와 독립 검증기 재확인을 수행하고 있습니다.</p>
+          <p class="pending-sub">OR-Tools CP-SAT 조합 최적화와 독립 검증기 재확인을 수행하고 있습니다. 탐색은 최대 90초(전체 요청 제한 150초)가 걸릴 수 있습니다.</p>
         </div>
         <div v-else class="idle-pitch">
           <FormationPitch formation="4-2-3-1" :rows="[]" :empty-mode="true" />

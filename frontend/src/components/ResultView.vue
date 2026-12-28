@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
+import { CARD_STAT_SPECS, type CardDetail, type StatGroup } from '../contracts/agentCard';
 import type { Conditions, FinalStatus, SquadRow } from '../contracts/webAgentV1';
 import {
   isFinalV2,
@@ -12,6 +13,7 @@ import {
   type StageStatus,
 } from '../contracts/webAgentV2';
 import type { AnyFinalResult, Outcome } from '../services/agentSession';
+import type { CardFetcher } from '../services/cards';
 import { formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
 import FormationPitch from './FormationPitch.vue';
 import SquadTable from './SquadTable.vue';
@@ -20,6 +22,7 @@ const props = defineProps<{
   outcome: Outcome;
   expired: boolean;
   observedAt?: string | null;
+  fetchCard?: CardFetcher | null;
 }>();
 
 type Tone = 'ok' | 'info' | 'warn' | 'bad';
@@ -159,6 +162,29 @@ const showSquad = computed(() => final.value?.squad != null && !props.expired);
 
 const selectedSlot = ref<string | null>(null);
 
+type CardPanelState =
+  | { kind: 'idle' }
+  | { kind: 'loading'; key: string }
+  | { kind: 'ok'; key: string; card: CardDetail }
+  | { kind: 'error'; key: string; message: string };
+
+const cardCache = ref<Record<string, CardDetail>>({});
+const cardState = ref<CardPanelState>({ kind: 'idle' });
+let cardAbort: AbortController | null = null;
+let cardGen = 0;
+
+onUnmounted(() => {
+  cardAbort?.abort();
+  cardAbort = null;
+});
+
+watch(
+  () => final.value,
+  () => {
+    cardCache.value = {};
+  },
+);
+
 watch(
   () => final.value?.squad?.rows,
   (rows) => {
@@ -177,6 +203,118 @@ const selectedPlayer = computed<(SquadRow | SquadRowV2) | null>(() => {
   if (!rows || !showSquad.value) return null;
   return rows.find((r) => r.slot === selectedSlot.value) ?? rows[0] ?? null;
 });
+
+watch(
+  [selectedPlayer, () => props.fetchCard],
+  async ([player, fetcher]) => {
+    cardAbort?.abort();
+    cardAbort = null;
+    const gen = ++cardGen;
+    if (!player) {
+      cardState.value = { kind: 'idle' };
+      return;
+    }
+    const key = `${player.spid}:${player.reinforce_level}`;
+    const cached = cardCache.value[key];
+    if (cached) {
+      cardState.value = { kind: 'ok', key, card: cached };
+      return;
+    }
+    if (!fetcher) {
+      cardState.value = { kind: 'idle' };
+      return;
+    }
+    cardState.value = { kind: 'loading', key };
+    const controller = new AbortController();
+    cardAbort = controller;
+    try {
+      const res = await fetcher(player.spid, player.reinforce_level, controller.signal);
+      if (gen !== cardGen || controller.signal.aborted) return;
+      if (res.kind === 'ok') {
+        cardCache.value = { ...cardCache.value, [key]: res.card };
+        cardState.value = { kind: 'ok', key, card: res.card };
+      } else if (res.kind === 'error') {
+        cardState.value = { kind: 'error', key, message: res.message };
+      } else if (res.kind === 'unreachable') {
+        cardState.value = { kind: 'error', key, message: '서버에 연결하지 못해 선수 상세를 불러오지 못했습니다.' };
+      } else {
+        cardState.value = { kind: 'error', key, message: res.detail };
+      }
+    } catch (error) {
+      if (gen !== cardGen || controller.signal.aborted) return;
+      cardState.value = {
+        kind: 'error',
+        key,
+        message: error instanceof Error ? error.message : '선수 상세 조회 중 오류가 발생했습니다.',
+      };
+    }
+  },
+  { immediate: true },
+);
+
+const activeCard = computed<CardDetail | null>(() => {
+  if (cardState.value.kind !== 'ok' || !selectedPlayer.value) return null;
+  const key = `${selectedPlayer.value.spid}:${selectedPlayer.value.reinforce_level}`;
+  return cardState.value.key === key ? cardState.value.card : null;
+});
+
+const cardSeasons = computed<Record<string, string | null>>(() => {
+  const out: Record<string, string | null> = {};
+  for (const [k, card] of Object.entries(cardCache.value)) {
+    out[k] = card.season;
+  }
+  return out;
+});
+
+const cardPositionOvrs = computed<{ pos: string; ovr: number }[]>(() => {
+  const card = activeCard.value;
+  if (!card) return [];
+  const seen = new Set<string>();
+  const out: { pos: string; ovr: number }[] = [];
+  for (const pos of card.positions) {
+    const ovr = card.position_ovr[pos];
+    if (typeof ovr === 'number') {
+      seen.add(pos);
+      out.push({ pos, ovr });
+    }
+  }
+  for (const [pos, ovr] of Object.entries(card.position_ovr)) {
+    if (!seen.has(pos)) out.push({ pos, ovr });
+  }
+  return out;
+});
+
+const cardStatGroups = computed<{ group: StatGroup | '기타 능력치'; items: { key: string; label: string; value: number }[] }[]>(() => {
+  const card = activeCard.value;
+  if (!card) return [];
+  const groupsOrder: StatGroup[] = ['공격 · 패스', '스피드 · 피지컬', '수비', 'GK'];
+  const knownKeys = new Set<string>();
+  const result: { group: StatGroup | '기타 능력치'; items: { key: string; label: string; value: number }[] }[] = [];
+  for (const group of groupsOrder) {
+    const items: { key: string; label: string; value: number }[] = [];
+    for (const spec of CARD_STAT_SPECS) {
+      if (spec.group !== group) continue;
+      knownKeys.add(spec.key);
+      if (Object.prototype.hasOwnProperty.call(card.stats, spec.key)) {
+        items.push({ key: spec.key, label: spec.label, value: card.stats[spec.key]! });
+      }
+    }
+    if (items.length > 0) result.push({ group, items });
+  }
+  const extra: { key: string; label: string; value: number }[] = [];
+  for (const [key, value] of Object.entries(card.stats)) {
+    if (!knownKeys.has(key)) extra.push({ key, label: key, value });
+  }
+  if (extra.length > 0) result.push({ group: '기타 능력치', items: extra });
+  return result;
+});
+
+const activeCardStatCount = computed(() => (activeCard.value ? Object.keys(activeCard.value.stats).length : 0));
+
+function footDisplay(card: CardDetail): string {
+  if (card.left_foot === null && card.right_foot === null) return '미상';
+  return `L${card.left_foot ?? '-'} / R${card.right_foot ?? '-'}`;
+}
 
 function selectPlayer(slot: string): void {
   selectedSlot.value = slot;
@@ -314,6 +452,7 @@ function versionText(v: Record<string, string>): string {
           :rows="final.squad.rows"
           :selected-slot="selectedSlot"
           :multi-factor="multi"
+          :card-seasons="cardSeasons"
           @select="selectPlayer"
         />
 
@@ -322,6 +461,7 @@ function versionText(v: Record<string, string>): string {
             <div class="drawer-head">
               <div class="drawer-title">
                 <span class="slot-pill display-num">{{ selectedPlayer.slot }}</span>
+                <span v-if="activeCard?.season" class="season-pill mono" data-testid="card-season">{{ activeCard.season }}</span>
                 <h3 class="player-name">{{ selectedPlayer.name }}</h3>
                 <span class="grade-tag" :data-tier="selectedPlayer.reinforce_level >= 8 ? 'platinum' : 'gold'">
                   +{{ selectedPlayer.reinforce_level }}
@@ -356,7 +496,7 @@ function versionText(v: Record<string, string>): string {
             <dl class="drawer-meta">
               <div>
                 <dt>급여</dt>
-                <dd class="mono">{{ groupDigits(selectedPlayer.salary) }}</dd>
+                <dd class="mono">{{ groupDigits(activeCard?.salary ?? selectedPlayer.salary) }}</dd>
               </div>
               <div>
                 <dt>가격</dt>
@@ -366,15 +506,61 @@ function versionText(v: Record<string, string>): string {
                 <dt>배치 · 클럽</dt>
                 <dd>{{ selectedPlayer.placement_type === 'base' ? '기본 포지션' : selectedPlayer.placement_type }} · {{ final.conditions.team_color }}</dd>
               </div>
-              <div v-if="observedAt || final.snapshot">
+              <template v-if="activeCard">
+                <div>
+                  <dt>시즌</dt>
+                  <dd class="mono" data-testid="card-season-meta">{{ activeCard.season ?? '시즌 미상' }}</dd>
+                </div>
+                <div>
+                  <dt>양발</dt>
+                  <dd class="mono" data-testid="card-feet">{{ footDisplay(activeCard) }}</dd>
+                </div>
+              </template>
+              <div v-if="observedAt || final.snapshot || activeCard">
                 <dt>기준 시각</dt>
                 <dd class="mono">
-                  <template v-if="observedAt">시세 관측 {{ formatTime(observedAt) }}<template v-if="final.snapshot"> · </template></template>
-                  <template v-if="final.snapshot">요청 {{ formatTime(final.snapshot.t0) }}</template>
+                  <template v-if="activeCard">카드 관측 {{ formatTime(activeCard.observed_at) }}</template>
+                  <template v-else-if="observedAt">시세 관측 {{ formatTime(observedAt) }}<template v-if="final.snapshot"> · </template></template>
+                  <template v-if="!activeCard && final.snapshot">요청 {{ formatTime(final.snapshot.t0) }}</template>
                 </dd>
               </div>
             </dl>
-            <p class="drawer-honesty">세부 능력치·양발·시즌 코드는 현행 API 응답에 포함되지 않아 생략합니다.</p>
+
+            <div v-if="cardState.kind === 'loading'" class="card-status mono" data-testid="card-loading">
+              세부 능력치를 불러오는 중입니다…
+            </div>
+            <div v-else-if="cardState.kind === 'error'" class="card-error" data-testid="card-error" role="status">
+              {{ cardState.message }}
+            </div>
+            <div v-else-if="activeCard" class="card-detail" data-testid="card-detail">
+              <div v-if="cardPositionOvrs.length" class="pos-ovrs" aria-label="포지션별 OVR">
+                <span v-for="item in cardPositionOvrs" :key="item.pos" class="pos-ovr-chip mono">
+                  <strong>{{ item.pos }}</strong> {{ item.ovr }}
+                </span>
+              </div>
+
+              <div v-if="cardStatGroups.length" class="detail-groups">
+                <div v-for="grp in cardStatGroups" :key="grp.group" class="stat-group">
+                  <h4 class="group-title">{{ grp.group }}</h4>
+                  <ul class="stat-grid">
+                    <li v-for="stat in grp.items" :key="stat.key" class="stat-item" :data-stat="stat.key">
+                      <span class="s-label">{{ stat.label }}</span>
+                      <span class="stat-track compact">
+                        <span class="stat-fill" :style="{ width: `${barPercent(stat.value, 160)}%` }" />
+                      </span>
+                      <span class="s-val mono">{{ stat.value }}</span>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+              <p v-else class="drawer-honesty">표시할 세부 능력치가 현재 카드 응답에 없습니다.</p>
+              <p v-if="activeCardStatCount > 0 && activeCardStatCount < CARD_STAT_SPECS.length" class="drawer-honesty">
+                강화 증분이 관측되지 않은 일부 능력치는 제외되었습니다.
+              </p>
+            </div>
+            <p v-else-if="!props.fetchCard" class="drawer-honesty">
+              세부 능력치 조회는 연결된 스튜디오에서 선수를 선택하면 불러옵니다.
+            </p>
           </section>
 
           <dl class="conditions-list">
@@ -697,6 +883,112 @@ function versionText(v: Record<string, string>): string {
 .drawer-honesty {
   font-size: 0.6875rem;
   color: var(--ink-muted);
+}
+
+.season-pill {
+  padding: 0.125rem 0.375rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+.card-status {
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.card-error {
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--radius-sm);
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  font-size: 0.75rem;
+  color: var(--status-alert);
+}
+
+.card-detail {
+  display: grid;
+  gap: 0.625rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pos-ovrs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.pos-ovr-chip {
+  padding: 0.125rem 0.4375rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.6875rem;
+  color: var(--ink-secondary);
+}
+
+.pos-ovr-chip strong {
+  color: var(--ink-primary);
+}
+
+.detail-groups {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.stat-group {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.group-title {
+  margin: 0;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+
+.stat-grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.stat-item {
+  display: grid;
+  grid-template-columns: 5.5rem 1fr 2.25rem;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+}
+
+.s-label {
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stat-track.compact {
+  height: 2px;
+}
+
+.s-val {
+  text-align: right;
+  font-weight: 700;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
 }
 
 .conditions-list {

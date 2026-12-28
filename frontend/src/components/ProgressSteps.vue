@@ -1,19 +1,71 @@
 <script setup lang="ts">
+import { onUnmounted, ref, watch } from 'vue';
 import type { ProgressPayload } from '../contracts/webAgentV1';
 
-defineProps<{
-  started: boolean;
-  steps: ProgressPayload[];
-  running: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    started: boolean;
+    steps: ProgressPayload[];
+    running: boolean;
+    startedAt?: number | null;
+    now?: () => number;
+  }>(),
+  {
+    startedAt: null,
+    now: () => Date.now(),
+  },
+);
 
 const STAGE_LABELS: Record<string, string> = { agent: '조건·구성', render: '결과 확인' };
+
+const elapsedSeconds = ref(0);
+let timerId: ReturnType<typeof setInterval> | null = null;
+
+function updateElapsed(): void {
+  if (props.startedAt == null) {
+    elapsedSeconds.value = 0;
+    return;
+  }
+  elapsedSeconds.value = Math.max(0, Math.floor((props.now() - props.startedAt) / 1000));
+}
+
+function stopTimer(): void {
+  if (timerId !== null) {
+    clearInterval(timerId);
+    timerId = null;
+  }
+}
+
+watch(
+  [() => props.running, () => props.startedAt],
+  ([isRunning]) => {
+    stopTimer();
+    updateElapsed();
+    if (isRunning) {
+      timerId = setInterval(updateElapsed, 1000);
+    }
+  },
+  { immediate: true },
+);
+
+onUnmounted(stopTimer);
+
+function formatElapsed(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 </script>
 
 <template>
   <section class="progress" aria-label="진행 단계">
     <span class="title">실행 로그</span>
-    <p v-if="!started && running" class="waiting">서버 응답을 기다리고 있습니다.</p>
+    <span v-if="running" class="timer mono" data-testid="search-timer">
+      경과 {{ formatElapsed(elapsedSeconds) }} / 탐색 최대 90초
+    </span>
+    <p v-if="!started && running" class="waiting">
+      서버 응답을 기다리고 있습니다. 최적 스쿼드 탐색은 최대 90초까지 걸릴 수 있습니다.
+    </p>
     <ol v-if="steps.length" class="steps" aria-live="polite">
       <li
         v-for="(step, i) in steps"
@@ -24,7 +76,9 @@ const STAGE_LABELS: Record<string, string> = { agent: '조건·구성', render: 
         <span class="message">{{ step.message }}</span>
       </li>
     </ol>
-    <p v-else-if="started" class="waiting">요청을 받았습니다.</p>
+    <p v-else-if="started" class="waiting">
+      요청을 받았습니다.{{ running ? ' 최적 조합을 탐색하고 있습니다 (최대 90초).' : '' }}
+    </p>
   </section>
 </template>
 
@@ -44,6 +98,17 @@ const STAGE_LABELS: Record<string, string> = { agent: '조건·구성', render: 
 .title {
   font-weight: 700;
   color: var(--ink-secondary);
+}
+
+.timer {
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  color: var(--status-verified);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .waiting {

@@ -3,6 +3,12 @@
  * 합계는 모의 "서버" 쪽에서 BigInt로 정확히 계산한다(브라우저 화면 로직과 분리).
  */
 import {
+  CARD_ERROR_MESSAGES,
+  CARD_STAT_SPECS,
+  SCHEMA_VERSION_CARD,
+  type CardDetail,
+} from '../contracts/agentCard';
+import {
   CONTRACT_VERSION,
   FORMATION_SLOTS,
   SUPPORTED_CLUBS,
@@ -14,6 +20,7 @@ import {
   type SquadRow,
   type Supported,
 } from '../contracts/webAgentV1';
+import type { CardFetchResult } from '../services/cards';
 import {
   CONTRACT_VERSION_V2,
   MULTI_FACTOR,
@@ -115,17 +122,17 @@ function squadOf(r: SquadRow[]) {
 }
 
 const NORMAL_SEEDS: RowSeed[] = [
-  { level: 7, price: '412000000000', salary: '18', ovr: 121 },
-  { level: 6, price: '238500000000', salary: '17', ovr: 118 },
-  { level: 5, price: '96400000000', salary: '15', ovr: 114 },
-  { level: 8, price: '1120000000000', salary: '21', ovr: 127 },
-  { level: 5, price: '87150000000', salary: '14', ovr: 112 },
-  { level: 6, price: '301000000000', salary: '19', ovr: 119 },
-  { level: 7, price: '655000000000', salary: '20', ovr: 124 },
-  { level: 5, price: '143800000000', salary: '16', ovr: 116 },
-  { level: 6, price: '274250000000', salary: '18', ovr: 120 },
-  { level: 8, price: '1384000000000', salary: '22', ovr: 129 },
-  { level: 7, price: '918600000000', salary: '23', ovr: 126 },
+  { level: 7, price: '340000000', salary: '25', ovr: 121 },
+  { level: 6, price: '265000000', salary: '24', ovr: 118 },
+  { level: 5, price: '180000000', salary: '23', ovr: 114 },
+  { level: 8, price: '690000000', salary: '29', ovr: 127 },
+  { level: 5, price: '145000000', salary: '22', ovr: 112 },
+  { level: 6, price: '320000000', salary: '27', ovr: 119 },
+  { level: 7, price: '540000000', salary: '28', ovr: 124 },
+  { level: 5, price: '210000000', salary: '24', ovr: 116 },
+  { level: 6, price: '290000000', salary: '26', ovr: 120 },
+  { level: 8, price: '1120000000', salary: '30', ovr: 129 },
+  { level: 7, price: '880000000', salary: '31', ovr: 126 },
 ];
 
 const HUGE_SEEDS: RowSeed[] = [
@@ -176,16 +183,16 @@ export const SCENARIOS: ScenarioInfo[] = [
 ];
 
 const LIVERPOOL: Conditions = {
-  price_cap: '6000000000000',
-  salary_cap: '310',
+  price_cap: '5000000000',
+  salary_cap: '315',
   team_color: '리버풀',
   formation: '4-2-3-1',
   allowed_reinforcements: [5, 6, 7, 8],
 };
 
 const CHELSEA: Conditions = {
-  price_cap: '5800000000000',
-  salary_cap: '310',
+  price_cap: '8000000000',
+  salary_cap: '315',
   team_color: '첼시',
   formation: '4-1-2-3',
   allowed_reinforcements: [5, 6, 7, 8],
@@ -226,7 +233,7 @@ const CLARIFY_ISSUES: ConditionIssue[] = [
 
 /**
  * 준비 단계 사유. 백엔드 투영은 code에 prepare. 접두어를 붙이고 occurrence는 null이며 원문 구간은 보내지 않는다.
- * '리버풀 4-2-3-1, 예산 6조 BP, 급여 210 이하, 5~8강으로 구성해줘'의 실제 투영 결과와 같다.
+ * '리버풀 4-2-3-1, 예산 50억 BP, 급여 210 이하, 5~8강으로 구성해줘'의 실제 투영 결과와 같다.
  */
 const FORMAT_ISSUES: ConditionIssue[] = [
   {
@@ -492,4 +499,49 @@ export function withObjective(v1: FinalResult, objective: ObjectiveId): FinalRes
       stages: multi && success && squad ? stagesFor(v1.status, squad) : [],
     },
   };
+}
+
+const MOCK_SEASONS = ['25SYN', '24VRT', '24TOTS', '23MOC'];
+const MOCK_CANDIDATE_LISTS: { idBase: number; formation: string; seeds: RowSeed[] }[] = [
+  { idBase: 1000, formation: LIVERPOOL.formation, seeds: NORMAL_SEEDS },
+  { idBase: 2000, formation: CHELSEA.formation, seeds: NORMAL_SEEDS },
+  { idBase: 9000, formation: MUNICH_HUGE.formation, seeds: HUGE_SEEDS },
+];
+
+/** 모의 스쿼드 선수의 agent-card.v1 가상 상세 응답. */
+export function mockCardFor(spid: string, level: number, now = Date.now()): CardFetchResult {
+  if (!Number.isInteger(level) || level < 5 || level > 11) {
+    return { kind: 'error', status: 422, code: 'unsupported_level', message: CARD_ERROR_MESSAGES.unsupported_level };
+  }
+  for (const cand of MOCK_CANDIDATE_LISTS) {
+    const squadRows = rows(cand.formation, cand.seeds, cand.idBase);
+    const index = squadRows.findIndex((r) => r.spid === spid);
+    if (index === -1) continue;
+    const row = squadRows[index]!;
+    const isGk = row.slot === 'GK';
+    const baseStats: Record<string, number> = {};
+    for (const [statIndex, spec] of CARD_STAT_SPECS.entries()) {
+      const gkStat = spec.group === 'GK';
+      const offset = ((index * 7 + statIndex * 3 + level) % 13) - 6;
+      const base = isGk === gkStat ? row.raw_ovr + offset : Math.max(42, row.raw_ovr - 48 + (statIndex % 9));
+      baseStats[spec.key] = Math.max(30, Math.min(160, base));
+    }
+    const card: CardDetail = {
+      schema_version: SCHEMA_VERSION_CARD,
+      spid: row.spid,
+      name: row.name,
+      season_id: 900 + (index % MOCK_SEASONS.length),
+      season: MOCK_SEASONS[index % MOCK_SEASONS.length]!,
+      reinforce_level: level,
+      positions: [row.slot],
+      position_ovr: { [row.slot]: row.raw_ovr + (level - row.reinforce_level) },
+      stats: baseStats,
+      left_foot: isGk ? 3 : 4 + (index % 2),
+      right_foot: 5,
+      salary: row.salary,
+      observed_at: new Date(now).toISOString(),
+    };
+    return { kind: 'ok', card };
+  }
+  return { kind: 'error', status: 404, code: 'card_not_found', message: CARD_ERROR_MESSAGES.card_not_found };
 }

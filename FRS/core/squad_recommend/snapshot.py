@@ -190,18 +190,18 @@ def _prune(objective, query, eligible):
         [
             Contender(
                 slot=slot,
-                score_units=units,
+                score_units=extra["score_units"],
                 price=candidate.price.price,
                 salary=candidate.salary.salary,
                 person_id=candidate.card.person_id,
             )
-            for slot, _, _, candidate, _, _, _, units in eligible
+            for slot, _, _, candidate, _, _, _, extra in eligible
         ]
     )
     removed = dict.fromkeys(FORMATION_SLOTS[query.formation], 0)
     result = []
     for index, row in enumerate(eligible):
-        slot, spid, level, candidate, allowed, score, off_position, units = row
+        slot, spid, level, candidate, _, _, off_position, extra = row
         if index not in kept:
             removed[slot] += 1
             continue
@@ -213,8 +213,8 @@ def _prune(objective, query, eligible):
             reinforcement=candidate.reinforcement,
             off_position=off_position,
         )
-        extra = dict(score_units=units, score_input_version=scored.input_version)
-        result.append((*row[:-1], extra))
+        extra["score_input_version"] = scored.input_version
+        result.append(row)
     pruning = [dict(slot=slot, removed=count) for slot, count in removed.items()]
     return result, pruning
 
@@ -347,14 +347,10 @@ def build_snapshot(
                             )
                         )
                         continue
-                    extra = (
-                        scored.score_units
-                        if stat_mode
-                        else dict(
-                            score_units=scored.score_units,
-                            score_input_version=scored.input_version,
-                        )
-                    )
+                    # 점수 목적의 입력 해시는 축소 뒤 _prune이 채운다.
+                    extra = dict(score_units=scored.score_units)
+                    if not stat_mode:
+                        extra["score_input_version"] = scored.input_version
                 eligible.append(
                     (
                         slot,

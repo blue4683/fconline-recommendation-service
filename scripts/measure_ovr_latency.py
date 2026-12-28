@@ -26,7 +26,10 @@ from FRS.core.squad_recommend.snapshot import (  # noqa: E402
     SnapshotQuery,
     build_snapshot,
 )
-from FRS.core.squad_recommend.solver import solve_squad  # noqa: E402
+from FRS.core.squad_recommend.solver import (  # noqa: E402
+    SolverConfig,
+    solve_squad,
+)
 from FRS.schema.scope import PRIORITY_CLUBS  # noqa: E402
 
 RUN_ID = "real-data-latency-synthetic"
@@ -202,7 +205,10 @@ def request(material, args):
         t0=OBSERVED + timedelta(minutes=1),
     )
     snapshot, snapshot_seconds = timed(lambda: build_snapshot(query, **data))
-    result, solve_seconds = timed(lambda: solve_squad(snapshot, clock=lambda: query.t0))
+    config = args.time_limit and SolverConfig(max_time_seconds=args.time_limit)
+    result, solve_seconds = timed(
+        lambda: solve_squad(snapshot, config=config, clock=lambda: query.t0)
+    )
     content = snapshot.to_dict()
     report = result.validation
     return dict(
@@ -301,6 +307,11 @@ def main():
     parser.add_argument("--salary-cap", type=int, default=310)
     parser.add_argument("--price-cap", type=int, default=1_000_000_000_000)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument(
+        "--time-limit",
+        type=float,
+        help="탐색 제한(초). 생략하면 서비스 기본 10초",
+    )
     parser.add_argument(
         "--compare-pruning",
         action="store_true",

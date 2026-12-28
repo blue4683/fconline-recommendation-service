@@ -222,7 +222,9 @@ def collect_small(root, *, version=2):
     reservations = []
 
     def request(method, url, **options):
-        state = json.loads((root / "raw/real-data-synthetic/manifest.json").read_text())
+        state = json.loads(
+            (root / "raw/real-data-synthetic/manifest.json").read_text(encoding="utf-8")
+        )
         reservations.append((state["attempts"], state["pending"]["attempt"]))
         body = server(url, options["data"], "ability" if url == ABILITY_URL else "x")
         clock.advance(0.3)
@@ -274,7 +276,9 @@ def test_legacy_run_keeps_the_original_format_and_replays(tmp_path):
 def test_manifest_and_report_versions_must_match(tmp_path):
     run, report, _ = collect_small(tmp_path)
     report.pop("timing_version")
-    (run.processed_path / "report.json").write_text(json.dumps(report))
+    (run.processed_path / "report.json").write_text(
+        json.dumps(report), encoding="utf-8", newline="\n"
+    )
     with pytest.raises(VerificationError, match="시각 형식 불일치"):
         check_records(run.raw_path, run.processed_path)
 

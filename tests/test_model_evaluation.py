@@ -2,12 +2,12 @@
 
 import copy
 import json
-import socket
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import httpx2
 import pytest
+from conftest import forbid_network
 
 from FRS.agent.candidates import prepare_candidates
 from FRS.agent.material import SyntheticLeagueSpec
@@ -19,12 +19,7 @@ from FRS.evaluation.offline import OracleSelector
 @pytest.fixture(scope="module", autouse=True)
 def no_network():
     with pytest.MonkeyPatch.context() as guard:
-
-        def reject(*args, **kwargs):
-            raise AssertionError("합성 검증에서 외부 소켓 접속 금지")
-
-        guard.setattr(socket.socket, "connect", reject)
-        guard.setattr(socket, "create_connection", reject)
+        forbid_network(guard, "합성 검증에서 외부 소켓 접속 금지")
         yield
 
 
@@ -72,7 +67,9 @@ class Fixtures:
         self.cases = {c.original: c for c in load_cases()}
 
     def saved(self):
-        return json.loads((self.root / model.RUN_ID / "manifest.json").read_text())
+        return json.loads(
+            (self.root / model.RUN_ID / "manifest.json").read_text(encoding="utf-8")
+        )
 
     def metadata(self, request):
         self.metadata_requests.append(request)
@@ -201,7 +198,7 @@ def test_full_mocked_run_pre_reserves_attempts_and_retains_denominators(spec, tm
             assert row["actual_model_requests"] == row["material_loads"] == 0
     assert report["model_verification"]["digest"] == model.DIGEST
     assert report["summary"]["token_totals"]["eval_count"]["sum_available"] == 160
-    text = (tmp_path / model.RUN_ID / "report.md").read_text()
+    text = (tmp_path / model.RUN_ID / "report.md").read_text(encoding="utf-8")
     assert "실모델·합성 자료" in text and "코드 판단" in text
     before = (tmp_path / model.RUN_ID / "manifest.json").read_bytes()
     with pytest.raises(FileExistsError):

@@ -317,7 +317,7 @@ def test_bad_selection_is_not_repaired(change, code):
         "[]",
         "NaN",
         '{"x":1,"x":2}',
-        "x" * (MAX_SELECTION_BYTES + 1),
+        pytest.param("x" * (MAX_SELECTION_BYTES + 1), id="oversize"),
         "\ud800",
     ],
 )

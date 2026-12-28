@@ -245,7 +245,7 @@ def inspection(tmp_path, *, form=None, html=None):
         "observed_at": "2026-01-01T00:00:00Z",
     }
     text = json.dumps({"status": "stopped", "attempts": 2, "responses": [entry]})
-    (tmp_path / "manifest.json").write_text(text)
+    (tmp_path / "manifest.json").write_text(text, encoding="utf-8", newline="\n")
     return text
 
 
@@ -257,7 +257,7 @@ def test_saved_price_loading_preserves_stopped_state_and_provenance(tmp_path):
     assert len(prices) == 1 and prices[0].price == 100
     assert prices[0].spid == 123000001 and prices[0].reinforce_level == 5
     assert prices[0].batch_id == tmp_path.name
-    assert (tmp_path / "manifest.json").read_text() == before
+    assert (tmp_path / "manifest.json").read_text(encoding="utf-8") == before
 
 
 @pytest.mark.parametrize("fault", ["hash", "form", "path"])
@@ -268,13 +268,13 @@ def test_saved_price_rejects_tampered_body_or_missing_request_identity(tmp_path,
 
     inspection(tmp_path)
     path = tmp_path / "manifest.json"
-    state = json.loads(path.read_text())
+    state = json.loads(path.read_text(encoding="utf-8"))
     if fault == "hash":
         (tmp_path / "price.body").write_bytes(b"tampered")
     elif fault == "form":
         state["responses"][0]["form"] = {"spid": 123000001}
     else:
         state["responses"][0]["path"] = "../price.body"
-    path.write_text(json.dumps(state))
+    path.write_text(json.dumps(state), encoding="utf-8", newline="\n")
     with pytest.raises(ParseError):
         load_price_observations(tmp_path)

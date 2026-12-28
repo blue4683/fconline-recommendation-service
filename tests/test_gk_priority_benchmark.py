@@ -15,7 +15,7 @@ from FRS.evaluation import gk_priority_benchmark as bench
 @pytest.fixture
 def objective():
     path = Path(__file__).parents[1] / "docs/examples/multi-factor-core-policy.json"
-    policy = ScoringPolicy.model_validate_json(path.read_text())
+    policy = ScoringPolicy.model_validate_json(path.read_text(encoding="utf-8"))
     return MultiFactorObjective(policy=policy, expected_policy_version=policy.version)
 
 
@@ -143,7 +143,9 @@ def test_runner_hashes_and_existing_run_preservation(objective, monkeypatch, tmp
     case = bench.case_plan()[7]
     monkeypatch.setattr(bench, "case_plan", lambda: (case,))
     summary = bench.run_benchmark(tmp_path, "synthetic-test", objective)
-    manifest = json.loads((tmp_path / "synthetic-test/manifest.json").read_text())
+    manifest = json.loads(
+        (tmp_path / "synthetic-test/manifest.json").read_text(encoding="utf-8")
+    )
     assert manifest["status"] == "completed" and manifest["network"] == "blocked"
     assert manifest["summary_hash"] == bench.content_hash(summary)
     assert manifest["plan_hash"] == bench.content_hash(manifest["plan"])
@@ -159,7 +161,9 @@ def test_failed_runner_cannot_reuse_run_id(objective, monkeypatch, tmp_path):
     monkeypatch.setattr(bench, "measure_case", fail)
     with pytest.raises(RuntimeError, match="synthetic_failure"):
         bench.run_benchmark(tmp_path, "synthetic-failure", objective)
-    manifest = json.loads((tmp_path / "synthetic-failure/manifest.json").read_text())
+    manifest = json.loads(
+        (tmp_path / "synthetic-failure/manifest.json").read_text(encoding="utf-8")
+    )
     assert manifest["status"] == "failed" and manifest["completed_cases"] == 0
     with pytest.raises(FileExistsError):
         bench.run_benchmark(tmp_path, "synthetic-failure", objective)

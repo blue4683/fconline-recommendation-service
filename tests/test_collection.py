@@ -120,7 +120,11 @@ def test_complete_collection_is_local_idempotent_and_single_grade(collection):
         resume(collection)
     spid = collection.state["completed_ids"][0]
     path = collection.processed_path / f"{spid}.json"
-    path.write_text(path.read_text().replace('"speed": 105', '"speed": 106'))
+    path.write_text(
+        path.read_text(encoding="utf-8").replace('"speed": 105', '"speed": 106'),
+        encoding="utf-8",
+        newline="\n",
+    )
     with pytest.raises(VerificationError, match="가공 해시"):
         verify(
             collection.raw_path,

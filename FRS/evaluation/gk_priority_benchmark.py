@@ -471,6 +471,7 @@ def _write(path, value):
     path.write_text(
         json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
 
 
@@ -517,7 +518,9 @@ def run_benchmark(root, run_id, objective):
         ortools=ortools.__version__,
         network="blocked",
         source_hashes={
-            str(p.relative_to(source_root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            p.relative_to(source_root).as_posix(): hashlib.sha256(
+                p.read_bytes()
+            ).hexdigest()
             for p in files
         },
     )
@@ -575,7 +578,9 @@ def main(argv=None):
             "실행에는 policy·expected-policy-version·run-id·output-dir가 모두 필요합니다."
         )
     objective = MultiFactorObjective(
-        policy=ScoringPolicy.model_validate_json(args.policy.read_text()),
+        policy=ScoringPolicy.model_validate_json(
+            args.policy.read_text(encoding="utf-8")
+        ),
         expected_policy_version=args.expected_policy_version,
     )
     result = run_benchmark(args.output_dir, args.run_id, objective)

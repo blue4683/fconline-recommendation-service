@@ -227,7 +227,11 @@ def test_unapproved_request_is_rejected_before_network(
 def test_changed_selection_or_processed_hash_is_rejected(collection):
     assert collection.execute()["status"] == "completed"
     path = collection.processed_path / "123000001.json"
-    path.write_text(path.read_text().replace('"salary": 20', '"salary": 21'))
+    path.write_text(
+        path.read_text(encoding="utf-8").replace('"salary": 20', '"salary": 21'),
+        encoding="utf-8",
+        newline="\n",
+    )
     with pytest.raises(PilotStopped, match="해시"):
         collection.load_card(123000001)
     collection.state["status"] = "interrupted"
@@ -270,9 +274,9 @@ def test_offline_verifier_detects_tampered_artifacts(collection, case):
         (collection.raw_path / entry["path"]).write_bytes(b"changed")
     elif case == "salary":
         path = collection.processed_path / "123000001.json"
-        payload = json.loads(path.read_text())
+        payload = json.loads(path.read_text(encoding="utf-8"))
         payload["card_salary"][1]["salary"] += 1
-        path.write_text(json.dumps(payload))
+        path.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
         collection.state["completed_hashes"]["123000001"] = hashlib.sha256(
             path.read_bytes()
         ).hexdigest()
@@ -282,11 +286,11 @@ def test_offline_verifier_detects_tampered_artifacts(collection, case):
         collection.flush()
     else:
         path = collection.processed_path / "crawl_log.jsonl"
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         value = json.loads(lines[1])
         value["attempt"] = 1
         lines[1] = json.dumps(value)
-        path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     with pytest.raises((VerificationError, PilotStopped)):
         verify(
             collection.raw_path,

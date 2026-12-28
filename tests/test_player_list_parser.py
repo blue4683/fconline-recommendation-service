@@ -194,7 +194,9 @@ def saved_run(tmp_path, html=None):
         delete_after=None,
         responses=[entry, entry.copy()],
     )
-    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8", newline="\n"
+    )
     return manifest
 
 
@@ -228,7 +230,9 @@ def test_saved_report_rejects_invalid_provenance(tmp_path, field, value):
 
     manifest = saved_run(tmp_path)
     manifest["responses"][0][field] = value
-    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8", newline="\n"
+    )
     with pytest.raises(ValueError):
         saved_rows(tmp_path)
 
@@ -244,6 +248,8 @@ def test_saved_report_rejects_unfinished_or_missing_evidence(tmp_path, change):
         manifest["status"] = "inspecting"
     else:
         manifest["responses"] = []
-    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8", newline="\n"
+    )
     with pytest.raises(ValueError):
         saved_rows(tmp_path)

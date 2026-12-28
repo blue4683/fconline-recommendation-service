@@ -34,7 +34,7 @@ from FRS.schema.abilities import STAT_NAMES
 EXAMPLE = (
     Path(__file__).resolve().parents[1] / "docs/examples/multi-factor-core-policy.json"
 )
-POLICY = ScoringPolicy.model_validate(json.loads(EXAMPLE.read_text()))
+POLICY = ScoringPolicy.model_validate(json.loads(EXAMPLE.read_text(encoding="utf-8")))
 OBJECTIVE = MultiFactorObjective(policy=POLICY, expected_policy_version=POLICY.version)
 
 

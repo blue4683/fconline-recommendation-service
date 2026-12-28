@@ -72,7 +72,7 @@ def root(tmp_path):
 
 def rows(root, name, merged=MERGED):
     path = root / "data/processed" / merged / f"{name}.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines()]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 def test_the_first_listed_run_owns_shared_cards_and_memberships_are_combined(root):
@@ -124,14 +124,20 @@ def test_verify_remerges_and_rejects_changed_outputs_or_sources(root):
     # 가공 파일을 바꾸고 보고서 해시까지 맞춰도 다시 합친 결과와 다르면 거부한다.
     target = processed / MERGED
     path = target / "card_price.jsonl"
-    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     lines[0]["valid_until"] = None
-    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
-    report = json.loads((target / "report.json").read_text())
+    path.write_text(
+        "".join(json.dumps(line) + "\n" for line in lines),
+        encoding="utf-8",
+        newline="\n",
+    )
+    report = json.loads((target / "report.json").read_text(encoding="utf-8"))
     report["processed_hashes"]["card_price.jsonl"] = hashlib.sha256(
         path.read_bytes()
     ).hexdigest()
-    (target / "report.json").write_text(json.dumps(report))
+    (target / "report.json").write_text(
+        json.dumps(report), encoding="utf-8", newline="\n"
+    )
     with pytest.raises(MergeRefused, match="다시 합친 card_price"):
         verify_merged(processed, MERGED)
 
@@ -140,7 +146,9 @@ def test_a_changed_source_after_merging_is_rejected(root):
     processed = root / "data/processed"
     merge(processed, [FIRST, SECOND], MERGED)
     source = processed / FIRST / "report.json"
-    source.write_text(source.read_text() + " ")
+    source.write_text(
+        source.read_text(encoding="utf-8") + " ", encoding="utf-8", newline="\n"
+    )
     with pytest.raises(MergeRefused, match="원본 실행이 합칠 때와 다릅니다"):
         verify_merged(processed, MERGED)
 

@@ -18,10 +18,14 @@ def saved(tmp_path, monkeypatch):
     raw.mkdir(parents=True)
     processed.mkdir(parents=True)
     (raw / "manifest.json").write_text(
-        json.dumps({"pilot_id": batch, "status": "completed"})
+        json.dumps({"pilot_id": batch, "status": "completed"}),
+        encoding="utf-8",
+        newline="\n",
     )
     c = complete(batch_id=batch, status="unknown", valid_until=None)
-    (processed / "player_card.jsonl").write_text(c.model_dump_json() + "\n")
+    (processed / "player_card.jsonl").write_text(
+        c.model_dump_json() + "\n", encoding="utf-8", newline="\n"
+    )
     calls = []
     monkeypatch.setattr(diagnostic, "verify_pilot", lambda r, p: calls.append((r, p)))
     return tmp_path, raw, processed, c, calls
@@ -65,7 +69,9 @@ def test_unapproved_or_duplicate_batch_ids_are_rejected_without_io(tmp_path, ids
 def test_incomplete_source_is_rejected_before_verifier(saved):
     root, raw, _, c, calls = saved
     (raw / "manifest.json").write_text(
-        json.dumps({"pilot_id": c.batch_id, "status": "stopped"})
+        json.dumps({"pilot_id": c.batch_id, "status": "stopped"}),
+        encoding="utf-8",
+        newline="\n",
     )
     with pytest.raises(InputContractError, match="완료"):
         diagnostic.load_verified_cards(root, batch_ids=[c.batch_id])
@@ -88,7 +94,11 @@ def test_source_change_during_verification_is_rejected(saved, monkeypatch):
 
     def change(*args):
         (raw / "manifest.json").write_text(
-            json.dumps({"pilot_id": c.batch_id, "status": "completed", "changed": True})
+            json.dumps(
+                {"pilot_id": c.batch_id, "status": "completed", "changed": True}
+            ),
+            encoding="utf-8",
+            newline="\n",
         )
 
     monkeypatch.setattr(diagnostic, "verify_pilot", change)
@@ -99,6 +109,8 @@ def test_source_change_during_verification_is_rejected(saved, monkeypatch):
 def test_wrong_batch_in_processed_card_is_rejected(saved):
     root, _, processed, c, _ = saved
     other = complete(batch_id="another")
-    (processed / "player_card.jsonl").write_text(other.model_dump_json() + "\n")
+    (processed / "player_card.jsonl").write_text(
+        other.model_dump_json() + "\n", encoding="utf-8", newline="\n"
+    )
     with pytest.raises(InputContractError, match="배치"):
         diagnostic.load_verified_cards(root, batch_ids=[c.batch_id])

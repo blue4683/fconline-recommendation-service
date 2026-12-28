@@ -178,15 +178,18 @@ def test_complete_run_collects_cards_with_club_career_basis(make, tmp_path):
     resources = [r for r, _ in server.calls]
     assert resources == ["player_list"] * 5 + ["player_list", "ability"]
     out = tmp_path / "out"
-    prices = (out / "card_price.jsonl").read_text().splitlines()
-    salaries = (out / "card_salary.jsonl").read_text().splitlines()
-    stats = (out / "reinforce_stats.jsonl").read_text().splitlines()
+    prices = (out / "card_price.jsonl").read_text(encoding="utf-8").splitlines()
+    salaries = (out / "card_salary.jsonl").read_text(encoding="utf-8").splitlines()
+    stats = (out / "reinforce_stats.jsonl").read_text(encoding="utf-8").splitlines()
     assert (len(prices), len(salaries), len(stats)) == (7, 7, 6)
     # 5강 기준 누적 보너스 표(6,8,11,15,17,19,21)의 6~11강 차이
     deltas = [json.loads(s)["stats_delta"]["speed"] for s in stats]
     assert deltas == [2, 5, 9, 11, 13, 15]
-    assert json.loads((out / "team_color.jsonl").read_text())["name"] == "가상클럽"
-    manifest = json.loads((tmp_path / "raw/manifest.json").read_text())
+    assert (
+        json.loads((out / "team_color.jsonl").read_text(encoding="utf-8"))["name"]
+        == "가상클럽"
+    )
+    manifest = json.loads((tmp_path / "raw/manifest.json").read_text(encoding="utf-8"))
     assert manifest["status"] == "completed" and manifest["retries"] == 0
 
 
@@ -273,7 +276,9 @@ def test_cards_in_two_clubs_keep_one_membership_per_club(make, tmp_path):
     assert report["price_conflicts"] == 0
     colors = [
         json.loads(line)
-        for line in (tmp_path / "out/team_color.jsonl").read_text().splitlines()
+        for line in (tmp_path / "out/team_color.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
     ]
     assert sorted((c["name"], c["spid"]) for c in colors) == sorted(
         [
@@ -291,13 +296,15 @@ def test_a_price_seen_with_two_values_becomes_unknown_without_stopping(make, tmp
     assert report["price_conflicts"] == 7  # 공유 카드의 5~11강 가격
     prices = [
         json.loads(line)
-        for line in (tmp_path / "out/card_price.jsonl").read_text().splitlines()
+        for line in (tmp_path / "out/card_price.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
     ]
     shared = [p for p in prices if p["spid"] == SHARED]
     assert len(shared) == 7
     assert all(p["status"] == "unknown" and p["price"] is None for p in shared)
     assert all(p["status"] == "ok" for p in prices if p["spid"] != SHARED)
-    manifest = json.loads((tmp_path / "raw/manifest.json").read_text())
+    manifest = json.loads((tmp_path / "raw/manifest.json").read_text(encoding="utf-8"))
     assert {tuple(c["prices"]) for c in manifest["price_conflicts"]} == {
         (9999999999999999999, 1000)
     }
@@ -485,13 +492,15 @@ def test_nation_cells_search_by_nationality_and_keep_a_nation_membership(
     assert all(f["n4LeagueId"] == f["n4TeamId"] == "0" for f in nation_forms)
     colors = [
         json.loads(line)
-        for line in (tmp_path / "out/team_color.jsonl").read_text().splitlines()
+        for line in (tmp_path / "out/team_color.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
     ]
     assert {(c["name"], c["type"], c["spid"]) for c in colors} == {
         ("가상클럽", "club", CLUB_CARD),
         ("가상국가", "nation", NATION_CARD),
     }
-    manifest = json.loads((tmp_path / "raw/manifest.json").read_text())
+    manifest = json.loads((tmp_path / "raw/manifest.json").read_text(encoding="utf-8"))
     assert manifest["nations"] == ["가상국가"]
     assert manifest["eligibility_basis"] == MIXED_ELIGIBILITY_BASIS
 
@@ -553,7 +562,9 @@ def test_generated_observations_are_searchable_at_all_supported_grades(make, tmp
     data = {
         key: [
             DOCUMENT_MODELS[name].model_validate(json.loads(line))
-            for line in (tmp_path / "out" / f"{name}.jsonl").read_text().splitlines()
+            for line in (tmp_path / "out" / f"{name}.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
         ]
         for key, name in names.items()
     }
@@ -635,7 +646,7 @@ def test_ovr_split_reaches_every_card_of_a_full_position_cell(make, tmp_path):
     report = ovr_run(make, server, split_ovr=True, catalog_only=True).execute()
     assert report["status"] == "catalog_measured", report
     assert report["catalog_cards"] == 325 and report["truncated_cells"] == []
-    manifest = json.loads((tmp_path / "raw/manifest.json").read_text())
+    manifest = json.loads((tmp_path / "raw/manifest.json").read_text(encoding="utf-8"))
     assert manifest["split_ovr"] is True
     # 포지션 칸 ST(200장)만 OVR 0~100·101~200으로 나눴고, 두 칸은 200장 미만이다.
     assert manifest["split_log"][-1] == dict(
@@ -661,7 +672,7 @@ def test_without_split_ovr_the_position_cell_stays_truncated(make, tmp_path):
             reason="포지션까지 나눈 칸은 더 나눌 수 없습니다.",
         )
     ]
-    manifest = json.loads((tmp_path / "raw/manifest.json").read_text())
+    manifest = json.loads((tmp_path / "raw/manifest.json").read_text(encoding="utf-8"))
     assert "split_ovr" not in manifest
     assert all("ovr_low" not in s for s in manifest["split_log"])
 

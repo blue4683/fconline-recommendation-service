@@ -211,7 +211,9 @@ def test_fixed_scenarios_cover_ready_missing_unsupported_conflict_decimal():
 def successful_factory(root, run_id, calls):
     def factory(model):
         def sample(original):
-            manifest = json.loads((root / run_id / "manifest.json").read_text())
+            manifest = json.loads(
+                (root / run_id / "manifest.json").read_text(encoding="utf-8")
+            )
             assert manifest["attempts"][-1]["status"] == "pending"
             assert manifest["attempts"][-1]["number"] == len(calls) + 1
             calls.append((model, original))
@@ -270,7 +272,9 @@ def test_process_interrupt_keeps_reserved_pending_attempt(tmp_path):
             factory=lambda _: Mock(sample=sample),
             metadata=lambda: {},
         )
-    report = json.loads((tmp_path / "interrupted" / "manifest.json").read_text())
+    report = json.loads(
+        (tmp_path / "interrupted" / "manifest.json").read_text(encoding="utf-8")
+    )
     assert report["status"] == "interrupted_or_failed"
     assert len(report["attempts"]) == 1 and report["attempts"][0]["status"] == "pending"
     with pytest.raises(FileExistsError):

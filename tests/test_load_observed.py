@@ -135,7 +135,11 @@ def test_partial_failure_removes_only_this_run(finished):  # noqa: F811
 
 def test_tampered_files_are_never_loaded(finished):  # noqa: F811
     path = finished / RUN_ID / "team_color.jsonl"
-    path.write_text(path.read_text().replace("가상클럽", "다른클럽"))
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("가상클럽", "다른클럽"),
+        encoding="utf-8",
+        newline="\n",
+    )
     database = FakeDatabase()
     with pytest.raises(RealMaterialError):
         load_observed_run(database, finished, RUN_ID)

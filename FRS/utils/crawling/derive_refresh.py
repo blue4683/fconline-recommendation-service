@@ -192,7 +192,9 @@ def derive(root, batch_id, *, at):
         for key, values in records.items():
             temporary = processed / f"{key}.jsonl.tmp"
             temporary.write_text(
-                "".join(r.model_dump_json() + "\n" for r in values), encoding="utf-8"
+                "".join(r.model_dump_json() + "\n" for r in values),
+                encoding="utf-8",
+                newline="\n",
             )
             temporary.replace(processed / f"{key}.jsonl")
         state.update(

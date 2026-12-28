@@ -331,8 +331,8 @@ def test_request_preserves_unicode_and_whitespace():
         b"NaN",
         b'{"message":"x","message":"y"}',
         b"\xff",
-        b"[" * 2000,
-        b"x" * 65537,
+        pytest.param(b"[" * 2000, id="deep-nesting"),
+        pytest.param(b"x" * 65537, id="oversize"),
     ],
 )
 def test_invalid_json_and_byte_limit_are_safe_before_model(raw):

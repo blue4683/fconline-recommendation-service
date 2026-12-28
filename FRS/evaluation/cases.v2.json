@@ -1,0 +1,43 @@
+{
+  "version": "w6-cases.v2",
+  "base_version": "w6-cases.v1",
+  "cases": [
+    {
+      "case_id": "U04",
+      "group": "U",
+      "original": "예산 1조, 급여 300, 뮌헨, 4-2-3-1, 5강으로 구성해줘",
+      "evidence": {
+        "price_cap": [
+          "1조"
+        ],
+        "salary_cap": [
+          "300"
+        ],
+        "team_color": [
+          "뮌헨"
+        ],
+        "formation": [
+          "4-2-3-1"
+        ],
+        "allowed_reinforcements": [
+          "5강"
+        ]
+      },
+      "conditions": {
+        "price_cap": 1000000000000,
+        "salary_cap": 300,
+        "team_color": "바이에른 뮌헨",
+        "formation": "4-2-3-1",
+        "allowed_reinforcements": [
+          5
+        ]
+      },
+      "stage": "engine",
+      "outcomes": [
+        "optimal",
+        "feasible"
+      ],
+      "issues": []
+    }
+  ]
+}

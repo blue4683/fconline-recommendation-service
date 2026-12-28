@@ -122,6 +122,9 @@ def startup_settings(exc, config):
         if isinstance(exc, ValidationError):
             names = set()
             for item in exc.errors(include_url=False, include_input=False):
+                if item["type"] == "model_digest_required":
+                    names.add("AGENT_MODEL_DIGEST")
+                    continue
                 # 모드 조합 검사는 위치가 없으므로 관련 변수를 모두 적는다.
                 for name in item["loc"][:1] or MODE_FIELDS:
                     if name in SETTING_VARIABLES:

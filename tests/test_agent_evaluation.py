@@ -34,6 +34,14 @@ def no_network():
         yield
 
 
+@pytest.fixture(scope="module", autouse=True)
+def v1_acceptance():
+    """고정 cases.v1은 별칭을 받기 전 범위로 정한 정답이다. 현재 범위는 cases.v2로 확인한다."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("FRS.agent.candidates._CLUB_ALIASES", {})
+        yield
+
+
 @pytest.fixture(scope="module")
 def cases():
     return load_cases()

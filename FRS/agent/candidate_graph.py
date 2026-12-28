@@ -12,7 +12,12 @@ from FRS.agent.candidate_selection import (
     decode_selection,
     selection_spec,
 )
-from FRS.agent.candidates import CandidatePreparation, canonical, prepare_candidates
+from FRS.agent.candidates import (
+    CandidatePreparation,
+    canonical,
+    canonical_request,
+    prepare_candidates,
+)
 from FRS.agent.deps import AgentDependencies
 from FRS.agent.extraction import ExtractionError
 from FRS.agent.graph import AgentRunResult, SquadAgent, agent_spec
@@ -27,6 +32,7 @@ def candidate_agent_spec(*, fixed_salary_cap=None):
         preparation_issues="stop_before_selector_context_material_clock_engine",
         provider_error="safe_error_no_retry_or_fallback",
         valid_selection="fixed_evidence_into_existing_squad_agent",
+        interpretation="canonical_request_after_validated_selection",
         state="single_request_without_mutable_binding_history",
         http_contract=False,
         builtin_model_transport=False,
@@ -100,7 +106,7 @@ class CandidateSquadAgent:
                 stages=("prepare", "select"),
             )
         try:
-            extracted = decode_selection(original, preparation.registry, raw)
+            decode_selection(original, preparation.registry, raw)
         except CandidateSelectionError as exc:
             return CandidateRunResult(
                 version,
@@ -109,9 +115,11 @@ class CandidateSquadAgent:
                 error=exc.code,
                 stages=("prepare", "select", "validate"),
             )
+        # 선택이 전체 후보를 덮었음을 확인한 뒤 줄임 표현만 정식 표기로 바꾼다.
+        request, extracted = canonical_request(preparation.registry)
         graph = SquadAgent(
             AgentDependencies(
-                _FixedExtractor(original, extracted),
+                _FixedExtractor(request, extracted),
                 self._material,
                 self._batches,
                 self._clock,
@@ -119,7 +127,7 @@ class CandidateSquadAgent:
                 self._objective,
             )
         )
-        result = graph.run(original, t0=t0)
+        result = graph.run(request, t0=t0)
         return CandidateRunResult(
             version,
             "agent_result",

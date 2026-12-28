@@ -1,6 +1,8 @@
 """별도 Agent HTTP 앱(합성/명시 관측 자료). 서버를 실행하기 전까지 모델/자료를 준비하지 않는다."""
 
 import asyncio
+import json
+import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -8,6 +10,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, StreamingResponse
 
@@ -29,6 +32,7 @@ from FRS.api.agent_runtime import (
     objectives_listing,
     utc_now,
 )
+from FRS.api.log import log_event, log_failure
 from FRS.core.squad_recommend.objective import GK_PRIORITY
 
 
@@ -102,6 +106,79 @@ def requested_objective(service, body):
     return None
 
 
+SETTING_VARIABLES = {
+    "data_mode": "AGENT_DATA_MODE",
+    "material_source": "AGENT_MATERIAL_SOURCE",
+    "run_id": "AGENT_RUN_ID",
+    "observed_at": "AGENT_OBSERVED_AT",
+    "model_digest": "AGENT_MODEL_DIGEST",
+}
+MODE_FIELDS = ("data_mode", "material_source", "run_id", "observed_at")
+
+
+def startup_settings(exc, config):
+    """시작 실패와 관련된 환경 변수 이름. 값과 예외 메시지는 읽어 내보내지 않는다."""
+    if config is None:
+        if isinstance(exc, ValidationError):
+            names = set()
+            for item in exc.errors(include_url=False, include_input=False):
+                # 모드 조합 검사는 위치가 없으므로 관련 변수를 모두 적는다.
+                for name in item["loc"][:1] or MODE_FIELDS:
+                    if name in SETTING_VARIABLES:
+                        names.add(SETTING_VARIABLES[name])
+            return sorted(names)
+        # 설정을 읽는 중의 다른 값 오류는 관측 시각 해석뿐이다.
+        return ["AGENT_OBSERVED_AT"] if isinstance(exc, ValueError) else []
+    if config.data_mode == "synthetic":
+        return ["AGENT_OBSERVED_AT", "AGENT_RUN_ID"]
+    names = ["AGENT_MATERIAL_SOURCE", "AGENT_RUN_ID"]
+    if config.material_source == "mongodb":
+        names += ["MONGO_HOST", "MONGO_PASSWORD", "MONGO_PORT", "MONGO_USERNAME"]
+    return names
+
+
+def log_readiness(service, clock):
+    """시작은 됐지만 요청을 받을 수 없거나 방식이 꺼진 이유를 남긴다."""
+    reason = service.health(clock())["reason"]
+    if reason is not None:
+        if reason == "model_unverified":
+            names = ["AGENT_MODEL_DIGEST"]
+        elif service.data_mode == "synthetic":
+            names = ["AGENT_OBSERVED_AT"]
+        else:
+            names = ["AGENT_RUN_ID"]
+        log_event(
+            "startup_unready",
+            level=logging.WARNING,
+            app="agent",
+            reason=reason,
+            settings=names,
+        )
+    if service.objective_reason == "policy_mismatch":
+        log_event(
+            "objective_unavailable",
+            level=logging.WARNING,
+            app="agent",
+            reason=service.objective_reason,
+            settings=["AGENT_SCORING_POLICY_PATH", "AGENT_SCORING_POLICY_VERSION"],
+        )
+
+
+def log_request(record, started, monotonic):
+    log_event(
+        "request",
+        app="agent",
+        **record,
+        duration_ms=round((monotonic() - started) * 1000),
+    )
+
+
+def sent_status(event):
+    """실제로 보낸 종료 이벤트의 상태나 오류 코드만 꺼낸다."""
+    data = json.loads(event.split(b"\ndata: ", 1)[1])
+    return data["payload"]["status" if data["type"] == "final" else "code"]
+
+
 def execute(service, body, lease, clock, t0):
     objective = requested_objective(service, body)
 
@@ -134,14 +211,15 @@ def execute(service, body, lease, clock, t0):
         )
     except RunStopped:
         return error_outcome("request_deadline")
-    except Exception:
+    except Exception as exc:
         # 외부 응답에는 구현 예외/원문/경로를 내보내지 않는다.
+        log_failure("request_failed", exc, app="agent", request_id=body.request_id)
         return error_outcome()
 
 
 class LeaseResponse(StreamingResponse):
-    def __init__(self, content, lease):
-        self.lease = lease
+    def __init__(self, content, lease, on_close):
+        self.lease, self.on_close = lease, on_close
         super().__init__(
             content,
             media_type="text/event-stream",
@@ -153,6 +231,7 @@ class LeaseResponse(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             self.lease.close()
+            self.on_close()
 
 
 def create_agent_app(
@@ -166,18 +245,22 @@ def create_agent_app(
         )
         app.state.service = None
         try:
+            config = None
             try:
                 if service_factory is not None:
                     service = service_factory()
                 else:
-                    service = build_service(
-                        settings or AgentSettings.from_env(), clock=clock
-                    )
+                    config = settings or AgentSettings.from_env()
+                    service = build_service(config, clock=clock)
                 if type(service) is not AgentService:
                     raise ValueError("잘못된 Agent 서비스")
                 app.state.service = service
-            except (ValueError, TypeError, KeyError, OSError):
-                pass
+                log_readiness(service, clock)
+            except (ValueError, TypeError, KeyError, OSError) as exc:
+                names = (
+                    [] if service_factory is not None else startup_settings(exc, config)
+                )
+                log_failure("startup_failed", exc, app="agent", settings=names)
             yield
         finally:
             active = app.state.gate.active
@@ -226,16 +309,24 @@ def create_agent_app(
 
     @app.post("/recommend/squad/stream")
     async def recommend(request: Request):
-        deadline = monotonic() + REQUEST_DEADLINE_SECONDS
+        started = monotonic()
+        deadline = started + REQUEST_DEADLINE_SECONDS
+        record = dict(request_id=None, objective=None)
+
+        def reject(code, status_code, reason=None):
+            record.update(status=code, http_status=status_code)
+            if reason is not None:
+                record["reason"] = reason
+            log_request(record, started, monotonic)
+            return JSONResponse({"detail": {"code": code}}, status_code=status_code)
+
         if request.headers.get("origin") not in (None, *ALLOWED_ORIGINS):
-            return JSONResponse(
-                {"detail": {"code": "origin_not_allowed"}}, status_code=403
-            )
+            return reject("origin_not_allowed", 403)
         if (
             request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             != "application/json"
         ):
-            return JSONResponse({"detail": {"code": "json_required"}}, status_code=415)
+            return reject("json_required", 415)
         try:
             async with asyncio.timeout(REQUEST_DEADLINE_SECONDS):
                 content = bytearray()
@@ -245,39 +336,41 @@ def create_agent_app(
                     content.extend(chunk)
                 body = parse_request(bytes(content))
         except ClientDisconnect:
-            return JSONResponse(
-                {"detail": {"code": "client_disconnected"}}, status_code=400
-            )
+            return reject("client_disconnected", 400)
         except RequestError as exc:
-            return JSONResponse(
-                {"detail": {"code": exc.code}}, status_code=exc.status_code
-            )
+            return reject(exc.code, exc.status_code)
         except TimeoutError:
-            return JSONResponse(
-                {"detail": {"code": "request_deadline"}}, status_code=408
-            )
-        if readiness()["status"] != "ready":
-            return JSONResponse(
-                {"detail": {"code": "agent_unavailable"}}, status_code=503
-            )
+            return reject("request_deadline", 408)
+        record.update(
+            request_id=body.request_id, objective=getattr(body, "objective", "ovr")
+        )
+        state = readiness()
+        if state["status"] != "ready":
+            return reject("agent_unavailable", 503, state["reason"])
         service = app.state.service
         if (
             getattr(body, "objective", "ovr") == GK_PRIORITY
             and service.objective is None
         ):
-            return JSONResponse(
-                {"detail": {"code": "objective_unavailable"}}, status_code=409
-            )
+            return reject("objective_unavailable", 409, service.objective_reason)
         t0 = clock()
         lease = app.state.gate.acquire(deadline, monotonic)
         if lease is None:
-            return JSONResponse({"detail": {"code": "agent_busy"}}, status_code=409)
+            return reject("agent_busy", 409)
         service = app.state.service
+        # 종료 이벤트를 만들기 전에 응답이 끝나면 연결 종료로 남는다.
+        record.update(status="client_disconnected", http_status=200)
 
         async def events():
             sequence = EventSequence(
                 body.request_id, service.data_mode, body.contract_version
             )
+
+            def terminal(outcome):
+                event = sequence.terminal(outcome, clock=clock)
+                record["status"] = sent_status(event)
+                return event
+
             try:
                 yield sequence.started()
                 lease.check()
@@ -298,15 +391,23 @@ def create_agent_app(
                     if future.done():
                         outcome = future.result()
                         lease.check()
-                        yield sequence.terminal(outcome, clock=clock)
+                        yield terminal(outcome)
                         return
                     await asyncio.sleep(min(0.025, max(0, deadline - monotonic())))
             except RunStopped:
-                yield sequence.terminal(error_outcome("request_deadline"), clock=clock)
+                yield terminal(error_outcome("request_deadline"))
+            except Exception as exc:
+                record["status"] = "internal_error"
+                log_failure(
+                    "request_failed", exc, app="agent", request_id=body.request_id
+                )
+                raise
             finally:
                 lease.close()
 
-        return LeaseResponse(events(), lease)
+        return LeaseResponse(
+            events(), lease, lambda: log_request(record, started, monotonic)
+        )
 
     return app
 

@@ -91,7 +91,7 @@ def root(tmp_path):
 
 def rows(root, name, run_id=REFRESHED):
     path = root / "data/processed" / run_id / f"{name}.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines()]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 def test_prices_only_run_requests_lists_only_and_keeps_prices_and_list_salary(
@@ -114,7 +114,7 @@ def test_prices_only_run_requests_lists_only_and_keeps_prices_and_list_salary(
         (MOVED, 26, 5),
     }
     manifest = json.loads(
-        (tmp_path / "data/raw" / PRICES / "manifest.json").read_text()
+        (tmp_path / "data/raw" / PRICES / "manifest.json").read_text(encoding="utf-8")
     )
     assert manifest["status"] == PRICES_COLLECTED and manifest["mode"] == "prices_only"
     # 가격 실행만으로는 공급기가 읽지 않는다.
@@ -135,7 +135,11 @@ def test_verifier_replays_a_prices_only_run_and_rejects_changed_list_salary(root
     assert result["verified"] and result["ability_requests"] == 0
     assert result["replayed_processed_files"] == 3
     path = processed / "catalog_salary.jsonl"
-    path.write_text(path.read_text().replace('"salary":26', '"salary":27'))
+    path.write_text(
+        path.read_text(encoding="utf-8").replace('"salary":26', '"salary":27'),
+        encoding="utf-8",
+        newline="\n",
+    )
     with pytest.raises(VerificationError):
         verify(raw, processed, allow_empty_cells=True)
 
@@ -188,13 +192,17 @@ def test_verify_rebuilds_and_rejects_changed_outputs_or_sources(root):
     refresh(processed, BASE, PRICES, REFRESHED)
     assert verify_refreshed(processed, REFRESHED)["verified"]
     target = processed / REFRESHED / "card_price.jsonl"
-    original = target.read_text()
-    target.write_text(original.replace('"price":', '"price": ', 1))
+    original = target.read_text(encoding="utf-8")
+    target.write_text(
+        original.replace('"price":', '"price": ', 1), encoding="utf-8", newline="\n"
+    )
     with pytest.raises(RefreshRefused):
         verify_refreshed(processed, REFRESHED)
-    target.write_text(original)
+    target.write_text(original, encoding="utf-8", newline="\n")
     source = processed / PRICES / "report.json"
-    source.write_text(source.read_text() + " ")
+    source.write_text(
+        source.read_text(encoding="utf-8") + " ", encoding="utf-8", newline="\n"
+    )
     with pytest.raises(RefreshRefused):
         verify_refreshed(processed, REFRESHED)
 
@@ -224,7 +232,9 @@ def test_unsafe_refreshes_are_refused(root):
         refresh(processed, BASE, PRICES, REFRESHED)
     # 갱신 뒤 가격 실행 파일이 바뀌면 읽지 않는다.
     path = processed / PRICES / "card_price.jsonl"
-    path.write_text(path.read_text() + "\n")
+    path.write_text(
+        path.read_text(encoding="utf-8") + "\n", encoding="utf-8", newline="\n"
+    )
     with pytest.raises(RefreshRefused):
         plan(processed, BASE, PRICES, "real-data-synthetic-again")
 

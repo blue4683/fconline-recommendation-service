@@ -1,6 +1,6 @@
 # FRS 합성·관측 웹 클라이언트
 
-Vue 3 + Vite + TypeScript 화면·통신 클라이언트다. 확정 계약은 `web-agent.v1`과 `agent-health.v2`이며 합성/관측 자료를 구분한다. 2026-10-22 사용자 요청으로 feat/real-data → develop → master에 같은 v1 소스를 통합한다. 실행 중인 기존 v0 서버를 교체하는 작업은 포함하지 않는다. 기준은 [실데이터 설계](../docs/real-data-branch-design.md) §7·§12.2와 [공용 기록](../docs/agent-collaboration.md)의 INT-RD-001·WEB-008이다.
+Vue 3 + Vite + TypeScript 화면·통신 클라이언트다. 화면은 [`web-agent.v2`](../docs/web-agent-v2-contract.md)로 요청해 추천 방식을 고르며, 방식 목록은 `agent-objectives.v1`, 서버 상태는 `agent-health.v2` 또는 `v3`다. 합성/관측 자료를 구분한다. `web-agent.v1` 파서·세션 경로와 테스트는 남아 있고, 결과 검사는 v1 검사 위에 v2 검사를 더한다. 이전 통합 기록은 [실데이터 설계](../docs/real-data-branch-design.md) §7·§12.2와 [공용 기록](../docs/agent-collaboration.md)의 INT-RD-001·WEB-008이다.
 
 ## 환경·명령
 
@@ -28,9 +28,10 @@ Vue 3.5.44·Vite 8.3.4·TypeScript 5.9.3·Vitest 5.0.5 등 정확한 버전은 p
 
 `VITE_FRS_API_BASE_URL`이 있을 때만 실제 연결을 고를 수 있다. 경로는 `POST {base}/recommend/squad/stream`, `GET {base}/health`다. Vite는 허용 origin인 localhost/127.0.0.1의 5173 포트만 사용하며 다른 포트로 자동 변경하지 않는다. 브라우저 설정에 비밀값을 넣지 않는다.
 
-- 요청/이벤트와 versions.web_contract는 `web-agent.v1`이어야 한다. v0는 수용하지 않는다.
+- 화면의 요청/이벤트와 versions.web_contract는 `web-agent.v2`다(아래 절). v1 경로는 `web-agent.v1`만 받고 v0는 수용하지 않는다.
 - started/final의 data_mode는 synthetic/observed만 받으며 한 스트림에서 서로 다르면 결과를 거부한다.
-- health는 agent-health.v2다. not_configured일 때만 data_mode=null이고, 나머지는 명시한 자료 모드가 필요하다.
+- health는 agent-health.v2 또는 v3다. not_configured일 때만 data_mode=null이고, 나머지는 명시한 자료 모드가 필요하다.
+- v3는 `selector`(`rule`|`ollama`)를 더한다. not_configured일 때만 null이다. `rule`이면 model이 null이고 화면은 "모델 없이 동작"으로 표시한다. `model_unverified`는 `ollama`에서만 받는다. v2의 selector 필드와 v3의 모르는 필드, 모르는 버전은 거부한다.
 - 원문·금액·ID·급여 문자열과 기존 엄격 검사를 유지한다. 값을 추측 보정하지 않는다. SSE/모델/전송 오류를 모의 성공으로 바꾸거나 재시도하지 않는다.
 - 상태 조회는 실제 연결 선택 시1회·다시 확인 버튼·요청 종료 후1회뿐이다. 주기 조회는 없다.
 

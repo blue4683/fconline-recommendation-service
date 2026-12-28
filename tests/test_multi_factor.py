@@ -29,7 +29,7 @@ OVR_KEYS = ("GK", "CB", "RB", "LB", "CDM", "CM", "CAM", "ST", "LW", "RW", "LM", 
 
 @pytest.fixture
 def payload():
-    return json.loads(EXAMPLE.read_text())
+    return json.loads(EXAMPLE.read_text(encoding="utf-8"))
 
 
 @pytest.fixture

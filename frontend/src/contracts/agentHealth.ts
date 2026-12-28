@@ -1,12 +1,15 @@
 /**
- * 실데이터 브랜치 Agent 앱의 GET /health 응답(agent-health.v2).
+ * Agent 앱의 GET /health 응답(agent-health.v2와 v3). v3는 selector 필드를 더하며 규칙 선택기는 model이 null이다.
  * 화면 표시용 읽기 전용 검사다. 서버 준비 여부를 브라우저가 확정하지 않으며, 최종 판단은 실제 요청의 응답이다.
  */
 import { DATA_MODES, exactKeys, fail, isoTime, obj, oneOf, str, type DataMode } from './webAgentV1';
 
 export const HEALTH_SCHEMA = 'agent-health.v2';
+export const HEALTH_SCHEMA_V3 = 'agent-health.v3';
 
 export type HealthReason = 'not_configured' | 'data_expired' | 'model_unverified';
+
+export type HealthSelector = 'rule' | 'ollama';
 
 export interface HealthModel {
   name: string;
@@ -25,6 +28,8 @@ export interface HealthMaterial {
 
 export interface AgentHealth {
   data_mode: DataMode | null;
+  /** v3의 조건 선택기. v2에는 없는 필드라 null이고, v3에서도 설정 실패면 null이다. */
+  selector: HealthSelector | null;
   status: 'ready' | 'unavailable';
   reason: HealthReason | null;
   model: HealthModel | null;
@@ -70,8 +75,11 @@ function parseMaterial(value: unknown, path: string): HealthMaterial {
 export function parseHealth(value: unknown, httpStatus: number): AgentHealth {
   const path = 'health';
   const o = obj(value, path);
-  exactKeys(o, path, ['schema_version', 'status', 'reason', 'data_mode', 'model', 'material', 'busy']);
-  if (o.schema_version !== HEALTH_SCHEMA) fail(`${path}.schema_version`, `${HEALTH_SCHEMA}가 필요합니다`);
+  const v3 = o.schema_version === HEALTH_SCHEMA_V3;
+  if (!v3 && o.schema_version !== HEALTH_SCHEMA) fail(`${path}.schema_version`, `${HEALTH_SCHEMA} 또는 ${HEALTH_SCHEMA_V3}가 필요합니다`);
+  const keys = ['schema_version', 'status', 'reason', 'data_mode', 'model', 'material', 'busy'];
+  exactKeys(o, path, v3 ? [...keys, 'selector'] : keys);
+  const selector = v3 && o.selector !== null ? oneOf(o.selector, ['rule', 'ollama'] as const, `${path}.selector`) : null;
   const data_mode = o.data_mode === null ? null : oneOf(o.data_mode, DATA_MODES, `${path}.data_mode`);
   const status = oneOf(o.status, ['ready', 'unavailable'] as const, `${path}.status`);
   const reason =
@@ -80,19 +88,27 @@ export function parseHealth(value: unknown, httpStatus: number): AgentHealth {
   const model = o.model === null ? null : parseModel(o.model, `${path}.model`);
   const material = o.material === null ? null : parseMaterial(o.material, `${path}.material`);
 
+  // v2는 항상 모델 선택기다.
+  const rule = selector === 'rule';
+  if (v3) {
+    if ((reason === 'not_configured') !== (selector === null)) fail(`${path}.selector`, '설정 실패일 때만 selector가 null이어야 합니다');
+    if (rule && model !== null) fail(`${path}.model`, '규칙 선택기는 모델 정보가 없어야 합니다');
+    if (rule && reason === 'model_unverified') fail(`${path}.reason`, '규칙 선택기에는 모델 확인 사유가 없습니다');
+  }
+
   if (status === 'ready') {
     if (data_mode === null) fail(`${path}.data_mode`, 'ready에는 자료 모드가 필요합니다');
     if (httpStatus !== 200) fail(path, 'ready는 HTTP 200이어야 합니다');
     if (reason !== null) fail(`${path}.reason`, 'ready에는 사유가 없어야 합니다');
-    if (!model || model.checked_at === null || model.ollama_version === null) fail(`${path}.model`, 'ready에는 모델 확인 기록이 필요합니다');
+    if (!rule && (!model || model.checked_at === null || model.ollama_version === null)) fail(`${path}.model`, 'ready에는 모델 확인 기록이 필요합니다');
     if (!material) fail(`${path}.material`, 'ready에는 자료 정보가 필요합니다');
   } else {
     if (httpStatus !== 503) fail(path, 'unavailable은 HTTP 503이어야 합니다');
     if (reason === null) fail(`${path}.reason`, 'unavailable에는 사유가 필요합니다');
     if (reason === 'not_configured' && (model !== null || material !== null)) fail(path, '설정이 없으면 모델·자료 정보가 없어야 합니다');
     if ((reason === 'not_configured') !== (data_mode === null)) fail(`${path}.data_mode`, '설정 실패일 때만 자료 모드가 null이어야 합니다');
-    if (reason !== 'not_configured' && (model === null || material === null)) fail(path, '모델·자료 정보가 필요합니다');
+    if (reason !== 'not_configured' && ((!rule && model === null) || material === null)) fail(path, '모델·자료 정보가 필요합니다');
   }
-  return { status, reason, data_mode, model, material, busy: o.busy };
+  return { status, reason, data_mode, selector, model, material, busy: o.busy };
 }
 

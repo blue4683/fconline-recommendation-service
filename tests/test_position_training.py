@@ -105,7 +105,9 @@ def test_run_rejects_wrong_cohort_and_preserves_stopped_record(
     with pytest.raises(InputContractError, match="1,104"):
         train.run_training(tmp_path, "stage-2-a-synthetic")
     state = json.loads(
-        (tmp_path / "artifacts/models/stage-2-a-synthetic/run.json").read_text()
+        (tmp_path / "artifacts/models/stage-2-a-synthetic/run.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert state["status"] == "stopped"
     with pytest.raises(FileExistsError):

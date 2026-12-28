@@ -132,7 +132,9 @@ def test_new_run_id_and_failed_execution_are_preserved(tmp_path):
     import json
 
     assert (
-        json.loads((tmp_path / "synthetic-failure/report.json").read_text())["status"]
+        json.loads(
+            (tmp_path / "synthetic-failure/report.json").read_text(encoding="utf-8")
+        )["status"]
         == "stopped"
     )
 

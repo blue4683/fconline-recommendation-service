@@ -119,7 +119,7 @@ async def compare(spec, out):
                     )
                 )
                 _save(out / "manifest.json", report)
-        report["subprocess_exited"] = marker.read_text() == "exited"
+        report["subprocess_exited"] = marker.read_text(encoding="utf-8") == "exited"
         report["status"] = (
             "completed"
             if all(c["passed"] for c in report["cases"]) and report["subprocess_exited"]

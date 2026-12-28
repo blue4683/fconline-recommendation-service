@@ -4,6 +4,27 @@
 
 이 문서는 재개를 위한 상태 기록이다. 현재 사용자 요청과 AGENTS.md가 우선한다. 재개하면 실제 Git·PR·데이터 상태를 먼저 다시 확인한다.
 
+## 최신: 보완 작업 병합 (2026-12-28)
+
+아래의 2026-10 기록은 당시 상태로 보존한다. 다르면 이 절을 우선한다.
+
+- [보완 작업 설계도](improvement-blueprint.md)의 A~H·W·C1 후속·C3를 PR #173~#184로 develop에 Squash 병합했다(마지막 `53350eb`). **master는 갱신하지 않았다.** 배포·넥슨 요청·실제 모델 호출·DB 쓰기는 없다. 결정 IMP-1~10은 설계도 §5, 검증은 §11, 작업별 상세는 [improvement/](improvement/)에 있다.
+- 기본 동작: 조건 선택기 `rule`(모델·digest 불필요), `/health`는 `agent-health.v3`. `ollama`는 규칙이 읽지 못한 문장에만 원문 인용을 쓴다. 합성 시연은 `docker compose -f docker-compose.demo.yml up --build`.
+- 인자 없는 `python -m FRS`는 도움말만 출력한다. 2024년 추천 코드는 삭제했다. 아래나 과거 문서의 "`python -m FRS` 기본 실행은 레거시 추천" 설명은 더는 맞지 않는다.
+- Windows 11(Python 3.11.18) 통합 검증: `pytest` 2,390 통과, Ruff 통과. CI에 Windows 작업이 있다. 기존 작업 폴더의 줄바꿈 맞추기는 [A 기록](improvement/A.md)을 본다(커밋하지 않은 변경이 사라진다).
+
+남은 것:
+
+| 항목 | 상태 |
+|---|---|
+| 추천 시간 16초 이하 | 미달. 17.5~17.7초, 8~11강은 전후 모두 `unknown` ([B](improvement/B.md)) |
+| 평가 도구와 새 별칭 | `cases.v1.json`만 읽음. `U04` 불일치, 모델 계획 17>16 거부. `cases.v2.json`을 읽게 하는 변경 필요 |
+| MCP | 새 별칭·`이상/이하/부터`를 되묻음 |
+| qwen3:8b 인용 정확도 | 미측정. 새 문장 세트·호출 상한 승인 필요 |
+| AGENTS.md 크기 | 15,827 bytes(목표 15KB) |
+| F2 실제 선호 평가 | 미실행. 자료(U4)·평가자(U5) 필요 |
+| G3 로컬 폴더, `.env` 새 변수명(U2), 넥슨 문의(U3) | 사용자 몫, 미실행 |
+
 ## 현재 위치
 
 - 저장소: `/Users/skala/workspace/fconline-recommendation-service`

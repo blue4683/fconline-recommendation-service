@@ -95,12 +95,14 @@ def test_saved_derived_batch_rechecks_sources_and_rejects_rehashed_tampering(
     with pytest.raises(FileExistsError):
         derived.derive(tmp_path, BATCH, at=OBSERVED + timedelta(hours=2))
     path = tmp_path / "data/processed" / BATCH / "card_salary.jsonl"
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     rows[0]["salary"] += 1
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    path.write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n"
+    )
     state["processed_hashes"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
     manifest = tmp_path / "data/raw" / BATCH / "manifest.json"
-    manifest.write_text(json.dumps(state))
+    manifest.write_text(json.dumps(state), encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="파생"):
         derived.verify(tmp_path, BATCH, expected_targets=sources[0])
 

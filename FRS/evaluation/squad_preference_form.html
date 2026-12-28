@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>스쿼드 비교 · 판단 양식</title>
+<style>
+:root { color-scheme: light dark; }
+body { max-width:960px; margin:auto; padding:20px 12px 48px;
+  font:15px/1.5 system-ui,sans-serif; }
+table { width:100%; border-collapse:collapse; table-layout:fixed; margin:8px 0; }
+th,td { border:1px solid GrayText; padding:5px 8px; text-align:left;
+  overflow-wrap:anywhere; }
+th:first-child { width:22%; }
+small { display:block; color:GrayText; }
+section { margin-top:40px; }
+fieldset { display:flex; flex-wrap:wrap; gap:16px; margin:16px 0; }
+input[type=text],textarea { display:block; width:100%; box-sizing:border-box;
+  font:inherit; }
+.bar { position:sticky; top:0; background:Canvas; padding:10px 0; display:flex;
+  justify-content:space-between; gap:12px; }
+</style>
+</head>
+<body>
+<h1>두 스쿼드를 같은 조건에서 비교하세요</h1>
+<p>A와 B는 같은 자료와 같은 조건으로 만든 스쿼드이며 좌우 배치는 무작위입니다.
+직접 쓰고 싶은 쪽을 고르고 근거를 적어 주세요. 다른 판단자와 상의하지 마세요.</p>
+<label>판단자 ID(가명)<input type="text" id="judge" placeholder="예: judge-01"></label>
+<label>플레이 성향<input type="text" id="style" placeholder="예: 측면 돌파 위주"></label>
+<div class="bar"><span id="progress" role="status"></span>
+<button type="button" id="save">판단 파일 저장</button></div>
+<!--PAIRS-->
+<script>
+const META = /*META*/;
+const KEY = "squad-sheet-" + META.set_version;
+const times = {};
+const judge = document.getElementById("judge");
+const style = document.getElementById("style");
+const area = id => document.querySelector(`textarea[name="r-${id}"]`);
+function sheet() {
+  return { schema_version: META.schema_version, set_id: META.set_id,
+    set_version: META.set_version, judge_id: judge.value.trim(), judge_kind: "human",
+    play_style: style.value.trim(),
+    entries: META.pairs.map(id => {
+      const picked = document.querySelector(`input[name="v-${id}"]:checked`);
+      return { pair_id: id, verdict: picked ? picked.value : null,
+        rationale: area(id).value, judged_at: picked ? (times[id] || null) : null };
+    }) };
+}
+function update() {
+  const value = sheet();
+  const done = value.entries.filter(e => e.verdict && e.rationale.trim()).length;
+  document.getElementById("progress").textContent = `${done} / ${META.pairs.length} 완료`;
+  try { localStorage.setItem(KEY, JSON.stringify({ s: value, t: times })); } catch (e) {}
+}
+document.addEventListener("input", event => {
+  const name = event.target.name || "";
+  if (name.startsWith("v-") || name.startsWith("r-")) {
+    times[name.slice(2)] = new Date().toISOString();
+  }
+  update();
+});
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY) || "null");
+  if (saved) {
+    Object.assign(times, saved.t);
+    judge.value = saved.s.judge_id;
+    style.value = saved.s.play_style;
+    for (const e of saved.s.entries) {
+      const box = e.verdict &&
+        document.querySelector(`input[name="v-${e.pair_id}"][value="${e.verdict}"]`);
+      if (box) box.checked = true;
+      if (area(e.pair_id)) area(e.pair_id).value = e.rationale;
+    }
+  }
+} catch (e) {}
+document.getElementById("save").addEventListener("click", () => {
+  const value = sheet();
+  if (!value.judge_id || !value.play_style ||
+      value.entries.some(e => e.verdict && !e.rationale.trim())) {
+    alert("판단자 ID, 플레이 성향, 고른 판단의 근거를 모두 입력해 주세요.");
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(
+    new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
+  link.download = "judgments.json";
+  link.click();
+});
+update();
+</script>
+</body>
+</html>

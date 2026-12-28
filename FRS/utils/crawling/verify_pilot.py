@@ -65,7 +65,7 @@ def displayed_stats(body):
 
 
 def verify(raw_path, processed_path):
-    manifest = json.loads((raw_path / "manifest.json").read_text())
+    manifest = json.loads((raw_path / "manifest.json").read_text(encoding="utf-8"))
     require(manifest["pilot_id"] == PILOT_ID, "파일럿 ID 불일치")
     require(manifest["status"] == "completed", "완료되지 않은 파일럿")
     require(0 < manifest["attempts"] <= MAX_ATTEMPTS, "요청 상한 불일치")

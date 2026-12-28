@@ -216,20 +216,21 @@ describe('App', () => {
     expect(opened).toHaveLength(1);
   });
 
-  it('입력 안내와 예시는 쉼표로 나눈 정형 조건문 형식이다', async () => {
+  it('입력 안내와 예시는 정형 조건문 형식이다', async () => {
     const w = mountApp();
     const help = w.get('#request-help').text();
-    expect(help).toContain('쉼표로 나눠');
+    expect(help).toContain('쉼표, 공백 또는 /로 나눠');
     expect(help).toContain('310');
     expect(help).toContain('입력을 생략');
     for (const label of ['예산', '급여 상한', '클럽', '포메이션', '강화']) expect(help).toContain(label);
     const shown = w.findAll('.example').map((b) => b.text());
     expect(shown).toEqual([...REQUEST_EXAMPLES]);
     for (const text of shown) {
-      // 백엔드 후보 준비가 되묻는 형태(BP 접미사, "이하", 클럽·포메이션 한 절)를 예시에 쓰지 않는다.
-      expect(text).not.toMatch(/BP|이하|짜줘/);
-      expect(text).toMatch(/^예산 [^,]+, [^,]+, [0-9-]+, .+(으로|로) 구성해줘$/);
-      expect(text).not.toContain('급여');
+      // 서버가 되묻는 BP 접미사와, 고정 값인 급여는 예시에 쓰지 않는다. 표현별 수용은 서버 후보 준비로 확인했다.
+      expect(text).not.toMatch(/BP|급여/);
+    }
+    for (const word of ['뮌헨', '4231', '8강 이상', '8강 이하', '8강부터 10강', '1조 이하', '예산은', '짜줘', '스쿼드 추천해줘', ' / ']) {
+      expect(shown.some((text) => text.includes(word))).toBe(true);
     }
   });
 

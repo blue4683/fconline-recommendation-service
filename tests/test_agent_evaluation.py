@@ -3,11 +3,11 @@
 import copy
 import hashlib
 import json
-import socket
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
+from conftest import forbid_network
 
 from FRS.agent.candidate_graph import CandidateSquadAgent
 from FRS.agent.extraction import ExtractionError
@@ -29,12 +29,16 @@ from FRS.evaluation.offline import (
 
 @pytest.fixture(scope="module", autouse=True)
 def no_network():
-    def reject(*args, **kwargs):
-        raise AssertionError("평가 단위 테스트의 네트워크 요청 금지")
-
     with pytest.MonkeyPatch.context() as guard:
-        guard.setattr(socket.socket, "connect", reject)
-        guard.setattr(socket, "create_connection", reject)
+        forbid_network(guard, "평가 단위 테스트의 네트워크 요청 금지")
+        yield
+
+
+@pytest.fixture(scope="module", autouse=True)
+def v1_acceptance():
+    """고정 cases.v1은 별칭을 받기 전 범위로 정한 정답이다. 현재 범위는 cases.v2로 확인한다."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("FRS.agent.candidates._CLUB_ALIASES", {})
         yield
 
 
@@ -157,13 +161,13 @@ def test_all_predetermined_outcomes_and_call_boundaries(case_id, report, cases):
 def test_persisted_manifest_markdown_and_no_overwrite(report, spec):
     r, root = report
     destination = root / spec.run_id
-    saved = json.loads((destination / "manifest.json").read_text())
+    saved = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
     assert saved == r and r["summary"]["e2e"] == dict(passed=25, total=25, rate=1.0)
     assert r["summary"]["selected_semantics"]["total"] == 16
     assert r["summary"]["constraints"]["total"] == 8
     assert r["summary"]["actual_model_metrics"] is None
     assert sum(c["selector_attempts"] for c in r["cases"]) == 16
-    text = (destination / "report.md").read_text()
+    text = (destination / "report.md").read_text(encoding="utf-8")
     assert "실제 모델 정확도가 아닌" in text and "미측정" in text
     before = (destination / "manifest.json").read_bytes()
     with pytest.raises(FileExistsError):
@@ -366,7 +370,9 @@ def test_interruption_persists_pending_and_unattempted_without_reuse(
     monkeypatch.setattr(offline, "evaluate_case", Mock(side_effect=KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
         run_offline(spec, artifact_root=tmp_path)
-    saved = json.loads((tmp_path / spec.run_id / "manifest.json").read_text())
+    saved = json.loads(
+        (tmp_path / spec.run_id / "manifest.json").read_text(encoding="utf-8")
+    )
     assert saved["status"] == "interrupted"
     assert saved["summary"]["pending"] == 1 and saved["summary"]["not_attempted"] == 24
     assert saved["summary"]["e2e"]["total"] == 25

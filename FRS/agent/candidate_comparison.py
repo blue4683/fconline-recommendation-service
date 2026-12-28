@@ -120,7 +120,7 @@ def comparison_plan():
         models=list(MODELS),
         selector=selector_spec(),
         source_sha256={
-            str(file.relative_to(here.parent)): hashlib.sha256(
+            file.relative_to(here.parent).as_posix(): hashlib.sha256(
                 file.read_bytes()
             ).hexdigest()
             for file in files
@@ -142,7 +142,9 @@ def run_comparison(root, run_id, *, factory=OllamaIDSelector, metadata=local_met
     plan = comparison_plan()
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    with (root / "approval-consumed.lock").open("x") as lock:
+    with (root / "approval-consumed.lock").open(
+        "x", encoding="utf-8", newline="\n"
+    ) as lock:
         lock.write(run_id)
         lock.flush()
         import os

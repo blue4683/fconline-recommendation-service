@@ -90,15 +90,17 @@ def test_returns_all_db_rows_and_preserves_unknown_and_large_bp(loaded):
     path = root / RUN_ID
     rows = [
         json.loads(line)
-        for line in (path / "card_price.jsonl").read_text().splitlines()
+        for line in (path / "card_price.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     rows[0].update(status="unknown", valid_until=None, price=None)
     rows[1]["price"] = 10**33 + 123456789
     raw = "".join(json.dumps(row) + "\n" for row in rows).encode()
     (path / "card_price.jsonl").write_bytes(raw)
-    report = json.loads((path / "report.json").read_text())
+    report = json.loads((path / "report.json").read_text(encoding="utf-8"))
     report["processed_hashes"]["card_price.jsonl"] = hashlib.sha256(raw).hexdigest()
-    (path / "report.json").write_text(json.dumps(report))
+    (path / "report.json").write_text(
+        json.dumps(report), encoding="utf-8", newline="\n"
+    )
     database = FakeDatabase()
     load_observed_run(database, root, RUN_ID)
     connection = Connection(database)

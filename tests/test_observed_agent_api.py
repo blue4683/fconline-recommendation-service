@@ -63,7 +63,9 @@ def write_run(root, records):
                 auto_activation=False,
                 processed_hashes=hashes,
             )
-        )
+        ),
+        encoding="utf-8",
+        newline="\n",
     )
     return root
 
@@ -82,6 +84,7 @@ def settings(**changes):
             "observed_at": None,
             "model": "qwen3:8b",
             "model_digest": "a" * 64,
+            "selector": "ollama",
             "seed": 123,
             "members_per_family": 3,
             **changes,
@@ -127,6 +130,7 @@ def test_from_env_reads_observed_mode_without_a_configured_time(monkeypatch):
     monkeypatch.setenv("AGENT_RUN_ID", RUN_ID)
     monkeypatch.setenv("AGENT_OBSERVED_AT", "")
     monkeypatch.setenv("AGENT_MODEL_DIGEST", "a" * 64)
+    monkeypatch.setenv("AGENT_SELECTOR", "ollama")
     loaded = AgentSettings.from_env()
     assert (loaded.data_mode, loaded.run_id, loaded.observed_at) == (
         "observed",
@@ -140,7 +144,8 @@ def test_from_env_reads_observed_mode_without_a_configured_time(monkeypatch):
 
 def test_health_reports_the_explicit_observed_run(service):
     state = service.health(OBSERVED)
-    assert state["schema_version"] == "agent-health.v2"
+    assert state["schema_version"] == "agent-health.v3"
+    assert state["selector"] == "ollama"
     assert (state["status"], state["reason"], state["data_mode"]) == (
         "ready",
         None,
@@ -188,10 +193,15 @@ def test_missing_run_leaves_the_app_unconfigured(tmp_path):
         response = client.get("/health")
         assert response.status_code == 503
         body = response.json()
-        assert (body["schema_version"], body["reason"], body["data_mode"]) == (
-            "agent-health.v2",
-            "not_configured",
-            None,
+        assert body == dict(
+            schema_version="agent-health.v3",
+            status="unavailable",
+            reason="not_configured",
+            data_mode=None,
+            selector=None,
+            model=None,
+            material=None,
+            busy=False,
         )
 
 

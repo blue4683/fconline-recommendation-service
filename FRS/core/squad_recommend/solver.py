@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, timezone
 from time import monotonic
 from typing import Annotated, Callable, Literal
@@ -22,7 +23,12 @@ from FRS.core.squad_recommend.objective import (
     STAGES,
 )
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
-from FRS.core.squad_recommend.stat_score import STAT_SCORE
+from FRS.core.squad_recommend.stat_score import (
+    DOMINATING_PEOPLE,
+    STAT_SCORE,
+    Contender,
+    undominated,
+)
 from FRS.core.squad_recommend.validator import (
     SnapshotError,
     SnapshotExpired,
@@ -60,14 +66,26 @@ def engine_spec():
         greedy_order="formation_order_then_cost_or_negative_ovr_then_spid_then_grade",
         greedy_backtracking=False,
         greedy_failure="not_infeasibility_proof",
+        ovr_candidate_pruning=dict(
+            scope="solver_model_only_same_slot",
+            dominates="strictly_higher_ovr_and_no_greater_price_and_salary",
+            remove_when="dominated_by_same_person_or_distinct_people",
+            distinct_people=DOMINATING_PEOPLE,
+        ),
     )
     encoded = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
     return {**spec, "engine_version": hashlib.sha256(encoded).hexdigest()}
 
 
+def _objective_base_spec():
+    """명시 목적 엔진이 공유하는 항목. 기본 OVR 전용 항목은 넣지 않는다."""
+    omitted = ("engine_version", "ovr_candidate_pruning")
+    return {k: v for k, v in engine_spec().items() if k not in omitted}
+
+
 def gk_priority_engine_spec():
     """명시 다요소 목적의 엔진 사양. 기존 OVR 사양과 해시를 공유하지 않는다."""
-    base = {k: v for k, v in engine_spec().items() if k != "engine_version"}
+    base = _objective_base_spec()
     spec = dict(
         base,
         objective=GK_PRIORITY,
@@ -91,7 +109,7 @@ def gk_priority_engine_spec():
 
 def stat_score_engine_spec():
     """명시 능력치 점수 목적의 엔진 사양."""
-    base = {k: v for k, v in engine_spec().items() if k != "engine_version"}
+    base = _objective_base_spec()
     spec = dict(
         base,
         objective=STAT_SCORE,
@@ -359,6 +377,32 @@ def _maximize_price(
     return best, "optimal"
 
 
+def _without_dominated(prepared):
+    """기본 OVR 탐색 모델에서만 최적해에 들어갈 수 없는 후보를 뺀다.
+
+    같은 자리에서 OVR이 엄격히 높고 가격·급여가 크지 않은 후보가 같은 인물이거나
+    서로 다른 11명 이상이면 그 후보를 쓴 해는 언제나 더 좋게 바꿀 수 있다. 11명,
+    인물 중복 금지, 가격·급여 합 상한만 있을 때 성립하며 조합에 의존하는 제약이나
+    점수를 넣으면 다시 증명해야 한다. 스냅샷·독립 검증·coverage는 전체 후보를 쓴다.
+    """
+    kept = undominated(
+        [
+            Contender(
+                slot=c.slot,
+                score_units=c.raw_ovr,
+                price=c.observations.card_price.price,
+                salary=c.observations.card_salary.salary,
+                person_id=c.observations.player_card.person_id,
+            )
+            for c in prepared.candidates
+        ]
+    )
+    return replace(
+        prepared,
+        candidates=tuple(c for i, c in enumerate(prepared.candidates) if i in kept),
+    )
+
+
 def _base_model(prepared):
     """목적과 무관한 11명·중복·정확 금액 제약만 담은 모델을 만든다."""
     model = cp_model.CpModel()
@@ -600,8 +644,10 @@ def solve_squad(
     )
     if prepared.objective is not None and not stat_mode:
         return _solve_gk_priority(snapshot, prepared, config=config, clock=clock)
-    model, variables, price_digits = _base_model(prepared)
-    weights = [c.score_units if stat_mode else c.raw_ovr for c in prepared.candidates]
+    # 점수 목적은 스냅샷에서 이미 축소했다.
+    searched = prepared if stat_mode else _without_dominated(prepared)
+    model, variables, price_digits = _base_model(searched)
+    weights = [c.score_units if stat_mode else c.raw_ovr for c in searched.candidates]
     model.maximize(sum(w * x for w, x in zip(weights, variables, strict=True)))
     if model.validate():
         return _finish(
@@ -655,7 +701,7 @@ def solve_squad(
                 chosen, price_status = _maximize_price(
                     model,
                     variables,
-                    prepared.candidates,
+                    searched.candidates,
                     price_digits,
                     chosen,
                     prepared.query.price_cap,
@@ -674,7 +720,7 @@ def solve_squad(
                 )
         picks = tuple(
             SquadPick(spid=c.spid, slot=c.slot, reinforce_level=c.reinforce_level)
-            for c, x in zip(prepared.candidates, chosen, strict=True)
+            for c, x in zip(searched.candidates, chosen, strict=True)
             if x
         )
     return _finish(

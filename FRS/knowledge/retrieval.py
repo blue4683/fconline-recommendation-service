@@ -71,7 +71,7 @@ class KnowledgeIndex:
 def load_index(directory=None):
     """임의 경로/파일 자동 탐색 없이 세 문서만 읽는다."""
     base = Path(directory) if directory is not None else ROOT / "docs/knowledge"
-    manifest = json.loads((base / "manifest.v1.json").read_text())
+    manifest = json.loads((base / "manifest.v1.json").read_text(encoding="utf-8"))
     if (
         set(manifest) != {"schema_version", "documents", "corpus_version"}
         or manifest["schema_version"] != "knowledge-corpus.v1"

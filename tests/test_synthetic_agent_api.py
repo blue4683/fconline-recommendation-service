@@ -40,6 +40,7 @@ def settings():
         observed_at=OBSERVED,
         model="qwen3:8b",
         model_digest="a" * 64,
+        selector="ollama",
         seed=123,
         members_per_family=3,
     )
@@ -168,7 +169,11 @@ def test_bad_request_never_reaches_selector(service, change, status):
 
 @pytest.mark.parametrize(
     "raw,status",
-    [(b"x" * 65537, 413), (b'{"message":"x","message":"y"}', 422), (b"[" * 2000, 422)],
+    [
+        pytest.param(b"x" * 65537, 413, id="oversize"),
+        (b'{"message":"x","message":"y"}', 422),
+        pytest.param(b"[" * 2000, 422, id="deep-nesting"),
+    ],
 )
 def test_byte_and_strict_json_limits(service, raw, status):
     with TestClient(

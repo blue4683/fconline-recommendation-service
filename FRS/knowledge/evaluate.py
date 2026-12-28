@@ -26,7 +26,9 @@ MODEL_DIGEST = "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41
 
 
 def cases():
-    return json.loads(Path(__file__).with_name("cases.v1.json").read_text())
+    return json.loads(
+        Path(__file__).with_name("cases.v1.json").read_text(encoding="utf-8")
+    )
 
 
 def plan():
@@ -38,7 +40,7 @@ def plan():
         *(ROOT / "docs/knowledge").iterdir(),
     ]
     hashes = {
-        str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
+        p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(sources)
         if p.is_file()
     }
@@ -56,7 +58,7 @@ def plan():
         trace_read_limit=1,
         retries=0,
         git_head=subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, encoding="utf-8"
         ).strip(),
     )
 
@@ -130,7 +132,7 @@ def offline_evaluate():
 
 def _save(path, data):
     temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8") as f:
+    with temporary.open("w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.flush()
         os.fsync(f.fileno())
@@ -250,13 +252,18 @@ def _confirm_first_trace(trace_id, settings, journal):
 def run_live(*, upload=False):
     p = plan()
     dirty = subprocess.check_output(
-        ["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=ROOT,
+        text=True,
+        encoding="utf-8",
     )
     if dirty.strip():
         raise ValueError("commit_sources_before_live_run")
     settings = TraceSettings.from_env() if upload else None
     APPROVAL_ROOT.mkdir(parents=True, exist_ok=True)
-    with (APPROVAL_ROOT / "approval-consumed.lock").open("x") as lock:
+    with (APPROVAL_ROOT / "approval-consumed.lock").open(
+        "x", encoding="utf-8", newline="\n"
+    ) as lock:
         lock.write(RUN_ID)
         lock.flush()
         os.fsync(lock.fileno())

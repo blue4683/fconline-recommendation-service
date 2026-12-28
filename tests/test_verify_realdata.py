@@ -89,17 +89,21 @@ def standard(base_run, tmp_path):
 def rewrite(processed, name, change):
     """가공 파일을 바꾸고 보고서 해시도 맞춰 해시 대조만으로는 못 찾게 한다."""
     path = processed / f"{name}.jsonl"
-    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     change(lines)
     path.write_text(
-        "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
+        "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines),
+        encoding="utf-8",
+        newline="\n",
     )
     report_path = processed / "report.json"
-    report = json.loads(report_path.read_text())
+    report = json.loads(report_path.read_text(encoding="utf-8"))
     report["processed_hashes"][path.name] = hashlib.sha256(
         path.read_bytes()
     ).hexdigest()
-    report_path.write_text(json.dumps(report, ensure_ascii=False))
+    report_path.write_text(
+        json.dumps(report, ensure_ascii=False), encoding="utf-8", newline="\n"
+    )
 
 
 def test_a_completed_run_verifies_by_replay_and_independent_reads(standard):

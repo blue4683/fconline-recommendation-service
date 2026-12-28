@@ -102,6 +102,15 @@ def _group(rows, batch_id, predicate=lambda row: True):
     return grouped
 
 
+def _cached_group(cache, key, rows, batch_id, predicate=lambda row: True):
+    if cache is None:
+        return _group(rows, batch_id, predicate)
+    key = (*key, batch_id)
+    if key not in cache:
+        cache[key] = _group(rows, batch_id, predicate)
+    return cache[key]
+
+
 def _one(rows, when):
     if not rows:
         return None, "missing"
@@ -161,30 +170,40 @@ def candidate_search(
     reinforcements: Iterable[ReinforceStats],
     team_colors: Iterable[TeamColor],
     supported_clubs=PRIORITY_CLUBS,
+    group_cache: dict | None = None,
 ) -> SearchResult:
-    """선택한 기본 카드 배치의 spid마다 첫 제외 사유 하나를 반환한다."""
+    """선택한 기본 카드 배치의 spid마다 첫 제외 사유 하나를 반환한다.
+
+    group_cache는 같은 자료를 여러 번 검색할 때 자료·배치·강화별 묶음을 다시
+    만들지 않게 한다. 자료가 달라지면 새 사전을 넘겨야 한다.
+    """
     errors = request_errors(query, supported_clubs)
     if errors:
         return SearchResult(request_errors=errors)
     batches = query.batches
+    level = query.reinforce_level
+
+    def graded(resource, rows, batch_id):
+        return _cached_group(
+            group_cache,
+            (resource, level),
+            rows,
+            batch_id,
+            lambda row: row.reinforce_level == level,
+        )
+
     groups = {
-        "player_card": _group(cards, batches.player_card),
-        "card_salary": _group(
-            salaries,
-            batches.card_salary,
-            lambda row: row.reinforce_level == query.reinforce_level,
+        "player_card": _cached_group(
+            group_cache, ("player_card",), cards, batches.player_card
         ),
-        "card_price": _group(
-            prices,
-            batches.card_price,
-            lambda row: row.reinforce_level == query.reinforce_level,
+        "card_salary": graded("card_salary", salaries, batches.card_salary),
+        "card_price": graded("card_price", prices, batches.card_price),
+        "reinforce_stats": graded(
+            "reinforce_stats", reinforcements, batches.reinforce_stats
         ),
-        "reinforce_stats": _group(
-            reinforcements,
-            batches.reinforce_stats,
-            lambda row: row.reinforce_level == query.reinforce_level,
-        ),
-        "team_color": _group(
+        "team_color": _cached_group(
+            group_cache,
+            ("team_color", query.team_color_type, query.team_color),
             team_colors,
             batches.team_color,
             lambda row: (

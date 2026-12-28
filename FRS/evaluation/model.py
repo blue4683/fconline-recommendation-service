@@ -348,7 +348,9 @@ def run_model_evaluation(
     cases = load_cases()
     root = Path(approval_root)
     root.mkdir(parents=True, exist_ok=True)
-    with (root / "approval-consumed.lock").open("x") as lock:
+    with (root / "approval-consumed.lock").open(
+        "x", encoding="utf-8", newline="\n"
+    ) as lock:
         lock.write(spec.run_id)
         lock.flush()
         os.fsync(lock.fileno())
@@ -371,7 +373,9 @@ def run_model_evaluation(
     def save():
         report["summary"] = model_summary(report)
         _save(out / "manifest.json", report)
-        (out / "report.md").write_text(render_model_report(report), encoding="utf-8")
+        (out / "report.md").write_text(
+            render_model_report(report), encoding="utf-8", newline="\n"
+        )
 
     save()
     try:

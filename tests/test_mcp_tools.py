@@ -418,7 +418,8 @@ def test_real_stdio_subprocess_negotiation_prompt_tool_and_exit_without_network(
         ],
         cwd=root,
         capture_output=True,
-        timeout=5,
+        # 느린 Windows 러너에서는 import만으로 5초를 넘을 수 있다.
+        timeout=60,
     )
     assert invalid.returncode != 0 and not invalid.stdout
 
@@ -530,7 +531,7 @@ def test_real_stdio_fixed_context_matches_direct_success_and_exits(service, tmp_
             assert not actual.is_error and content(actual) == expected
 
     asyncio.run(exercise())
-    assert marker.read_text() == "exited"
+    assert marker.read_text(encoding="utf-8") == "exited"
 
 
 @pytest.mark.parametrize(

@@ -58,7 +58,9 @@ def main():
                 inference_limit=1,
                 trace_limit=4 if args.upload_trace else 0,
             )
-        )
+        ),
+        encoding="utf-8",
+        newline="\n",
     )
     try:
         service = build_local_service()
@@ -70,19 +72,25 @@ def main():
             trace_preview=preview_trace(record),
         )
         (directory / "result.json").write_text(
-            json.dumps(data, ensure_ascii=False, indent=2)
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+            newline="\n",
         )
         if args.upload_trace:
             data["trace_export"] = export_trace(
                 record, enabled=True, settings=trace_settings
             )
             (directory / "result.json").write_text(
-                json.dumps(data, ensure_ascii=False, indent=2)
+                json.dumps(data, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+                newline="\n",
             )
         print(json.dumps(data, ensure_ascii=False, indent=2))
     except Exception:
         (directory / "stopped.json").write_text(
-            '{"status":"stopped","automatic_retry":false}'
+            '{"status":"stopped","automatic_retry":false}',
+            encoding="utf-8",
+            newline="\n",
         )
         parser.exit(1, "지식 Q&A 실행 중단. 기존 실행은 재사용하지 않습니다.\n")
 

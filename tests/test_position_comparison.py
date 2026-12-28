@@ -86,7 +86,7 @@ def test_five_case_comparison_isolates_leaky_artifacts_and_preserves_inputs(
         folder = tmp_path / name
         if scope == "all":
             metadata = json.loads(
-                (folder / "comparison_only/experiment.json").read_text()
+                (folder / "comparison_only/experiment.json").read_text(encoding="utf-8")
             )
             assert metadata["comparison_only"] and not metadata["deployable"]
             assert not (folder / "bundle").exists()
@@ -133,7 +133,9 @@ def test_comparison_run_rejects_wrong_cohort_and_does_not_restart(
     with pytest.raises(InputContractError, match="1,104"):
         compare.run_comparison(tmp_path, "stage-2-b-synthetic")
     state = json.loads(
-        (tmp_path / "artifacts/models/stage-2-b-synthetic/run.json").read_text()
+        (tmp_path / "artifacts/models/stage-2-b-synthetic/run.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert state["status"] == "stopped"
     with pytest.raises(FileExistsError):

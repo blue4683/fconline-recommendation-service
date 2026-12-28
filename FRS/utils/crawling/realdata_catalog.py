@@ -298,7 +298,7 @@ def _now():
 def _write_json(path, value):
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
     )
     temporary.replace(path)
 
@@ -746,6 +746,7 @@ class RealDataRun:
             path.write_text(
                 "".join(row.model_dump_json() + "\n" for row in records[name]),
                 encoding="utf-8",
+                newline="\n",
             )
 
     def save(self):
@@ -756,6 +757,7 @@ class RealDataRun:
             path.write_text(
                 "".join(row.model_dump_json() + "\n" for row in rows),
                 encoding="utf-8",
+                newline="\n",
             )
 
     def execute(self):

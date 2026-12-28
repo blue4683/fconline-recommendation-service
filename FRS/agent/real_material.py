@@ -53,6 +53,7 @@ class ObservedMaterial:
             or self.report.get("auto_activation") is not False
         ):
             raise RealMaterialError("완료된 실행의 보고서가 아닙니다.")
+        self._rows = None
         self.verify_hashes()
 
     @property
@@ -66,25 +67,44 @@ class ObservedMaterial:
         ).hexdigest()
 
     def verify_hashes(self):
+        self._read_verified(keep=False)
+
+    def _read_verified(self, *, keep):
+        """해시가 보고서와 같은지 확인한다. keep이면 검사한 bytes를 반환한다."""
         expected = self.report.get("processed_hashes")
         if not isinstance(expected, dict) or set(expected) != {
             f"{name}.jsonl" for _, name in _FILES.values()
         }:
             raise RealMaterialError("보고서의 가공 파일 해시 목록이 다릅니다.")
+        contents = {}
         for name, digest in expected.items():
-            actual = hashlib.sha256((self.path / name).read_bytes()).hexdigest()
-            if actual != digest:
+            data = (self.path / name).read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
                 raise RealMaterialError(f"{name}의 해시가 보고서와 다릅니다.")
+            if keep:
+                contents[name] = data
+        return contents
 
     def load(self, batches: BatchSelection) -> dict:
+        """검증한 행을 메모리에 두고, 이후에는 파일 해시만 다시 확인한다.
+
+        반환하는 사전은 요청마다 새로 만들지만 행 객체는 공유한다. 읽기 전용이다.
+        """
         if not isinstance(batches, BatchSelection):
             raise TypeError("자료 종류별 BatchSelection을 명시해야 합니다.")
         if BatchSelection.model_validate(batches.model_dump()) != self.batches:
             raise RealMaterialError("명시한 배치가 이 실행과 일치하지 않습니다.")
-        self.verify_hashes()
+        if self._rows is None:
+            # 해시를 확인한 bytes를 그대로 해석해 확인 뒤 교체된 파일을 읽지 않는다.
+            self._rows = self._parse(self._read_verified(keep=True))
+        else:
+            self.verify_hashes()
+        return dict(self._rows)
+
+    def _parse(self, contents):
         result = {}
         for key, (model, name) in _FILES.items():
-            lines = (self.path / f"{name}.jsonl").read_text(encoding="utf-8")
+            lines = contents[f"{name}.jsonl"].decode("utf-8")
             rows = tuple(
                 model.model_validate(json.loads(line))
                 for line in lines.splitlines()

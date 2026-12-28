@@ -47,7 +47,9 @@ def test_budget_is_reserved_on_disk_before_send_and_never_exceeded(pilot):
     pilot.state["attempts"] = MAX_ATTEMPTS - 1
 
     def send(*args, **kwargs):
-        state = json.loads((pilot.raw_path / "manifest.json").read_text())
+        state = json.loads(
+            (pilot.raw_path / "manifest.json").read_text(encoding="utf-8")
+        )
         assert state["attempts"] == MAX_ATTEMPTS
         return page()
 

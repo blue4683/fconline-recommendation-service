@@ -9,16 +9,27 @@ from pydantic import ValidationError
 
 from FRS.agent.candidate_graph import CandidateRunResult, candidate_agent_spec
 from FRS.agent.candidate_selection import selection_spec
-from FRS.agent.candidates import FIELDS, candidate_spec, canonical, prepare_candidates
+from FRS.agent.candidates import (
+    candidate_spec,
+    canonical,
+    canonical_request,
+    prepare_candidates,
+)
 from FRS.agent.graph import agent_spec
 from FRS.agent.presentation import (
     multi_factor_presentation_spec,
     present_agent_result,
     presentation_spec,
 )
+from FRS.agent.quote_extraction import (
+    MODEL_ISSUE_PREFIX,
+    decode_quotes,
+    fallback_issue,
+    needs_free_text,
+    quote_spec,
+)
 from FRS.api.agent_contract import WEB_CONTRACT, WEB_CONTRACT_V2, WebFinal, WebFinalV2
 from FRS.core.request_normalization import (
-    ExtractedConditions,
     SupportedConditions,
     conditions_spec,
     normalize_conditions,
@@ -75,6 +86,11 @@ _PREPARATION_KINDS = {
     "ambiguous_amount": "ambiguous",
     "fixed_salary_cap": "unsupported",
 }
+_QUOTE_KINDS = {
+    "quote_not_found": "invalid",
+    "unsupported": "unsupported",
+    "leftover": "unsupported",
+}
 
 
 def projection_spec():
@@ -86,6 +102,7 @@ def projection_spec():
         errors=dict(ERROR_MESSAGES),
         messages=dict(clarification=CLARIFY, expiry=EXPIRED),
         data_modes=list(DATA_MODES),
+        quote_version=quote_spec()["quote_version"],
         presentation_version=presentation_spec()["presentation_version"],
         candidate_version=candidate_spec()["candidate_version"],
         selection_version=selection_spec()["selection_version"],
@@ -220,6 +237,16 @@ def project_result(
         return error_outcome()
 
 
+def _issue(prefix, issue, kind):
+    return dict(
+        field=issue.field,
+        kind=kind,
+        code=f"{prefix}.{issue.code}",
+        message=issue.message,
+        occurrence=None,
+    )
+
+
 def _final(body, snapshot, *, contract, objective, presented=None):
     """v1은 기존 DTO로, v2는 방식·점수 필드를 더한 DTO로 검증한다."""
     if contract == WEB_CONTRACT:
@@ -301,24 +328,44 @@ def _project(
     )
     if provenance is not None and type(provenance) is not SelectionProvenance:
         raise ValueError("실행 출처가 올바르지 않습니다.")
-    if result.outcome == "input_issues":
+    decoded = None
+    if result.quoted is not None or result.outcome == "free_text_unavailable":
+        if not needs_free_text(preparation):
+            raise ValueError("모델 대상이 아닌 문장의 인용 결과입니다.")
+        if result.quoted is not None:
+            # 원문과 인용 응답만으로 다시 계산한다.
+            decoded = decode_quotes(original, result.quoted)
+    if provenance is not None:
+        versions_from_model = dict(
+            model=provenance.model,
+            model_digest=provenance.digest,
+            selector=provenance.selector_version,
+        )
+    if result.outcome in ("input_issues", "free_text_unavailable", "quote_issues"):
         if (
             not preparation.issues
             or result.agent_result is not None
             or result.error is not None
-            or provenance is not None
+            or (result.quoted is None) == (result.outcome == "quote_issues")
+            or (provenance is not None and result.outcome != "quote_issues")
         ):
             raise ValueError("준비 실패의 실행 상태가 일치하지 않습니다.")
-        issues = [
-            dict(
-                field=i.field,
-                kind=_PREPARATION_KINDS[i.code],
-                code=f"prepare.{i.code}",
-                message=i.message,
-                occurrence=None,
-            )
-            for i in preparation.issues
-        ]
+        if result.outcome == "quote_issues":
+            if not decoded.issues:
+                raise ValueError("인용 문제의 실행 상태가 일치하지 않습니다.")
+            issues = [
+                _issue(MODEL_ISSUE_PREFIX, i, _QUOTE_KINDS[i.code])
+                for i in decoded.issues
+            ]
+            if provenance is not None:
+                versions.update(versions_from_model)
+        else:
+            issues = [
+                _issue("prepare", i, _PREPARATION_KINDS[i.code])
+                for i in preparation.issues
+            ]
+            if result.outcome == "free_text_unavailable":
+                issues.append(_issue(MODEL_ISSUE_PREFIX, fallback_issue(), "invalid"))
         body = dict(
             status="needs_clarification",
             conditions=None,
@@ -336,7 +383,7 @@ def _project(
             data_mode=data_mode,
         )
         return _final(body, None, contract=contract, objective=objective)
-    if preparation.issues:
+    if preparation.issues and (decoded is None or decoded.issues):
         raise ValueError("준비 차단 결과의 실행이 일치하지 않습니다.")
     if result.outcome == "provider_error":
         if result.agent_result is not None or result.error not in ERROR_MESSAGES:
@@ -355,17 +402,13 @@ def _project(
         or agent.normalization is None
     ):
         raise ValueError("그래프 출처가 일치하지 않습니다.")
-    evidence = ExtractedConditions(
-        **{
-            field: tuple(
-                v.span for v in preparation.registry.candidates if v.field == field
-            )
-            for field in FIELDS
-        }
-    )
+    if decoded is None:
+        request, evidence = canonical_request(preparation.registry)
+    else:
+        request, evidence = decoded.request, decoded.evidence
     # 선택을 대신 수행하는 것이 아니라 이미 반환된 전체 근거의 일치만 대조한다.
     if agent.normalization != normalize_conditions(
-        original, evidence, fixed_salary_cap=fixed_salary_cap
+        request, evidence, fixed_salary_cap=fixed_salary_cap
     ):
         raise ValueError("요청의 전체 출현 근거가 일치하지 않습니다.")
     presented = present_agent_result(
@@ -375,18 +418,16 @@ def _project(
         objective="ovr" if objective is None else GK_PRIORITY,
     ).to_dict()
     versions.update(
-        selection=selection_spec()["selection_version"],
+        selection="unused"
+        if decoded is not None
+        else selection_spec()["selection_version"],
         graph=agent.graph_version,
         normalizer=presented["normalizer_version"] or "unused",
         engine=presented["engine_version"] or "unused",
         presentation=presented["presentation_version"],
     )
     if provenance is not None:
-        versions.update(
-            model=provenance.model,
-            model_digest=provenance.digest,
-            selector=provenance.selector_version,
-        )
+        versions.update(versions_from_model)
     snapshot = None
     if agent.build is not None:
         if (

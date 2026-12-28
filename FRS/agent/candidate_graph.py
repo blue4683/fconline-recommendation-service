@@ -1,4 +1,7 @@
-"""준비/선택 문제를 구분하고 정상 근거만 기존 요청별 그래프로 전달한다."""
+"""준비/선택 문제를 구분하고 정상 근거만 기존 요청별 그래프로 전달한다.
+
+인용 추출기를 명시하면 규칙이 읽지 못한 문장만 모델에 보낸다. 없으면 모델 경로가 없다.
+"""
 
 import hashlib
 from dataclasses import dataclass
@@ -12,10 +15,21 @@ from FRS.agent.candidate_selection import (
     decode_selection,
     selection_spec,
 )
-from FRS.agent.candidates import CandidatePreparation, canonical, prepare_candidates
+from FRS.agent.candidates import (
+    CandidatePreparation,
+    canonical,
+    canonical_request,
+    prepare_candidates,
+)
 from FRS.agent.deps import AgentDependencies
 from FRS.agent.extraction import ExtractionError
 from FRS.agent.graph import AgentRunResult, SquadAgent, agent_spec
+from FRS.agent.quote_extraction import (
+    QuoteExtractor,
+    decode_quotes,
+    needs_free_text,
+    quote_spec,
+)
 from FRS.core.request_normalization import ExtractedConditions
 
 
@@ -27,9 +41,12 @@ def candidate_agent_spec(*, fixed_salary_cap=None):
         preparation_issues="stop_before_selector_context_material_clock_engine",
         provider_error="safe_error_no_retry_or_fallback",
         valid_selection="fixed_evidence_into_existing_squad_agent",
+        interpretation="canonical_request_after_validated_selection",
         state="single_request_without_mutable_binding_history",
         http_contract=False,
         builtin_model_transport=False,
+        free_text="quotes_only_for_unreadable_input_with_explicit_extractor",
+        quote_version=quote_spec()["quote_version"],
         tracing="disabled_around_selector_and_graph",
     )
     return {**spec, "adapter_version": hashlib.sha256(canonical(spec)).hexdigest()}
@@ -38,11 +55,18 @@ def candidate_agent_spec(*, fixed_salary_cap=None):
 @dataclass(frozen=True)
 class CandidateRunResult:
     adapter_version: str
-    outcome: Literal["input_issues", "provider_error", "agent_result"]
+    outcome: Literal[
+        "input_issues",
+        "free_text_unavailable",
+        "quote_issues",
+        "provider_error",
+        "agent_result",
+    ]
     preparation: CandidatePreparation
     agent_result: AgentRunResult | None = None
     error: str | None = None
     stages: tuple[str, ...] = ()
+    quoted: str | None = None  # 모델의 인용 응답. 투영이 원문과 다시 대조한다.
 
 
 @dataclass(frozen=True)
@@ -66,7 +90,13 @@ class CandidateSquadAgent:
         clock,
         fixed_salary_cap=None,
         objective=None,
+        quote_extractor: QuoteExtractor | None = None,
     ):
+        if quote_extractor is not None and not callable(
+            getattr(quote_extractor, "extract_quotes", None)
+        ):
+            raise TypeError("인용 추출기 계약이 필요합니다.")
+        self._quote_extractor = quote_extractor
         if not callable(getattr(selector, "select", None)):
             raise TypeError("후보 ID selector를 명시해야 합니다.")
         self._selector, self._material = selector, material
@@ -85,6 +115,8 @@ class CandidateSquadAgent:
         preparation = prepare_candidates(
             original, fixed_salary_cap=self._fixed_salary_cap
         )
+        if self._quote_extractor is not None and needs_free_text(preparation):
+            return self._run_free_text(original, version, preparation, t0)
         if preparation.issues:
             return CandidateRunResult(
                 version, "input_issues", preparation, stages=("prepare",)
@@ -100,7 +132,7 @@ class CandidateSquadAgent:
                 stages=("prepare", "select"),
             )
         try:
-            extracted = decode_selection(original, preparation.registry, raw)
+            decode_selection(original, preparation.registry, raw)
         except CandidateSelectionError as exc:
             return CandidateRunResult(
                 version,
@@ -109,17 +141,9 @@ class CandidateSquadAgent:
                 error=exc.code,
                 stages=("prepare", "select", "validate"),
             )
-        graph = SquadAgent(
-            AgentDependencies(
-                _FixedExtractor(original, extracted),
-                self._material,
-                self._batches,
-                self._clock,
-                self._fixed_salary_cap,
-                self._objective,
-            )
-        )
-        result = graph.run(original, t0=t0)
+        # 선택이 전체 후보를 덮었음을 확인한 뒤 줄임 표현만 정식 표기로 바꾼다.
+        request, extracted = canonical_request(preparation.registry)
+        result = self._graph(request, extracted, t0)
         return CandidateRunResult(
             version,
             "agent_result",
@@ -127,3 +151,46 @@ class CandidateSquadAgent:
             agent_result=result,
             stages=("prepare", "select", "validate") + result.stages,
         )
+
+    def _run_free_text(self, original, version, preparation, t0):
+        try:
+            raw = self._quote_extractor.extract_quotes(original)
+            decoded = decode_quotes(original, raw)
+        except ExtractionError:
+            # 재시도·추측 없이 정형 입력을 안내한다.
+            return CandidateRunResult(
+                version,
+                "free_text_unavailable",
+                preparation,
+                stages=("prepare", "quote"),
+            )
+        if decoded.issues:
+            return CandidateRunResult(
+                version,
+                "quote_issues",
+                preparation,
+                stages=("prepare", "quote", "validate"),
+                quoted=raw,
+            )
+        result = self._graph(decoded.request, decoded.evidence, t0)
+        return CandidateRunResult(
+            version,
+            "agent_result",
+            preparation,
+            agent_result=result,
+            stages=("prepare", "quote", "validate") + result.stages,
+            quoted=raw,
+        )
+
+    def _graph(self, request, extracted, t0):
+        graph = SquadAgent(
+            AgentDependencies(
+                _FixedExtractor(request, extracted),
+                self._material,
+                self._batches,
+                self._clock,
+                self._fixed_salary_cap,
+                self._objective,
+            )
+        )
+        return graph.run(request, t0=t0)

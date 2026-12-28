@@ -153,7 +153,9 @@ def refresh(processed_root, base_id, prices_id, refreshed_id, *, clock=None):
             row.model_copy(update={"batch_id": refreshed_id}).model_dump_json() + "\n"
             for row in sorted(rows, key=ORDER[key])
         )
-        (target / f"{FILES[key]}.jsonl").write_text(lines, encoding="utf-8")
+        (target / f"{FILES[key]}.jsonl").write_text(
+            lines, encoding="utf-8", newline="\n"
+        )
     report = dict(
         run_id=refreshed_id,
         status="completed",
@@ -185,7 +187,7 @@ def refresh(processed_root, base_id, prices_id, refreshed_id, *, clock=None):
         },
     )
     (target / "report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
     )
     return report
 

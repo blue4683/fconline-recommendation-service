@@ -131,8 +131,10 @@ def test_missing_field_schema_requires_empty_array_and_keeps_missing_reason(fiel
         decode_selection(original, registry, json.dumps(payload))
 
 
-def test_all_fixed_selection_cases_fit_their_bound_schema():
+def test_all_fixed_selection_cases_fit_their_bound_schema(monkeypatch):
     # 사전 정답은 그대로 사용한다. 대역 검증은 실제 모델 평가가 아니다.
+    # 고정 cases.v1은 별칭을 받기 전 범위의 정답이다.
+    monkeypatch.setattr("FRS.agent.candidates._CLUB_ALIASES", {})
     for case in load_cases():
         preparation = prepare_candidates(case.original)
         if preparation.issues:
@@ -275,7 +277,9 @@ def test_fixed_cases_and_manual_ground_truth_preserve_repeated_occurrences():
 def success_factory(root, run_id, calls):
     def factory(model):
         def sample(registry):
-            saved = json.loads((root / run_id / "manifest.json").read_text())
+            saved = json.loads(
+                (root / run_id / "manifest.json").read_text(encoding="utf-8")
+            )
             assert saved["attempts"][-1]["status"] == "pending"
             assert saved["attempts"][-1]["number"] == len(calls) + 1
             assert saved["plan"]["plan_sha256"]
@@ -366,7 +370,9 @@ def test_interrupt_preserves_unknown_attempt_and_lock(tmp_path):
             factory=lambda _: Mock(sample=sample),
             metadata=lambda: {},
         )
-    result = json.loads((tmp_path / "interrupt" / "manifest.json").read_text())
+    result = json.loads(
+        (tmp_path / "interrupt" / "manifest.json").read_text(encoding="utf-8")
+    )
     assert result["status"] == "interrupted_or_failed"
     assert result["attempts"][0]["status"] == "pending"
     with pytest.raises(FileExistsError):

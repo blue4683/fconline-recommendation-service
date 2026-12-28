@@ -201,7 +201,7 @@ def local_metadata():
 
 def _save(path, payload):
     temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
+    with temporary.open("w", encoding="utf-8", newline="\n") as stream:
         json.dump(payload, stream, ensure_ascii=False, indent=2)
         stream.flush()
         import os
@@ -220,7 +220,9 @@ def run_comparison(root, run_id, *, factory=OllamaExtractor, metadata=local_meta
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     # 승인된 1회 실행을 다른 ID로 실수로 재시작하는 것도 막는다.
-    with (root / "approval-consumed.lock").open("x") as lock:
+    with (root / "approval-consumed.lock").open(
+        "x", encoding="utf-8", newline="\n"
+    ) as lock:
         lock.write(run_id)
         lock.flush()
         import os

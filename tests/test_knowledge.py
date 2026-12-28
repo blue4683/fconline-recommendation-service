@@ -59,9 +59,11 @@ def test_known_questions_find_relevant_passages(question, expected):
 def test_default_corpus_version_and_foreign_files_are_not_loaded(tmp_path):
     for name in (*CORPUS_FILES, "manifest.v1.json"):
         shutil.copy(ROOT / "docs/knowledge" / name, tmp_path / name)
-    (tmp_path / "secrets.md").write_text("not searchable secret")
+    (tmp_path / "secrets.md").write_text(
+        "not searchable secret", encoding="utf-8", newline="\n"
+    )
     assert load_index(tmp_path).version == load_index().version
-    (tmp_path / CORPUS_FILES[0]).write_text("changed")
+    (tmp_path / CORPUS_FILES[0]).write_text("changed", encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="해시"):
         load_index(tmp_path)
 
@@ -73,7 +75,7 @@ def test_manifest_and_document_symlink_are_rejected(tmp_path):
     (tmp_path / CORPUS_FILES[0]).symlink_to(ROOT / "docs/knowledge" / CORPUS_FILES[0])
     with pytest.raises(ValueError):
         load_index(tmp_path)
-    (tmp_path / "manifest.v1.json").write_text("{}")
+    (tmp_path / "manifest.v1.json").write_text("{}", encoding="utf-8", newline="\n")
     with pytest.raises(ValueError):
         load_index(tmp_path)
 

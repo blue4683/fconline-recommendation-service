@@ -509,7 +509,9 @@ def _save(path, report):
         json.dumps(
             report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False
         )
-        + "\n"
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     temporary.replace(path)
 

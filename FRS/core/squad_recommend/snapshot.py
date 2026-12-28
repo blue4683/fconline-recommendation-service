@@ -29,9 +29,11 @@ from FRS.core.squad_recommend.placement import (
 )
 from FRS.core.squad_recommend.stat_score import (
     GK_SLOT,
+    Contender,
     StatScoreObjective,
     off_position_allowed,
     stat_score_spec,
+    undominated,
 )
 from FRS.schema.models import (
     CardPrice,
@@ -182,6 +184,41 @@ def _documents(candidate):
     }
 
 
+def _prune(objective, query, eligible):
+    """능력치 점수 목적에서 지배 후보를 빼고, 남긴 후보에만 입력 해시를 만든다."""
+    kept = undominated(
+        [
+            Contender(
+                slot=slot,
+                score_units=extra["score_units"],
+                price=candidate.price.price,
+                salary=candidate.salary.salary,
+                person_id=candidate.card.person_id,
+            )
+            for slot, _, _, candidate, _, _, _, extra in eligible
+        ]
+    )
+    removed = dict.fromkeys(FORMATION_SLOTS[query.formation], 0)
+    result = []
+    for index, row in enumerate(eligible):
+        slot, spid, level, candidate, _, _, off_position, extra = row
+        if index not in kept:
+            removed[slot] += 1
+            continue
+        scored = objective.score(
+            PerformanceQuery(
+                spid=spid, slot=slot, reinforce_level=level, when=query.t0
+            ),
+            card=candidate.card,
+            reinforcement=candidate.reinforcement,
+            off_position=off_position,
+        )
+        extra["score_input_version"] = scored.input_version
+        result.append(row)
+    pruning = [dict(slot=slot, removed=count) for slot, count in removed.items()]
+    return result, pruning
+
+
 def build_snapshot(
     query: SnapshotQuery,
     *,
@@ -220,8 +257,7 @@ def build_snapshot(
     policy = snapshot_spec()
     families = placement_spec()["families"]
     cache = {}
-    candidates, exclusions = [], []
-    used = {}
+    eligible, exclusions = [], []
     for slot in FORMATION_SLOTS[query.formation]:
         family = families.get(slot, slot)
         registered = tuple(p for p in Position if families.get(p, p) == family)
@@ -291,7 +327,9 @@ def build_snapshot(
                     continue
                 extra = {}
                 if objective is not None:
-                    scored = objective.score(
+                    # 점수 목적은 축소 뒤에 남은 후보만 해시하므로 점수만 먼저 구한다.
+                    evaluate = objective.units if stat_mode else objective.score
+                    scored = evaluate(
                         PerformanceQuery(**pair),
                         card=candidate.card,
                         reinforcement=candidate.reinforcement,
@@ -309,32 +347,49 @@ def build_snapshot(
                             )
                         )
                         continue
-                    extra = dict(
-                        score_units=scored.score_units,
-                        score_input_version=scored.input_version,
-                    )
-                documents = _documents(candidate)
-                for resource, row in documents.items():
-                    used[(resource, _canonical(row.model_dump(mode="json")))] = row
-                candidates.append(
-                    dict(
-                        spid=spid,
-                        reinforce_level=level,
-                        slot=slot,
-                        performance=score.performance,
-                        raw_ovr=score.raw_ovr,
-                        ovr_position=score.ovr_position,
-                        placement_type="off_position"
-                        if off_position
-                        else allowed.placement_type,
-                        matched_positions=list(allowed.matched_positions),
-                        observations={
-                            r: row.model_dump(mode="json")
-                            for r, row in documents.items()
-                        },
-                        **extra,
+                    # 점수 목적의 입력 해시는 축소 뒤 _prune이 채운다.
+                    extra = dict(score_units=scored.score_units)
+                    if not stat_mode:
+                        extra["score_input_version"] = scored.input_version
+                eligible.append(
+                    (
+                        slot,
+                        spid,
+                        level,
+                        candidate,
+                        allowed,
+                        score,
+                        off_position,
+                        extra,
                     )
                 )
+    pruning = None
+    if stat_mode:
+        eligible, pruning = _prune(objective, query, eligible)
+    # 기한·배치·관측 수는 스냅샷에 남는 후보의 관측으로만 계산한다.
+    candidates, used = [], {}
+    for slot, spid, level, candidate, allowed, score, off_position, extra in eligible:
+        documents = _documents(candidate)
+        for resource, row in documents.items():
+            used[(resource, _canonical(row.model_dump(mode="json")))] = row
+        candidates.append(
+            dict(
+                spid=spid,
+                reinforce_level=level,
+                slot=slot,
+                performance=score.performance,
+                raw_ovr=score.raw_ovr,
+                ovr_position=score.ovr_position,
+                placement_type="off_position"
+                if off_position
+                else allowed.placement_type,
+                matched_positions=list(allowed.matched_positions),
+                observations={
+                    r: row.model_dump(mode="json") for r, row in documents.items()
+                },
+                **extra,
+            )
+        )
     rows = tuple(used.values())
     observed = [row.observed_at for row in rows]
     deadlines = [
@@ -354,13 +409,12 @@ def build_snapshot(
         metadata["objective"] = (
             stat_score_spec() if stat_mode else objective_spec(objective)
         )
-    return RequestSnapshot(
-        _canonical(
-            dict(
-                query=query.model_dump(mode="json"),
-                metadata=metadata,
-                candidates=candidates,
-                exclusions=exclusions,
-            )
-        )
+    content = dict(
+        query=query.model_dump(mode="json"),
+        metadata=metadata,
+        candidates=candidates,
+        exclusions=exclusions,
     )
+    if pruning is not None:
+        content["pruning"] = pruning
+    return RequestSnapshot(_canonical(content))

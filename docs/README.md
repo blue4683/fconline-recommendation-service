@@ -14,7 +14,7 @@
 - [웹·통합 담당 공용 기록](agent-collaboration.md)
 - [웹 담당 설계도](web-agent-blueprint.md)
 - [개발 인수인계](development-handoff.md)
-- [보완 작업 설계도(진행 중)](improvement-blueprint.md)
+- [보완 작업 설계도(구현 병합, 일부 미충족)](improvement-blueprint.md)
 
 ### 데이터·관측
 
@@ -128,6 +128,22 @@
 - [web-agent.v2 관측 E2E](web-agent-v2-observed-e2e.md)
 - [브라우저 상태 진단](browser-state-diagnostics.md)
 
+## 보완 작업 결과 (2026-12-28)
+
+[보완 작업 설계도](improvement-blueprint.md)의 작업별 결과다. 작성 당시 기준이며 후속 상태는 [R](improvement/R.md)을 따른다.
+
+- [A. Windows 호환](improvement/A.md)
+- [B. 추천 속도(16초 목표 미달)](improvement/B.md)
+- [C. 조건 추출·health v3](improvement/C.md)
+- [C3. 자유 문장 LLM](improvement/C3.md)
+- [D. 서버 로그](improvement/D.md)
+- [E. 문서 구조](improvement/E.md)
+- [F. 스쿼드 선호 평가 도구](improvement/F.md)
+- [G. 레거시·의존성](improvement/G.md)
+- [H. Docker 시연](improvement/H.md)
+- [W. 웹 반영](improvement/W.md)
+- [R. 마무리·통합 검증](improvement/R.md)
+
 ## 지난 기록
 
 당시 상태를 보존한 문서다. 현재 규칙이나 승인의 근거로 쓰지 않는다.
@@ -156,7 +172,6 @@
 
 ## 그 밖의 파일
 
-- [`improvement/`](improvement/): 보완 작업별 결과
 - [`examples/`](examples/): 다요소 정책·평가 예제 JSON
 - [`knowledge/`](knowledge/): 문서 Q&A corpus(해시 고정)
 - [`knowledge-trace-preview.json`](knowledge-trace-preview.json): 추적 payload 미리보기

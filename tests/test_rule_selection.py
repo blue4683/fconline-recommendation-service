@@ -287,7 +287,7 @@ def test_health_v3_in_rule_mode_has_no_model(rule_service):
         rule_service.health(OBSERVED, schema=HEALTH_SCHEMA)
 
 
-def test_model_selector_keeps_v2_and_can_express_v3(rule_service):
+def test_model_selector_defaults_to_v3_and_can_express_v2(rule_service):
     settings = AgentSettings(
         **{**rule_settings().model_dump(), "selector": "ollama"}
         | {"model_digest": "a" * 64}
@@ -298,8 +298,8 @@ def test_model_selector_keeps_v2_and_can_express_v3(rule_service):
         OllamaIDSelector("qwen3:8b"),
         ModelVerification("qwen3:8b", "a" * 64, OBSERVED, "synthetic-test"),
     )
-    v2 = service.health(OBSERVED)
-    v3 = service.health(OBSERVED, schema=HEALTH_SCHEMA_V3)
+    v2 = service.health(OBSERVED, schema=HEALTH_SCHEMA)
+    v3 = service.health(OBSERVED)
     assert v2["schema_version"] == HEALTH_SCHEMA == "agent-health.v2"
     assert "selector" not in v2
     assert v3 == {**v2, "schema_version": HEALTH_SCHEMA_V3, "selector": "ollama"}
@@ -333,7 +333,9 @@ def test_selector_setting_controls_whether_a_digest_is_required(monkeypatch):
     monkeypatch.setenv("AGENT_MODEL_DIGEST", "")
     monkeypatch.setenv("AGENT_SELECTOR", "rule")
     assert AgentSettings.from_env().model_digest is None
-    for value in ("", "ollama", "latest"):
+    monkeypatch.setenv("AGENT_SELECTOR", "")
+    assert AgentSettings.from_env().selector == "rule"
+    for value in ("ollama", "latest"):
         monkeypatch.setenv("AGENT_SELECTOR", value)
         with pytest.raises(ValidationError):
             AgentSettings.from_env()

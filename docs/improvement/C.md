@@ -78,3 +78,13 @@ HEALTH_V3_DEFAULT = True  # 지금은 False
 
 - MCP(`FRS/mcp/service.py`)는 원문을 그대로 정규화하므로 별칭·`이상/이하/부터`를 여전히 되묻는다. 공백 분리와 새 어미는 적용된다.
 - 실제 Ollama, 웹, 실데이터로는 실행하지 않았다.
+
+## C1-후속. 기본값 전환
+
+브랜치 `feat/health-v3-default`. 웹이 `agent-health.v3`를 받게 된 뒤(W) 위 "기본값 미적용"과 "남은 것"을 처리했다.
+
+- `AGENT_SELECTOR`가 비었거나 없으면 `rule`이다. 모델을 쓰려면 `AGENT_SELECTOR=ollama`와 `AGENT_MODEL_DIGEST`를 명시한다.
+- `/health` 기본 응답은 선택기와 무관하게 `agent-health.v3`다. `HEALTH_V3_DEFAULT` 값은 없앴다. v2는 `ollama`에서 `AgentService.health(now, schema=HEALTH_SCHEMA)`로만 만든다.
+- 설정 실패(`not_configured`) 응답도 v3이며 `selector`·`model`·`material`·`data_mode`는 null이다. 웹 파서(`frontend/src/contracts/agentHealth.ts`)의 조건과 대조했다(웹 코드는 실행하지 않음).
+- 모델 선택기를 쓰는 기존 테스트는 `selector="ollama"`를 명시했다. digest 누락·`model_unverified` 시작 로그는 `ollama`에서 그대로 확인한다.
+- 실제 Ollama, 웹, 실데이터로는 실행하지 않았다. `README.md`의 health 버전 설명은 이 작업의 파일 범위 밖이라 고치지 않았다.

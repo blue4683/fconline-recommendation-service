@@ -123,6 +123,7 @@ def test_startup_failure_names_the_variable(monkeypatch, lines, environment, nam
         "AGENT_MODEL_DIGEST",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AGENT_SELECTOR", "ollama")
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
     with TestClient(create_agent_app()):

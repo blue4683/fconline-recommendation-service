@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 
 from FRS.agent.candidate_graph import CandidateSquadAgent
 from FRS.agent.extraction import ExtractionError
+from FRS.api.agent_cards import CardUnavailable, card_detail, season_labels
 from FRS.api.agent_events import (
     ALLOWED_ORIGINS,
     MAX_BODY_BYTES,
@@ -347,6 +348,28 @@ def create_agent_app(
                 objectives_listing(None, "agent_unavailable"), status_code=503
             )
         return JSONResponse(service.objectives())
+
+    @app.get("/cards/{spid}")
+    async def card(spid: int, level: int = 5):
+        service = app.state.service
+        if service is None:
+            return JSONResponse(
+                {"detail": {"code": "agent_unavailable"}}, status_code=503
+            )
+        try:
+            records = service.material.load(service.batches)
+            return JSONResponse(
+                card_detail(
+                    records, spid, level, season_labels(service.material), clock()
+                )
+            )
+        except CardUnavailable as exc:
+            return JSONResponse(
+                {"detail": {"code": exc.code}}, status_code=exc.status_code
+            )
+        except (ValueError, OSError) as exc:
+            log_failure("card_failed", exc, app="agent")
+            return JSONResponse({"detail": {"code": "internal_error"}}, status_code=500)
 
     @app.post("/recommend/squad/stream")
     async def recommend(request: Request):

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from functools import cache
 from types import MappingProxyType
 from typing import Annotated, Literal
 
@@ -52,6 +53,11 @@ def placement_spec():
         spec, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
     return {**spec, "placement_version": hashlib.sha256(encoded.encode()).hexdigest()}
+
+
+@cache
+def _placement_version():
+    return placement_spec()["placement_version"]
 
 
 class PlacementResult(BaseModel):
@@ -105,7 +111,7 @@ def placement(query: PlacementQuery, *, card: PlayerCard | None):
     def result(*, reason=None, matched=()):
         return PlacementResult(
             query=query,
-            placement_version=placement_spec()["placement_version"],
+            placement_version=_placement_version(),
             family=family,
             allowed=reason is None,
             placement_type="base" if reason is None else None,

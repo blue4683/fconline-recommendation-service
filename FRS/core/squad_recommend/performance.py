@@ -3,6 +3,7 @@
 import hashlib
 import json
 from datetime import timezone
+from functools import cache
 from types import MappingProxyType
 from typing import Annotated, Literal
 
@@ -70,6 +71,12 @@ def performance_spec():
         spec, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
     return {**spec, "scorer_version": hashlib.sha256(encoded.encode()).hexdigest()}
+
+
+@cache
+def _scorer_version():
+    """후보마다 사양을 다시 해시하지 않는다. 캐시는 불변 문자열만 보관한다."""
+    return performance_spec()["scorer_version"]
 
 
 class PerformanceQuery(BaseModel):
@@ -177,7 +184,7 @@ def score_performance(
     def result(*, reason=None, ovr=None):
         return PerformanceResult(
             query=query,
-            scorer_version=performance_spec()["scorer_version"],
+            scorer_version=_scorer_version(),
             ovr_position=position,
             raw_ovr=ovr,
             performance=ovr / 2 if reason is None else None,

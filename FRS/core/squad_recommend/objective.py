@@ -18,7 +18,7 @@ OUTFIELD_TOLERANCE = 5
 GK_TOLERANCE = 2
 # GK 단계에서 GK를 위해 양보할 수 있는 필드 OVR 합의 최대 폭.
 GK_EXCHANGE = 15
-DEFAULT_SECONDS = 30.0
+DEFAULT_SECONDS = 90.0
 # 단계별 CP-SAT presolve의 probing 수준. 이 모드에만 적용한다.
 PROBING_LEVEL = 0
 STAGES = ("outfield_ovr", "gk_ovr", "multi_factor", "price")

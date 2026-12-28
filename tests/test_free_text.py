@@ -55,7 +55,7 @@ def decode(original, **quotes):
 def conditions(decoded):
     assert not decoded.issues, decoded.issues
     result = normalize_conditions(
-        decoded.request, decoded.evidence, fixed_salary_cap=310
+        decoded.request, decoded.evidence, fixed_salary_cap=315
     )
     return result.conditions, result.issues
 
@@ -65,7 +65,7 @@ def test_quotes_become_values_through_the_existing_parsers():
     assert not issues
     assert value.model_dump() == dict(
         price_cap=6 * 10**12,
-        salary_cap=310,
+        salary_cap=315,
         team_color="리버풀",
         formation="4-2-3-1",
         allowed_reinforcements=(8, 9, 10, 11),
@@ -155,7 +155,7 @@ def test_malformed_response_is_rejected(raw):
 
 def test_only_unreadable_sentences_are_model_targets():
     def target(message):
-        return needs_free_text(prepare_candidates(message, fixed_salary_cap=310))
+        return needs_free_text(prepare_candidates(message, fixed_salary_cap=315))
 
     assert target(FREE)
     for message in (

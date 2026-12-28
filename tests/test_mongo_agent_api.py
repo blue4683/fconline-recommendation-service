@@ -22,7 +22,7 @@ from FRS.api.agent_app import create_agent_app
 from FRS.api.agent_runtime import AgentService, AgentSettings, build_service
 from FRS.utils.db.load_observed import load_observed_run
 
-SOURCE = LEGACY_SOURCE.replace("급여 999", "급여 310")
+SOURCE = LEGACY_SOURCE.replace("급여 999", "급여 315")
 
 
 @pytest.fixture(scope="module")

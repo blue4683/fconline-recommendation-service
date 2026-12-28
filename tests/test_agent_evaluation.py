@@ -107,7 +107,7 @@ def test_plan_is_not_an_execution_and_fixes_versions(spec, monkeypatch):
     )
     assert plan["pass_thresholds"] is None and len(plan["git"]["head"]) == 40
     assert plan["versions"]["solver"] == dict(
-        max_time_seconds=10.0, workers=1, seed=123
+        max_time_seconds=90.0, workers=1, seed=123
     )
     assert (
         plan["source_sha256"]["FRS/agent/candidate_graph.py"]

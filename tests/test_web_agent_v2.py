@@ -130,7 +130,7 @@ def test_objectives_listing_reports_the_pinned_policy(service, plain):
         policy_id=POLICY.policy_id, version=POLICY.version, status="experimental"
     )
     assert multi["parameters"] == dict(
-        gk_exchange=15, outfield_tolerance=5, gk_tolerance=2, search_seconds=30.0
+        gk_exchange=15, outfield_tolerance=5, gk_tolerance=2, search_seconds=90.0
     )
     unavailable = plain.objectives()["objectives"][1]
     assert (unavailable["available"], unavailable["reason"]) == (

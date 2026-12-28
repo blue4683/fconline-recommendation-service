@@ -1,0 +1,33 @@
+# 합성 자료 시연 전용. .env·MongoDB·Ollama 없이 동작한다.
+#   docker compose -f docker-compose.demo.yml up --build
+# 화면: http://localhost:5173  (CORS 허용 origin이므로 포트를 바꾸지 않는다)
+# 합성 가격의 유효 기간은 24시간이다. 지나면 다시 시작한다.
+name: frs-demo
+
+services:
+  agent:
+    build: .
+    image: frs-demo-agent:local
+    command: ["python", "-m", "scripts.demo_agent", "--host", "0.0.0.0", "--port", "8001"]
+    ports:
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: frs-demo-web:local
+    ports:
+      - "127.0.0.1:5173:5173"
+    depends_on:
+      agent:
+        condition: service_healthy

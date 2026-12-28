@@ -15,6 +15,7 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, StreamingResponse
 
 from FRS.agent.candidate_graph import CandidateSquadAgent
+from FRS.agent.extraction import ExtractionError
 from FRS.api.agent_events import (
     ALLOWED_ORIGINS,
     MAX_BODY_BYTES,
@@ -84,6 +85,22 @@ class GuardedSelector:
     def select(self, registry):
         self.lease.check()
         raw = self.selector.select(registry)
+        self.lease.check()
+        return raw
+
+
+class GuardedExtractor:
+    def __init__(self, extractor, lease):
+        self.extractor, self.lease = extractor, lease
+        self.failure = "invalid_quote_response"
+
+    def extract_quotes(self, original):
+        self.lease.check()
+        try:
+            raw = self.extractor.extract_quotes(original)
+        except ExtractionError as exc:
+            self.failure = getattr(exc, "code", type(exc).__name__)
+            raise
         self.lease.check()
         return raw
 
@@ -182,6 +199,13 @@ def sent_status(event):
     return data["payload"]["status" if data["type"] == "final" else "code"]
 
 
+def used_model(service, result):
+    """인용 추출기가 있으면 인용 응답을 받은 요청만 모델 출처를 표시한다."""
+    if service.quote_extractor is not None:
+        return result.quoted is not None
+    return result.outcome != "input_issues"
+
+
 def execute(service, body, lease, clock, t0):
     objective = requested_objective(service, body)
 
@@ -191,6 +215,9 @@ def execute(service, body, lease, clock, t0):
 
     try:
         lease.check()
+        extractor = None
+        if service.quote_extractor is not None:
+            extractor = GuardedExtractor(service.quote_extractor, lease)
         result = CandidateSquadAgent(
             GuardedSelector(service.selector, lease),
             material=GuardedMaterial(service.material, lease),
@@ -198,14 +225,24 @@ def execute(service, body, lease, clock, t0):
             clock=guarded_clock,
             fixed_salary_cap=service.fixed_salary_cap,
             objective=objective,
+            quote_extractor=extractor,
         ).run(body.message, t0=t0)
         lease.check()
+        if result.outcome == "free_text_unavailable":
+            # 사유 코드만 남긴다. 원문과 모델 응답은 기록하지 않는다.
+            log_event(
+                "free_text_failed",
+                level=logging.WARNING,
+                app="agent",
+                request_id=body.request_id,
+                reason=extractor.failure,
+            )
         lease.rendering.set()
         return project_result(
             body.message,
             result,
             clock=guarded_clock,
-            provenance=None if result.outcome == "input_issues" else service.provenance,
+            provenance=service.provenance if used_model(service, result) else None,
             material_id=service.material_id,
             data_mode=service.data_mode,
             fixed_salary_cap=service.fixed_salary_cap,

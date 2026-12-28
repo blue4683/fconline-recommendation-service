@@ -112,8 +112,11 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
             <span class="card-head">
               <span class="head-left">
                 <span class="ovr display-num">{{ teamColor && 'team_color_ovr' in row ? row.team_color_ovr : row.raw_ovr }}</span>
-                <span v-if="teamColor && 'team_color_bonus' in row" class="gain mono">+{{ row.team_color_bonus }}</span>
-                <span class="pos display-num">{{ row.slot }}</span>
+                <!-- 줄을 늘리면 카드 아래 점수가 가격표에 가리므로 증가분은 자리 옆에 둔다. -->
+                <span class="pos-line">
+                  <span class="pos display-num">{{ row.slot }}</span>
+                  <span v-if="teamColor && 'team_color_bonus' in row" class="gain mono">+{{ row.team_color_bonus }}</span>
+                </span>
               </span>
               <span class="head-right">
                 <span class="pay-hex" :title="`급여 ${groupDigits(row.salary)}`">
@@ -146,6 +149,12 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
 </template>
 
 <style scoped>
+.pos-line {
+  display: flex;
+  align-items: baseline;
+  gap: 0.1875rem;
+}
+
 .gain {
   font-size: 0.625rem;
   color: var(--status-verified);

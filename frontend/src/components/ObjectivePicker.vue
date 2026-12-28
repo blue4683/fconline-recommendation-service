@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import type { ObjectiveOption, ObjectiveReason } from '../contracts/agentObjectives';
 import type { ObjectiveId } from '../contracts/webAgentV2';
 import type { ObjectivesCheck } from '../services/objectives';
+import { OBJECTIVE_COPY } from '../utils/objective';
 
 const props = defineProps<{
   check: ObjectivesCheck | null;
@@ -19,6 +20,13 @@ const REASON_COPY: Record<ObjectiveReason, string> = {
   synthetic_material: '합성 자료에는 양발 정보가 없어 다요소 점수를 계산할 수 없습니다.',
   agent_unavailable: '추천 서버가 준비되지 않았습니다.',
 };
+
+function reasonCopy(id: ObjectiveId, reason: ObjectiveReason): string {
+  if (id === 'stat_score' && reason === 'synthetic_material') {
+    return '합성 자료에는 양발 정보가 없어 능력치 점수를 계산할 수 없습니다.';
+  }
+  return REASON_COPY[reason];
+}
 
 const options = computed<ObjectiveOption[]>(() => (props.check?.kind === 'listed' ? props.check.listing.objectives : []));
 
@@ -59,10 +67,7 @@ function choose(id: ObjectiveId): void {
             class="visually-hidden"
             @change="choose(option.id)"
           />
-          <span class="name">
-            <template v-if="option.id === 'ovr'">기존 OVR</template>
-            <template v-else>필드 우선·GK 단계·다요소 보조</template>
-          </span>
+          <span class="name">{{ OBJECTIVE_COPY[option.id].name }}</span>
           <span v-if="option.id !== 'ovr'" class="badge" data-testid="objective-experimental">실험</span>
         </label>
       </div>
@@ -72,13 +77,13 @@ function choose(id: ObjectiveId): void {
     <div v-if="options.length" class="meta-row">
       <template v-for="option in options" :key="`${option.id}-meta`">
         <span v-if="option.policy" class="mono meta-item" data-testid="objective-policy">
-          정책 {{ option.policy.policy_id }} ({{ option.policy.version.slice(0, 12) }})
+          {{ OBJECTIVE_COPY[option.id].policyName }} {{ option.policy.policy_id }} ({{ option.policy.version.slice(0, 12) }})
         </span>
         <span v-if="option.parameters" class="mono meta-item">
           GK 양보 {{ option.parameters.gk_exchange }} · 허용폭 {{ option.parameters.outfield_tolerance }}/{{ option.parameters.gk_tolerance }} · {{ option.parameters.search_seconds }}초
         </span>
         <span v-if="!option.available && option.reason" class="reason" data-testid="objective-reason">
-          다요소 사용 불가: {{ REASON_COPY[option.reason] }}
+          {{ OBJECTIVE_COPY[option.id].short }} 사용 불가: {{ reasonCopy(option.id, option.reason) }}
         </span>
       </template>
     </div>

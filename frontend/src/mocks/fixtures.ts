@@ -25,6 +25,7 @@ import {
   CONTRACT_VERSION_V2,
   MULTI_FACTOR,
   scoreText,
+  STAT_SCORE,
   type FinalResultV2,
   type ObjectiveId,
   type ObjectivePolicy,
@@ -401,10 +402,16 @@ export const MOCK_POLICY: ObjectivePolicy = {
 /** 서버 objectives_listing의 다요소 탐색 설정과 같은 모양. 값은 계약 문서 예시와 같다. */
 const MOCK_PARAMETERS = { gk_exchange: 15, outfield_tolerance: 5, gk_tolerance: 2, search_seconds: 30.0 };
 
+export const MOCK_STAT_POLICY: ObjectivePolicy = {
+  policy_id: 'mock-stat-score',
+  version: '7a'.repeat(32),
+  status: 'experimental',
+};
+
 export type ObjectiveListingId = 'available' | 'not_configured' | 'synthetic_material' | 'policy_mismatch';
 
 export const OBJECTIVE_LISTINGS: { id: ObjectiveListingId; label: string }[] = [
-  { id: 'available', label: '두 방식 모두 사용 가능' },
+  { id: 'available', label: '모든 방식 사용 가능' },
   { id: 'not_configured', label: '다요소 정책 미설정' },
   { id: 'synthetic_material', label: '합성 자료라 다요소 불가' },
   { id: 'policy_mismatch', label: '정책 해시 불일치' },
@@ -427,6 +434,14 @@ export function objectivesResponse(id: ObjectiveListingId): { status: number; bo
           policy: available ? { ...MOCK_POLICY } : null,
           parameters: { ...MOCK_PARAMETERS },
         },
+        // 능력치 점수는 정책 파일이 필요 없어 합성 자료일 때만 막힌다.
+        {
+          id: STAT_SCORE,
+          available: id !== 'synthetic_material',
+          reason: id === 'synthetic_material' ? id : null,
+          policy: id === 'synthetic_material' ? null : { ...MOCK_STAT_POLICY },
+          parameters: null,
+        },
       ],
     },
   };
@@ -437,13 +452,21 @@ function mockScoreUnits(index: number): number {
   return 4200 + ((index * 613) % 4100);
 }
 
-function squadV2(squad: NonNullable<FinalResult['squad']>, multi: boolean): SquadV2 {
+/** 가상 능력치 점수. 100점을 넘는 범위다. */
+function mockStatScoreUnits(index: number): number {
+  return 12200 + ((index * 613) % 2600);
+}
+
+function squadV2(squad: NonNullable<FinalResult['squad']>, objective: ObjectiveId): SquadV2 {
+  const scored = objective !== 'ovr';
   const rows = squad.rows.map((row, i) => {
-    const units = multi ? mockScoreUnits(i) : null;
-    return { ...row, score_units: units, score: units === null ? null : scoreText(units) };
+    const units = !scored ? null : objective === STAT_SCORE ? mockStatScoreUnits(i) : mockScoreUnits(i);
+    // 능력치 점수 모의 결과는 첫 필드 선수를 타 포지션으로 표시한다.
+    const placement_type = objective === STAT_SCORE && i === squad.rows.findIndex((r) => r.slot !== 'GK') ? 'off_position' : row.placement_type;
+    return { ...row, placement_type, score_units: units, score: units === null ? null : scoreText(units) };
   });
   const gk = rows.find((r) => r.slot === 'GK')!.raw_ovr;
-  const total = multi ? rows.reduce((a, r) => a + r.score_units!, 0) : null;
+  const total = scored ? rows.reduce((a, r) => a + r.score_units!, 0) : null;
   return {
     ...squad,
     rows,
@@ -475,6 +498,11 @@ const MULTI_ANSWER: Partial<Record<FinalStatus, string>> = {
   feasible: `합성 가상 자료 기준으로 필드 우선·GK 단계와 실험 다요소 점수(${MOCK_POLICY.policy_id})로 조건을 만족하는 11명을 검증했지만 모든 단계의 최적성은 확인하지 못했습니다.`,
 };
 
+const STAT_ANSWER: Partial<Record<FinalStatus, string>> = {
+  optimal: '합성 가상 자료 기준으로 실험 능력치 점수를 써서 11명을 검증했고 점수 최적성을 확인했습니다.',
+  feasible: '합성 가상 자료 기준으로 실험 능력치 점수를 써서 11명을 검증했습니다. 점수 최적성은 미확인입니다.',
+};
+
 /** 시나리오의 v2 final payload. */
 export function finalForV2(id: ScenarioId, now: number, objective: ObjectiveId): FinalResultV2 | null {
   const v1 = finalFor(id, now);
@@ -484,9 +512,10 @@ export function finalForV2(id: ScenarioId, now: number, objective: ObjectiveId):
 /** v1 모의 결과에 방식·필드/GK OVR·(다요소일 때) 가상 점수와 단계를 더해 v2 payload로 만든다. */
 export function withObjective(v1: FinalResult, objective: ObjectiveId): FinalResultV2 {
   const multi = objective === MULTI_FACTOR;
-  const squad = v1.squad === null ? null : squadV2(v1.squad, multi);
+  const squad = v1.squad === null ? null : squadV2(v1.squad, objective);
   const success = v1.status === 'optimal' || v1.status === 'feasible';
-  const answer = multi && success && v1.answer !== null ? (MULTI_ANSWER[v1.status] ?? v1.answer) : v1.answer;
+  const answers = multi ? MULTI_ANSWER : objective === STAT_SCORE ? STAT_ANSWER : {};
+  const answer = success && v1.answer !== null ? (answers[v1.status] ?? v1.answer) : v1.answer;
   return {
     ...v1,
     versions: { ...v1.versions, web_contract: CONTRACT_VERSION_V2 },
@@ -495,7 +524,7 @@ export function withObjective(v1: FinalResult, objective: ObjectiveId): FinalRes
     narration_source: answer !== v1.answer ? 'template' : v1.narration_source,
     objective: {
       id: objective,
-      policy: multi ? { ...MOCK_POLICY } : null,
+      policy: multi ? { ...MOCK_POLICY } : objective === STAT_SCORE ? { ...MOCK_STAT_POLICY } : null,
       stages: multi && success && squad ? stagesFor(v1.status, squad) : [],
     },
   };

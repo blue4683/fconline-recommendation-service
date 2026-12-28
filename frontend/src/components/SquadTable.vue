@@ -2,10 +2,12 @@
 import type { Squad, SquadRow } from '../contracts/webAgentV1';
 import type { SquadV2 } from '../contracts/webAgentV2';
 import { formatScore, groupDigits } from '../utils/format';
+import { placementLabel } from '../utils/objective';
 
 const props = defineProps<{
   squad: Squad | SquadV2;
   scores?: boolean;
+  scoreLabel?: string;
   selectedSlot?: string | null;
 }>();
 
@@ -37,7 +39,7 @@ function totalScore(): string {
             <th scope="col" class="col-label num">GRADE</th>
             <th scope="col" class="col-label num">OVR</th>
             <th scope="col" class="col-label num">PERF</th>
-            <th v-if="scores" scope="col" class="col-label num">SCORE (EXP)</th>
+            <th v-if="scores" scope="col" class="col-label num">{{ scoreLabel ?? 'SCORE (EXP)' }}</th>
             <th scope="col" class="col-label num">PRICE (BP)</th>
             <th scope="col" class="col-label num">PAY</th>
             <th scope="col" class="col-label">ROLE</th>
@@ -65,7 +67,7 @@ function totalScore(): string {
             <td v-if="scores" class="num strong" data-testid="row-score">{{ rowScore(row) }}</td>
             <td class="num" data-testid="row-price">{{ groupDigits(row.price) }}</td>
             <td class="num" data-testid="row-salary">{{ groupDigits(row.salary) }}</td>
-            <td class="role-cell">{{ row.placement_type === 'base' ? '기본' : row.placement_type }}</td>
+            <td class="role-cell">{{ placementLabel(row.placement_type) }}</td>
           </tr>
         </tbody>
         <tfoot>

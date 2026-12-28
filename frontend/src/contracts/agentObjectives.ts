@@ -4,7 +4,7 @@
  * 모르는 필드·사유·스키마 버전은 거부한다.
  */
 import { arr, exactKeys, fail, int, obj, oneOf, type Obj } from './webAgentV1';
-import { DEFAULT_OBJECTIVE, MULTI_FACTOR, OBJECTIVE_IDS, parsePolicy, type ObjectiveId, type ObjectivePolicy } from './webAgentV2';
+import { DEFAULT_OBJECTIVE, MULTI_FACTOR, OBJECTIVE_IDS, STAT_SCORE, parsePolicy, type ObjectiveId, type ObjectivePolicy } from './webAgentV2';
 
 export const OBJECTIVES_SCHEMA = 'agent-objectives.v1';
 
@@ -62,15 +62,22 @@ function parseOption(value: unknown, path: string): ObjectiveOption {
     if (policy !== null || parameters !== null) fail(path, 'OVR 방식에는 정책·설정이 없어야 합니다');
     if (reason !== null && reason !== 'agent_unavailable') fail(`${path}.reason`, 'OVR 방식은 서버 준비 실패로만 막힙니다');
   } else {
-    if (parameters === null) fail(`${path}.parameters`, '다요소 방식에는 탐색 설정이 필요합니다');
-    if (o.available !== (policy !== null)) fail(`${path}.policy`, '사용 가능한 다요소 방식에만 정책 출처가 있어야 합니다');
+    if (id === MULTI_FACTOR && parameters === null) fail(`${path}.parameters`, '다요소 방식에는 탐색 설정이 필요합니다');
+    if (id === STAT_SCORE) {
+      // 능력치 점수 방식은 설정이 없고, 정책 파일이 필요 없어 다요소 사유로 막히지 않는다.
+      if (parameters !== null) fail(`${path}.parameters`, '능력치 점수 방식에는 탐색 설정이 없어야 합니다');
+      if (reason !== null && reason !== 'synthetic_material' && reason !== 'agent_unavailable') {
+        fail(`${path}.reason`, '능력치 점수 방식이 막힐 수 없는 사유입니다');
+      }
+    }
+    if (o.available !== (policy !== null)) fail(`${path}.policy`, '사용 가능한 점수 방식에만 정책 출처가 있어야 합니다');
   }
   return { id, available: o.available, reason, policy, parameters };
 }
 
 /**
  * HTTP 상태와 본문을 함께 검사한다. 정상은 200, 서버 준비 실패(agent_unavailable)는 503이다.
- * 두 방식이 모두 정확히 한 번씩 있어야 하며 기본 방식은 OVR이다.
+ * OVR과 다요소는 정확히 한 번씩 있어야 하고 능력치 점수는 있으면 한 번이다. 기본 방식은 OVR이다.
  */
 export function parseObjectives(value: unknown, httpStatus: number): ObjectiveListing {
   const path = 'objectives';
@@ -81,13 +88,13 @@ export function parseObjectives(value: unknown, httpStatus: number): ObjectiveLi
   if (def !== DEFAULT_OBJECTIVE) fail(`${path}.default`, '기본 방식은 OVR이어야 합니다');
   const options = arr(o.objectives, `${path}.objectives`).map((v, i) => parseOption(v, `${path}.objectives[${i}]`));
   const ids = options.map((x) => x.id);
-  if (ids.length !== OBJECTIVE_IDS.length || new Set(ids).size !== ids.length) {
-    fail(`${path}.objectives`, '두 방식이 한 번씩 필요합니다');
+  if (new Set(ids).size !== ids.length || !ids.includes('ovr') || !ids.includes(MULTI_FACTOR)) {
+    fail(`${path}.objectives`, 'OVR과 다요소가 필요하고 방식은 중복될 수 없습니다');
   }
-  const ovr = options.find((x) => x.id === 'ovr')!;
-  const multi = options.find((x) => x.id === MULTI_FACTOR)!;
-  const agentDown = ovr.reason === 'agent_unavailable';
-  if (agentDown !== (multi.reason === 'agent_unavailable')) fail(`${path}.objectives`, '서버 준비 실패는 두 방식에 함께 표시되어야 합니다');
+  const agentDown = options.find((x) => x.id === 'ovr')!.reason === 'agent_unavailable';
+  if (options.some((x) => agentDown !== (x.reason === 'agent_unavailable'))) {
+    fail(`${path}.objectives`, '서버 준비 실패는 모든 방식에 함께 표시되어야 합니다');
+  }
   if (agentDown !== (httpStatus === 503)) fail(path, '서버 준비 실패는 HTTP 503, 그 밖에는 HTTP 200이어야 합니다');
   if (!agentDown && httpStatus !== 200) fail(path, 'HTTP 200이어야 합니다');
   return { default: def, objectives: options };

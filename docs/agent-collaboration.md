@@ -770,6 +770,13 @@
 - 검증: 통합 `pytest` 2,390·Ruff 통과(Windows). #180의 웹 타입/258테스트/빌드는 [W 기록](improvement/W.md), 화면 3사례는 [H 기록](improvement/H.md). 저장 fixture `backend-agent-app.json`의 v3 재생성은 하지 않았다.
 - 남은 것: 추천 시간 16초 미달, 평가 도구 v1 불일치, MCP 별칭, 인용 정확도 미측정, F2 미실행([R](improvement/R.md)).
 
+## WEB-STAT-001 — `stat_score` 실험 방식의 웹 연결 (2026-12-28)
+
+- 기준: develop `5f4f58a`(계약 [web-agent-v2 §10](web-agent-v2-contract.md)). 범위는 `frontend/`와 이 기록이다. 별도 작업 디렉터리에서 작업했다.
+- 방식 목록은 OVR·다요소 필수, `stat_score` 선택이다. 2개·3개 목록을 모두 받고 모르는 ID·중복은 거부한다. 점수 상한은 방식별(다요소 10000/110000, `stat_score` 20300/223300)이며 `stat_score`에 단계가 있으면 거부한다. `off_position`은 "타 포지션"으로 보인다.
+- 검증(로컬): Node 24.22.1·npm 10.9.9로 lock 설치 후 Vitest 292개·타입 검사·빌드 통과. CI 고정 Node 22.23.3 결과는 PR에서 확인한다. 합성 자료만 사용했고 서버·브라우저 E2E는 하지 않았다.
+- 통합 담당 요청: 서버는 이 웹이 병합된 뒤 3개 목록을 내보낸다.
+
 ## 인계/병합 체크
 
 1. 양쪽은 각자 최신 develop과 이 기록을 읽고 자기 범위/의존 버전을 확인한다. 공유 파일은 실시간 채널이 아니므로 기준 SHA를 남긴다.

@@ -35,3 +35,34 @@ jobs:
         run: python -m ruff format --check .
       - name: 환경 실행 확인
         run: python -m FRS --check-environment
+
+  quality-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        # 여러 줄 명령에서 첫 실패에 멈추도록 bash를 쓴다.
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # setup-python에는 Windows용 3.11.15가 없어 uv로 설치한다.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Python 설치
+        run: |
+          uv python install 3.11.15
+          uv venv --python 3.11.15 --seed .venv
+          cygpath -w "$PWD/.venv/Scripts" >> "$GITHUB_PATH"
+      - name: 의존성 설치
+        run: |
+          python --version
+          python -m pip install pip==26.2.1
+          python -m pip install -r requirements-dev.txt
+          python -m pip check
+      - name: 단위 테스트
+        run: python -m pytest
+      - name: 린트 검사
+        run: python -m ruff check .
+      - name: 포맷 검사
+        run: python -m ruff format --check .
+      - name: 환경 실행 확인
+        run: python -m FRS --check-environment

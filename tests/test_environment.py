@@ -18,6 +18,11 @@ def test_environment_command_is_safe(capsys):
     assert "수집·DB 접속·학습 미실행" in capsys.readouterr().out
 
 
+def test_no_arguments_prints_help(capsys):
+    main([])
+    assert "--check-environment" in capsys.readouterr().out
+
+
 def test_environment_command_prints_korean_on_a_non_korean_locale():
     result = subprocess.run(
         [sys.executable, "-m", "FRS", "--check-environment"],

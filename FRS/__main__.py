@@ -23,10 +23,7 @@ def main(argv=None):
         for module in (
             "FRS.schema.models",
             "FRS.schema.scope",
-            "FRS.utils.crawling.get_player_data",
-            "FRS.utils.db.save_data",
             "FRS.core.position_recommend.model",
-            "FRS.core.squad_recommend.recommend",
             "FRS.agent.graph",
             "FRS.agent.candidate_graph",
             "FRS.agent.ollama_selection",
@@ -38,9 +35,7 @@ def main(argv=None):
         print("기본 모듈 import 확인 완료 (수집·DB 접속·학습 미실행)")
         return
 
-    from FRS.core.squad_recommend.recommend import recommend
-
-    recommend()
+    parser.print_help()
 
 
 if __name__ == "__main__":

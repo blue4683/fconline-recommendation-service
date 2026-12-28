@@ -58,8 +58,8 @@ describe('App', () => {
     await flushPromises();
     await vi.waitFor(() => expect(w.findAll('[data-testid=squad-row]')).toHaveLength(11));
     const expected = finalFor('optimal', FIXED_NOW)!.squad!;
-    expect(w.get('[data-testid=total-price]').text()).toBe('5,630,700,000,000');
-    expect(expected.total_price).toBe('5630700000000');
+    expect(w.get('[data-testid=total-price]').text()).toBe('4,980,000,000');
+    expect(expected.total_price).toBe('4980000000');
     expect(w.get('[data-testid=result-title]').text()).toContain('최적');
   });
 
@@ -220,7 +220,8 @@ describe('App', () => {
     const w = mountApp();
     const help = w.get('#request-help').text();
     expect(help).toContain('쉼표, 공백 또는 /로 나눠');
-    expect(help).toContain('310');
+    expect(help).toContain('315');
+    expect(help).not.toContain('310');
     expect(help).toContain('입력을 생략');
     for (const label of ['예산', '급여 상한', '클럽', '포메이션', '강화']) expect(help).toContain(label);
     const shown = w.findAll('.example').map((b) => b.text());
@@ -229,7 +230,7 @@ describe('App', () => {
       // 서버가 되묻는 BP 접미사와, 고정 값인 급여는 예시에 쓰지 않는다. 표현별 수용은 서버 후보 준비로 확인했다.
       expect(text).not.toMatch(/BP|급여/);
     }
-    for (const word of ['뮌헨', '4231', '8강 이상', '8강 이하', '8강부터 10강', '1조 이하', '예산은', '짜줘', '스쿼드 추천해줘', ' / ']) {
+    for (const word of ['뮌헨', '4231', '8강 이상', '8강 이하', '8강부터 10강', '15억 이하', '예산은', '짜줘', '스쿼드 추천해줘', ' / ']) {
       expect(shown.some((text) => text.includes(word))).toBe(true);
     }
   });
@@ -237,7 +238,7 @@ describe('App', () => {
   it('정형 조건문이 아닌 요청에는 준비 단계 사유를 항목별로 보인다', async () => {
     const w = mountApp();
     await chooseMock(w, 'input_format');
-    await submit(w, '리버풀 4-2-3-1, 예산 6조 BP, 급여 210 이하, 5~8강으로 구성해줘');
+    await submit(w, '리버풀 4-2-3-1, 예산 50억 BP, 급여 210 이하, 5~8강으로 구성해줘');
     await vi.waitFor(() => expect(w.find('[data-testid=issues]').exists()).toBe(true));
     expect(w.get('[data-testid=result-title]').text()).toContain('조건을 보완');
     const items = w.findAll('[data-testid=issues] li').map((li) => li.find('.issue-field').text());

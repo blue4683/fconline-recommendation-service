@@ -10,7 +10,12 @@ const props = defineProps<{
   selectedSlot?: string | null;
   multiFactor?: boolean;
   emptyMode?: boolean;
+  cardSeasons?: Readonly<Record<string, string | null>>;
 }>();
+
+function seasonLabel(row: SquadRow | SquadRowV2): string | null {
+  return props.cardSeasons?.[`${row.spid}:${row.reinforce_level}`] ?? null;
+}
 
 const emit = defineEmits<{ select: [slot: string] }>();
 
@@ -119,6 +124,7 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
             </span>
 
             <span class="card-body">
+              <span v-if="seasonLabel(row)" class="season-tag mono" data-testid="pitch-season">{{ seasonLabel(row) }}</span>
               <span class="name" :title="row.name">{{ row.name }}</span>
               <span v-if="rowScore(row)" class="sub-score mono">{{ rowScore(row) }}점</span>
             </span>
@@ -310,6 +316,19 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
   min-width: 0;
 }
 
+.season-tag {
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  font-size: 0.5625rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent-emerald);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .name {
   display: block;
   font-size: 0.75rem;
@@ -399,7 +418,20 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
     padding: 0 2px;
     font-size: 0.5625rem;
   }
-  .name {
+  .season-tag {
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  font-size: 0.5625rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent-emerald);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name {
     font-size: 0.625rem;
   }
   .price-pill {

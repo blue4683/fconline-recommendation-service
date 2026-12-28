@@ -103,7 +103,7 @@ const salaryPercent = computed(() => {
 const timeStampText = computed(() => {
   if (props.observedAt) return `시세 관측: ${formatTime(props.observedAt)}`;
   if (final.value?.snapshot?.t0) return `요청 기준: ${formatTime(final.value.snapshot.t0)}`;
-  return '급여 상한 310 · 24h TTL';
+  return '급여 상한 315 · 24h TTL';
 });
 </script>
 

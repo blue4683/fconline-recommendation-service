@@ -15,7 +15,7 @@ describe('전술 보드 · 스카우팅 리포트 UI', () => {
     const w = mount(App, { props: { liveBaseUrl: '', mockDelayMs: 0, now: () => FIXED_NOW }, attachTo: document.body });
     mounted.push(w);
     await w.get('input[value=mock]').setValue(true);
-    await w.get('textarea').setValue('예산 6조, 리버풀, 4-2-3-1, 5~8강으로 구성해줘');
+    await w.get('textarea').setValue('예산 50억, 리버풀, 4-2-3-1, 5~8강으로 구성해줘');
     await w.get('form').trigger('submit');
     await flushPromises();
     await vi.waitFor(() => expect(w.findAll('[data-testid=squad-row]')).toHaveLength(11));

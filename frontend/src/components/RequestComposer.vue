@@ -51,7 +51,7 @@ function onKeydown(event: KeyboardEvent): void {
         v-model="message"
         class="input"
         rows="2"
-        placeholder="예: 예산 6조, 리버풀, 4-2-3-1, 5~8강으로 구성해줘"
+        placeholder="예: 예산 50억, 리버풀, 4-2-3-1, 5~8강으로 구성해줘"
         aria-describedby="request-help request-count request-hint"
         :aria-invalid="tooLong"
         @keydown="onKeydown"
@@ -87,7 +87,7 @@ function onKeydown(event: KeyboardEvent): void {
         <details id="request-help" class="drawer-toggle">
           <summary>입력 형식</summary>
           <div class="drawer-panel help-body">
-            <p>예산·클럽·포메이션·강화 네 가지 조건을 쉼표, 공백 또는 /로 나눠 적어 주세요. 급여 상한은 310으로 고정되어 입력을 생략할 수 있습니다. 다른 급여 값은 수정 안내를 반환합니다.</p>
+            <p>예산·클럽·포메이션·강화 네 가지 조건을 쉼표, 공백 또는 /로 나눠 적어 주세요. 급여 상한은 315으로 고정되어 입력을 생략할 수 있습니다. 다른 급여 값은 수정 안내를 반환합니다.</p>
             <dl class="format">
               <div v-for="item in format" :key="item.label">
                 <dt>{{ item.label }}</dt>

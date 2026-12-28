@@ -37,7 +37,7 @@ const stream = (name: string) => fixture.streams.find((s) => s.name === name)!;
 const recorded = (list: Recorded[], name: string) => list.find((r) => r.name === name)!;
 const BASE = 'http://127.0.0.1:8001';
 const OBSERVED = Date.parse(fixture.observed_at);
-const MESSAGE = '예산 6조, 리버풀, 4-2-3-1, 5~8강으로 구성해줘';
+const MESSAGE = '예산 50억, 리버풀, 4-2-3-1, 5~8강으로 구성해줘';
 
 function finalPayload(s: Stream): Record<string, unknown> {
   const line = s.sse.split('\n').find((l) => l.startsWith('data: ') && l.includes('"type":"final"'))!;

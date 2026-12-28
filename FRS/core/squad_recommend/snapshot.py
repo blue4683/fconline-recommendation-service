@@ -43,6 +43,7 @@ from FRS.schema.models import (
     Position,
     ReinforceStats,
     TeamColor,
+    TeamColorType,
     Text,
 )
 from FRS.schema.scope import FORMATION_SLOTS, PRIORITY_CLUBS
@@ -98,7 +99,7 @@ def snapshot_spec():
         formations={name: list(slots) for name, slots in FORMATION_SLOTS.items()},
         supported_reinforcements=list(range(5, 12)),
         batch_selection="explicit_per_resource",
-        material="single_read_validated_copy",
+        material="single_read_validated_copy_of_requested_club_cards",
         candidate_search="exact_registered_position_union_by_placement_family",
         reinforcements="explicit_allowed_set_per_card",
         salary_link="direct_version_or_same_source_derived_v1",
@@ -161,13 +162,39 @@ class RequestSnapshot:
         )
 
 
-def _copy_rows(rows, model):
+def _copy_rows(rows, model, spids=None):
+    """spids를 주면 그 카드의 행만 검증·복사한다. 형식 검사는 모든 행에 한다."""
     copied = []
     for row in rows:
         if not isinstance(row, model):
             raise TypeError(f"{model.__name__} 관측이 필요합니다.")
-        copied.append(model.model_validate(row.model_dump()))
+        if spids is None or row.spid in spids:
+            copied.append(model.model_validate(row.model_dump()))
     return tuple(copied)
+
+
+def _club_material(query, *, cards, salaries, prices, reinforcements, team_colors):
+    """요청 클럽의 소속 관측이 있는 카드만 남긴다.
+
+    소속 관측의 상태·기한은 여기서 보지 않는다. 만료·unknown 소속은 후보 검색이
+    사유와 함께 제외한다. 선택한 팀컬러 배치에 요청 클럽 관측이 없는 카드는 후보가
+    될 수 없으므로 제외 기록도 만들지 않는다.
+    """
+    team_colors = _copy_rows(team_colors, TeamColor)
+    members = {
+        row.spid
+        for row in team_colors
+        if row.batch_id == query.batches.team_color
+        and row.type == TeamColorType.CLUB
+        and row.name == query.team_color
+    }
+    return dict(
+        cards=_copy_rows(cards, PlayerCard, members),
+        salaries=_copy_rows(salaries, CardSalary, members),
+        prices=_copy_rows(prices, CardPrice, members),
+        reinforcements=_copy_rows(reinforcements, ReinforceStats, members),
+        team_colors=team_colors,
+    )
 
 
 def _documents(candidate):
@@ -247,16 +274,17 @@ def build_snapshot(
     if query.team_color not in supported_clubs:
         raise ValueError("지원하지 않는 클럽입니다.")
     # 호출자의 generator는 각각 한 번만 순회하고 중첩 필드까지 재검증·복사한다.
-    material = dict(
-        cards=_copy_rows(cards, PlayerCard),
-        salaries=_copy_rows(salaries, CardSalary),
-        prices=_copy_rows(prices, CardPrice),
-        reinforcements=_copy_rows(reinforcements, ReinforceStats),
-        team_colors=_copy_rows(team_colors, TeamColor),
+    material = _club_material(
+        query,
+        cards=cards,
+        salaries=salaries,
+        prices=prices,
+        reinforcements=reinforcements,
+        team_colors=team_colors,
     )
     policy = snapshot_spec()
     families = placement_spec()["families"]
-    cache = {}
+    cache, groups = {}, {}
     eligible, exclusions = [], []
     for slot in FORMATION_SLOTS[query.formation]:
         family = families.get(slot, slot)
@@ -279,7 +307,10 @@ def build_snapshot(
                         batches=query.batches,
                     )
                     cache[key] = candidate_search(
-                        search_query, **material, supported_clubs=supported_clubs
+                        search_query,
+                        **material,
+                        supported_clubs=supported_clubs,
+                        group_cache=groups,
                     )
                 result = cache[key]
                 for candidate in result.candidates:

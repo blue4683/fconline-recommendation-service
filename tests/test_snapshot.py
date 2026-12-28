@@ -449,3 +449,30 @@ def test_exact_position_search_mismatch_does_not_mask_real_family_resource_failu
             "reason": "missing",
         }
     ]
+
+
+def test_cards_without_the_requested_club_observation_are_left_out_entirely():
+    data = material()
+    for key, rows in data.items():
+        updates = dict(spid=124000001)
+        if key == "cards":
+            updates.update(season_id=124)
+        if key == "team_colors":
+            updates.update(name="가상클럽_베타")
+        rows.append(changed(rows[0], **updates))
+    content = build(data).to_dict()
+    assert {r["spid"] for r in content["candidates"]} == {123000001}
+    assert 124000001 not in {e["spid"] for e in content["exclusions"]}
+
+
+def test_unusable_club_observation_of_a_member_keeps_its_exclusion_reason():
+    data = material()
+    data["team_colors"] = [
+        changed(data["team_colors"][0], status="unknown", valid_until=None)
+    ]
+    content = build(data).to_dict()
+    assert content["candidates"] == []
+    reasons = {
+        (e["resource"], e["reason"]) for e in content["exclusions"] if e["slot"] == "RS"
+    }
+    assert reasons == {("team_color", "status_unknown")}

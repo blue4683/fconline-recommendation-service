@@ -27,6 +27,12 @@ from FRS.core.squad_recommend.placement import (
     placement,
     placement_spec,
 )
+from FRS.core.squad_recommend.stat_score import (
+    GK_SLOT,
+    StatScoreObjective,
+    off_position_allowed,
+    stat_score_spec,
+)
 from FRS.schema.models import (
     CardPrice,
     CardSalary,
@@ -185,7 +191,7 @@ def build_snapshot(
     reinforcements: Iterable[ReinforceStats],
     team_colors: Iterable[TeamColor],
     supported_clubs=PRIORITY_CLUBS,
-    objective: MultiFactorObjective | None = None,
+    objective: MultiFactorObjective | StatScoreObjective | None = None,
 ):
     """전달 자료만 사용한다. DB 일관 읽기·팀 합계 제약·11인 탐색은 수행하지 않는다.
 
@@ -195,9 +201,12 @@ def build_snapshot(
         raise TypeError("SnapshotQuery로 요청을 명시해야 합니다.")
     query = SnapshotQuery.model_validate(query.model_dump())
     if objective is not None:
-        if not isinstance(objective, MultiFactorObjective):
-            raise TypeError("MultiFactorObjective로 목적을 명시해야 합니다.")
-        objective = MultiFactorObjective.model_validate(objective.model_dump())
+        kind = type(objective)
+        if kind not in (MultiFactorObjective, StatScoreObjective):
+            raise TypeError("지원하는 목적 객체로 목적을 명시해야 합니다.")
+        objective = kind.model_validate(objective.model_dump())
+    stat_mode = isinstance(objective, StatScoreObjective)
+    field_positions = tuple(p for p in Position if p != GK_SLOT)
     if query.team_color not in supported_clubs:
         raise ValueError("지원하지 않는 클럽입니다.")
     # 호출자의 generator는 각각 한 번만 순회하고 중첩 필드까지 재검증·복사한다.
@@ -216,6 +225,9 @@ def build_snapshot(
     for slot in FORMATION_SLOTS[query.formation]:
         family = families.get(slot, slot)
         registered = tuple(p for p in Position if families.get(p, p) == family)
+        # 점수 목적은 필드 자리에 다른 계열의 필드 선수도 감점해 후보로 둔다.
+        if stat_mode and slot != GK_SLOT:
+            registered = field_positions
         for level in query.allowed_reinforcements:
             successes, failures = {}, {}
             for position in registered:
@@ -260,17 +272,19 @@ def build_snapshot(
                     card=candidate.card,
                     reinforcement=candidate.reinforcement,
                 )
-                if not allowed.allowed or score.exclusion is not None:
+                off_position = stat_mode and off_position_allowed(
+                    candidate.card, slot, allowed.exclusion
+                )
+                placeable = allowed.allowed or off_position
+                if not placeable or score.exclusion is not None:
                     exclusions.append(
                         dict(
                             spid=spid,
                             reinforce_level=level,
                             slot=slot,
-                            resource="placement"
-                            if not allowed.allowed
-                            else "performance",
+                            resource="placement" if not placeable else "performance",
                             reason=allowed.exclusion
-                            if not allowed.allowed
+                            if not placeable
                             else score.exclusion,
                         )
                     )
@@ -281,6 +295,7 @@ def build_snapshot(
                         PerformanceQuery(**pair),
                         card=candidate.card,
                         reinforcement=candidate.reinforcement,
+                        **({"off_position": off_position} if stat_mode else {}),
                     )
                     if scored.exclusion is not None:
                         # 다요소 제외를 OVR로 대신하지 않고 관측도 기한에 넣지 않는다.
@@ -289,7 +304,7 @@ def build_snapshot(
                                 spid=spid,
                                 reinforce_level=level,
                                 slot=slot,
-                                resource="multi_factor",
+                                resource="stat_score" if stat_mode else "multi_factor",
                                 reason=scored.exclusion,
                             )
                         )
@@ -309,7 +324,9 @@ def build_snapshot(
                         performance=score.performance,
                         raw_ovr=score.raw_ovr,
                         ovr_position=score.ovr_position,
-                        placement_type=allowed.placement_type,
+                        placement_type="off_position"
+                        if off_position
+                        else allowed.placement_type,
                         matched_positions=list(allowed.matched_positions),
                         observations={
                             r: row.model_dump(mode="json")
@@ -334,7 +351,9 @@ def build_snapshot(
         **policy,
     )
     if objective is not None:
-        metadata["objective"] = objective_spec(objective)
+        metadata["objective"] = (
+            stat_score_spec() if stat_mode else objective_spec(objective)
+        )
     return RequestSnapshot(
         _canonical(
             dict(

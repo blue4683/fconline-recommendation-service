@@ -16,11 +16,13 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 sys.path.insert(0, "tests")
 
+from conftest import forbid_network  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from pytest import MonkeyPatch  # noqa: E402
 from test_candidate_selection import selection  # noqa: E402
 from test_observed_agent_api import RUN_ID, write_run  # noqa: E402
 from test_schema import OBSERVED  # noqa: E402
@@ -40,10 +42,11 @@ from FRS.api.agent_runtime import (  # noqa: E402
 from FRS.core.squad_recommend.multi_factor_policy import ScoringPolicy  # noqa: E402
 
 ORIGIN = "http://localhost:5173"
-READY = "예산 6조, 급여 310, 리버풀, 4-2-3-1, 5~8강으로 구성해줘"
+READY = "예산 6조, 급여 315, 리버풀, 4-2-3-1, 5~8강으로 구성해줘"
 POLICY_PATH = "docs/examples/multi-factor-core-policy.json"
-POLICY = ScoringPolicy.model_validate(json.loads(Path(POLICY_PATH).read_text()))
+POLICY = ScoringPolicy.model_validate(json.loads(Path(POLICY_PATH).read_text("utf-8")))
 MULTI = "gk_priority_multi_factor"
+STAT = "stat_score"
 
 # (이름, 원문, 방식, 자료, 선택 대역 정상 여부)
 STREAMS = [
@@ -93,6 +96,7 @@ STREAMS = [
         True,
     ),
     ("observed_multi_provider_error", READY, MULTI, "observed", False),
+    ("observed_stat_success", READY, STAT, "observed", True),
 ]
 
 
@@ -103,6 +107,7 @@ def settings(mode):
         observed_at=None if mode == "observed" else OBSERVED,
         model="qwen3:8b",
         model_digest="a" * 64,
+        selector="ollama",
         seed=123,
         members_per_family=3,
     )
@@ -188,6 +193,8 @@ def build_fixture(synthetic, observed):
         ("v2_without_objective", observed, configured, None, "web-agent.v2"),
         ("v1_with_objective", observed, configured, "ovr", "web-agent.v1"),
         ("v2_unknown_objective", observed, configured, "best", "web-agent.v2"),
+        # 합성 자료는 stat_score도 제공하지 않는다.
+        ("stat_score_unavailable", synthetic, configured, STAT, "web-agent.v2"),
     ]
     for name, material, objective_settings, objective, contract in cases:
         _, payload = body(name, READY, objective, contract)
@@ -233,16 +240,9 @@ def build_fixture(synthetic, observed):
 
 if __name__ == "__main__":
     # 새 관측 파일도 전부 합성 리그에서 만든다. 실제 수집 자료를 읽지 않는다.
-    with (
-        TemporaryDirectory() as directory,
-        patch(
-            "socket.socket.connect", side_effect=AssertionError("fixture 네트워크 금지")
-        ),
-        patch(
-            "socket.socket.connect_ex",
-            side_effect=AssertionError("fixture 네트워크 금지"),
-        ),
-    ):
+    # 외부 연결을 막는다. Windows asyncio의 내부 socketpair만 통과한다.
+    with TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
+        forbid_network(monkeypatch, "fixture 네트워크 금지")
         synthetic = generate_synthetic_material(config())
         records = synthetic.to_dict()["records"]
         # 다요소 점수가 쓰는 양발·신체를 카드마다 다르게 채운다(백엔드 테스트와 같은 가상 값).

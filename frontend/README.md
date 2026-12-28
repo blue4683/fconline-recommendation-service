@@ -65,7 +65,7 @@ v2 대조 기록은 다음 명령으로 만든다. 관측 형식 파일에 다�
 PYTHONPATH=. python frontend/tests/fixtures/generate_backend_v2_fixture.py > frontend/tests/fixtures/backend-agent-v2.json
 ```
 
-v2 기록(backend SHA ced4573)은 SSE10건(합성 OVR1·관측 OVR4·관측 다요소5, 그중 모델 오류1), 스트림 전 거절5건(409 objective_unavailable 2·422 3), /objectives 5건이다. 두 번 생성한 바이트가 같다.
+v2 기록(backend SHA ad04667)은 SSE11건(합성 OVR1·관측 OVR4·관측 다요소5(그중 모델 오류1)·관측 stat_score1), 스트림 전 거절6건(409 objective_unavailable 3·422 3), /objectives 5건이다. 두 번 생성한 바이트가 같다.
 
 v1 기록의 기준 backend SHA는2998c1c다. SSE12건(합성7·관측 형식5), 스트림 전 거절6건(v0 포함), health7건을 기록한다. 1/7바이트 재생과 파서·세션·화면을 검증한다. 상태별 모드/null 조합·버전 거부·정확한 수치·만료·모드 전환 시 이전 표 제거도 검사한다. 이 결과는 실제 qwen3:8b나 실제 관측 자료의 브라우저 E2E 성공을 뜻하지 않는다.
 

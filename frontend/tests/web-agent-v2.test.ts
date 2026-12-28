@@ -26,7 +26,7 @@ interface Stream {
   name: string;
   request_id: string;
   message: string;
-  objective: 'ovr' | 'gk_priority_multi_factor';
+  objective: 'ovr' | 'gk_priority_multi_factor' | 'stat_score';
   sse: string;
 }
 interface Recorded {
@@ -85,6 +85,7 @@ describe('v2 fixture 구성', () => {
       'observed_ovr_missing_budget',
       'observed_ovr_conflict',
       'observed_multi_provider_error',
+      'observed_stat_success',
     ]);
     expect(fixture.rejections.map((r) => [r.name, r.status])).toEqual([
       ['objective_unavailable', 409],
@@ -92,6 +93,7 @@ describe('v2 fixture 구성', () => {
       ['v2_without_objective', 422],
       ['v1_with_objective', 422],
       ['v2_unknown_objective', 422],
+      ['stat_score_unavailable', 409],
     ]);
     expect(fixture.objectives.map((o) => [o.name, o.status])).toEqual([
       ['observed_available', 200],
@@ -158,6 +160,26 @@ describe('parseFinalV2 — 서버 기록', () => {
 
   it('v2 payload는 v1 파서가 받지 않는다(모르는 필드·버전)', () => {
     expect(() => parseFinal(multi())).toThrow(ContractError);
+  });
+});
+
+describe('stat_score 서버 기록', () => {
+  it('정책 출처·점수 문자열을 담고 단계는 없다', () => {
+    const payload = finalPayload(stream('observed_stat_success')) as Raw;
+    const result = parseFinalV2(clone(payload));
+    expect(result.objective.policy).toMatchObject({ policy_id: 'stat-score', status: 'experimental' });
+    expect(result.objective.stages).toEqual([]);
+    expect(result.squad!.total_score).toBe(payload.squad.total_score);
+  });
+
+  it('목록은 관측에서 사용 가능하고 합성에서는 막힌다', () => {
+    const stat = (name: string) => {
+      const o = recorded(fixture.objectives, name);
+      return parseObjectives(clone(o.body), o.status).objectives[2]!;
+    };
+    expect(stat('observed_policy_mismatch')).toMatchObject({ id: 'stat_score', available: true, parameters: null });
+    expect(stat('synthetic_material')).toMatchObject({ available: false, reason: 'synthetic_material' });
+    expect(stat('agent_unavailable')).toMatchObject({ available: false, reason: 'agent_unavailable' });
   });
 });
 
@@ -349,7 +371,7 @@ describe('GET /objectives', () => {
     expect(ovrOption!.available).toBe(name !== 'agent_unavailable');
     expect(multiOption!.available).toBe(name === 'observed_available');
     if (name !== 'observed_available') expect(multiOption!.reason).toBe(name.replace('observed_', ''));
-    expect(multiOption!.parameters).toEqual({ gk_exchange: 15, outfield_tolerance: 5, gk_tolerance: 2, search_seconds: 30 });
+    expect(multiOption!.parameters).toEqual({ gk_exchange: 15, outfield_tolerance: 5, gk_tolerance: 2, search_seconds: 90 });
   });
 
   const base = () => clone(recorded(fixture.objectives, 'observed_available').body) as { objectives: Record<string, unknown>[] } & Record<string, unknown>;
@@ -358,7 +380,7 @@ describe('GET /objectives', () => {
     ['기본 방식 변경', (d) => (d.default = 'gk_priority_multi_factor')],
     ['모르는 최상위 필드', (d) => (d.extra = 1)],
     ['방식 중복', (d) => (d.objectives[1] = clone(d.objectives[0]!))],
-    ['방식 누락', (d) => d.objectives.pop()],
+    ['다요소 누락', (d) => d.objectives.splice(1, 1)],
     ['모르는 방식', (d) => (d.objectives[1]!.id = 'best')],
     ['사용 가능인데 사유', (d) => (d.objectives[1]!.reason = 'not_configured')],
     ['사용 불가인데 사유 없음', (d) => (d.objectives[1]!.available = false)],

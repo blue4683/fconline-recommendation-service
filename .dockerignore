@@ -5,3 +5,20 @@
 !FRS/**/
 !FRS/**/*.py
 !FRS/schema/*.json
+# 합성 시연 실행기
+!scripts/
+!scripts/demo_agent.py
+# 시연 웹 빌드(frontend/Dockerfile). 허용 목록 밖의 .env·node_modules는 전달하지 않는다.
+!frontend/
+!frontend/.npmrc
+!frontend/nginx.conf
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/env.d.ts
+!frontend/vite.config.ts
+!frontend/tsconfig.json
+!frontend/tsconfig.app.json
+!frontend/tsconfig.test.json
+!frontend/src/
+!frontend/src/**

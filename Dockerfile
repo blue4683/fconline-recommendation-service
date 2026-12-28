@@ -9,6 +9,8 @@ RUN python -m pip install --no-cache-dir pip==26.2.1 \
     && python -m pip install --no-cache-dir -r requirements.txt \
     && python -m pip check
 COPY FRS ./FRS
+# docker-compose.demo.yml의 agent 서비스만 쓴다. 기본 CMD(8000 API)는 그대로다.
+COPY scripts/demo_agent.py ./scripts/demo_agent.py
 USER 10001:10001
 EXPOSE 8000
 CMD ["python", "-m", "uvicorn", "FRS.api.app:app", "--host", "0.0.0.0", "--port", "8000"]

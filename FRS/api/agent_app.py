@@ -16,7 +16,12 @@ from starlette.responses import JSONResponse, StreamingResponse
 
 from FRS.agent.candidate_graph import CandidateSquadAgent
 from FRS.agent.extraction import ExtractionError
-from FRS.api.agent_cards import CardUnavailable, card_detail, season_labels
+from FRS.api.agent_cards import (
+    CardUnavailable,
+    card_detail,
+    card_team_color,
+    season_labels,
+)
 from FRS.api.agent_events import (
     ALLOWED_ORIGINS,
     MAX_BODY_BYTES,
@@ -346,8 +351,7 @@ def create_agent_app(
             )
         return JSONResponse(service.objectives())
 
-    @app.get("/cards/{spid}")
-    async def card(spid: int, level: int = 5):
+    def read_card(build):
         service = app.state.service
         if service is None:
             return JSONResponse(
@@ -355,11 +359,7 @@ def create_agent_app(
             )
         try:
             records = service.material.load(service.batches)
-            return JSONResponse(
-                card_detail(
-                    records, spid, level, season_labels(service.material), clock()
-                )
-            )
+            return JSONResponse(build(service, records))
         except CardUnavailable as exc:
             return JSONResponse(
                 {"detail": {"code": exc.code}}, status_code=exc.status_code
@@ -367,6 +367,24 @@ def create_agent_app(
         except (ValueError, OSError) as exc:
             log_failure("card_failed", exc, app="agent")
             return JSONResponse({"detail": {"code": "internal_error"}}, status_code=500)
+
+    @app.get("/cards/{spid}")
+    async def card(spid: int, level: int = 5):
+        return read_card(
+            lambda service, records: card_detail(
+                records, spid, level, season_labels(service.material), clock()
+            )
+        )
+
+    @app.get("/cards/{spid}/team-color")
+    async def team_color(
+        spid: int, club: str, members8: int, members11: int, level: int = 5
+    ):
+        return read_card(
+            lambda _, records: card_team_color(
+                records, spid, level, club, members8, members11, clock()
+            )
+        )
 
     @app.post("/recommend/squad/stream")
     async def recommend(request: Request):

@@ -7,7 +7,14 @@ import re
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from FRS.core.request_normalization import SupportedConditions
 from FRS.core.request_normalization.conditions import GAME_REQUIRED_FIELDS
@@ -204,9 +211,46 @@ def _score_text(units):
     return f"{units // 100}.{units % 100:02d}"
 
 
+def _without_absent(data, keys):
+    """팀컬러가 없는 응답은 항목 자체를 싣지 않는다."""
+    for key in keys:
+        if data.get(key) is None:
+            data.pop(key, None)
+    return data
+
+
+class WebClubColor(WireModel):
+    name: Text
+    tier: Annotated[int, Field(ge=1, le=4)]
+    members: Annotated[int, Field(ge=11, le=11)]
+    all_stats: Annotated[int, Field(ge=0, le=20)]
+    stats: dict[Text, Annotated[int, Field(ge=0, le=20)]]
+
+
+class WebEnhancement(WireModel):
+    name: Text
+    tier: Annotated[int, Field(ge=1, le=2)]
+    min_level: Annotated[int, Field(ge=5, le=11)]
+    members: Annotated[int, Field(ge=1, le=11)]
+    all_stats: Annotated[int, Field(ge=0, le=20)]
+
+
+class WebTeamColor(WireModel):
+    rules_version: Hash
+    club: WebClubColor
+    enhancements: list[WebEnhancement]
+    total_ovr: Annotated[int, Field(ge=0, le=2500)]
+
+
 class WebRowV2(WebRow):
     score_units: ScoreUnits | None
     score: ScoreText | None
+    team_color_bonus: Annotated[int, Field(ge=0, le=40)] | None = None
+    team_color_ovr: Annotated[int, Field(ge=0, le=240)] | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent(self, handler):
+        return _without_absent(handler(self), ("team_color_bonus", "team_color_ovr"))
 
     @model_validator(mode="after")
     def exact_score(self):
@@ -223,6 +267,39 @@ class WebSquadV2(WebSquad):
     gk_ovr: Annotated[int, Field(ge=0, le=200)]
     total_score_units: Annotated[int, Field(ge=0, le=223300)] | None
     total_score: ScoreText | None
+    team_color: WebTeamColor | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent(self, handler):
+        return _without_absent(handler(self), ("team_color",))
+
+    @model_validator(mode="after")
+    def team_color_sums(self):
+        color = self.team_color
+        pairs = [(r.team_color_bonus, r.team_color_ovr) for r in self.rows]
+        if color is None:
+            if any(pair != (None, None) for pair in pairs):
+                raise ValueError("팀컬러 없이 행 보너스가 있습니다.")
+            return self
+        if any(
+            item.members != sum(r.reinforce_level >= item.min_level for r in self.rows)
+            for item in color.enhancements
+        ):
+            raise ValueError("강화 팀컬러 인원이 일치하지 않습니다.")
+        for row, (bonus, ovr) in zip(self.rows, pairs):
+            best = max(
+                (
+                    e.all_stats
+                    for e in color.enhancements
+                    if row.reinforce_level >= e.min_level
+                ),
+                default=0,
+            )
+            if bonus != color.club.all_stats + best or ovr != row.raw_ovr + bonus:
+                raise ValueError("선수 팀컬러 보너스가 일치하지 않습니다.")
+        if color.total_ovr != sum(ovr for _, ovr in pairs):
+            raise ValueError("팀컬러 OVR 합이 일치하지 않습니다.")
+        return self
 
     @model_validator(mode="after")
     def score_sums(self):
@@ -295,12 +372,26 @@ class WebFinalV2(WebFinal):
                         "gk_ovr": True,
                         "total_score_units": True,
                         "total_score": True,
-                        "rows": {"__all__": {"score_units", "score"}},
+                        "team_color": True,
+                        "rows": {
+                            "__all__": {
+                                "score_units",
+                                "score",
+                                "team_color_bonus",
+                                "team_color_ovr",
+                            }
+                        },
                     },
                 ),
                 "versions": {**self.versions, "web_contract": WEB_CONTRACT},
             }
         )
+        if (
+            self.squad is not None
+            and self.squad.team_color is not None
+            and self.squad.team_color.club.name != self.conditions.team_color
+        ):
+            raise ValueError("팀컬러 클럽이 요청과 다릅니다.")
         success = self.status in ("optimal", "feasible")
         scored = self.objective.id != "ovr"
         multi_factor = self.objective.id == "gk_priority_multi_factor"

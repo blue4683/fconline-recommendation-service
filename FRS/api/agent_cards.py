@@ -6,9 +6,16 @@
 import json
 from datetime import datetime
 
+from FRS.core.team_color import (
+    active_enhancements,
+    card_enhancement,
+    club_color,
+    rules_version,
+)
 from FRS.schema.models import DataStatus
 
 CARD_SCHEMA = "agent-card.v1"
+TEAM_COLOR_SCHEMA = "agent-card-team-color.v1"
 CARD_LEVELS = range(5, 12)
 SEASON_LABEL_FILE = "season_label.json"
 
@@ -81,4 +88,52 @@ def card_detail(records, spid, level, labels, now: datetime):
         if salary is None or salary.status != DataStatus.OK
         else str(salary.salary),
         observed_at=card.observed_at.isoformat(),
+    )
+
+
+def card_team_color(records, spid, level, club_name, members8, members11, now):
+    """추천 전제(11명 같은 클럽·5강 이상)에서 이 카드의 팀컬러 적용 값을 만든다."""
+    club = club_color(club_name)
+    if club is None:
+        raise CardUnavailable("unsupported_club", 422)
+    detail = card_detail(records, spid, level, {}, now)
+    # 인원 수는 11명 안에서 이 카드를 포함해야 한다.
+    counts = {8: members8, 11: members11}
+    if not 0 <= members11 <= members8 <= 11 or any(
+        not int(level >= minimum) <= count <= 10 + int(level >= minimum)
+        for minimum, count in counts.items()
+    ):
+        raise CardUnavailable("invalid_members", 422)
+    memberships = [
+        row
+        for row in records["team_colors"]
+        if row.spid == spid
+        and row.type == "club"
+        and row.name == club_name
+        and row.status == DataStatus.OK
+    ]
+    if not memberships:
+        raise CardUnavailable("club_not_observed", 404)
+    if all(r.valid_until is None or now >= r.valid_until for r in memberships):
+        raise CardUnavailable("data_expired", 409)
+    active = active_enhancements(lambda minimum: counts.get(minimum, 11))
+    enhancement = card_enhancement(active, level)
+    bonus = club["all_stats"] + (enhancement["all_stats"] if enhancement else 0)
+    return dict(
+        schema_version=TEAM_COLOR_SCHEMA,
+        rules_version=rules_version(),
+        spid=str(spid),
+        reinforce_level=level,
+        all_stats=bonus,
+        # 수집하지 않은 능력치는 값을 만들지 않는다.
+        stats={
+            name: value + bonus + club["stats"].get(name, 0)
+            for name, value in detail["stats"].items()
+        },
+        position_ovr={
+            name: value + bonus for name, value in detail["position_ovr"].items()
+        },
+        club=club,
+        enhancement=enhancement,
+        missing_stats=[name for name in club["stats"] if name not in detail["stats"]],
     )

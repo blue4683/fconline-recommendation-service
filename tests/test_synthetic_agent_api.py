@@ -40,6 +40,7 @@ def settings():
         observed_at=OBSERVED,
         model="qwen3:8b",
         model_digest="a" * 64,
+        selector="ollama",
         seed=123,
         members_per_family=3,
     )

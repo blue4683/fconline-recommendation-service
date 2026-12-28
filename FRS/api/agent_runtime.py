@@ -45,9 +45,7 @@ from FRS.schema.scope import ROOT
 
 HEALTH_SCHEMA = "agent-health.v2"
 HEALTH_SCHEMA_V3 = "agent-health.v3"
-# 후속 PR(웹이 v3를 받은 뒤)에서 아래 두 값을 "rule"과 True로 바꾼다.
-DEFAULT_SELECTOR = "ollama"
-HEALTH_V3_DEFAULT = False
+DEFAULT_SELECTOR = "rule"
 OBJECTIVES_SCHEMA = "agent-objectives.v1"
 OBJECTIVE_REASONS = (
     "not_configured",
@@ -355,11 +353,9 @@ class AgentService:
     def objectives(self):
         return objectives_listing(self.objective, self.objective_reason)
 
-    def health(self, now, *, schema=None):
-        """schema를 지정하지 않으면 모델 선택기는 v2, 규칙 선택기는 v3다."""
+    def health(self, now, *, schema=HEALTH_SCHEMA_V3):
+        """기본은 v3다. v2는 모델 선택기에서 명시할 때만 만든다."""
         rule = self.settings.selector == "rule"
-        if schema is None:
-            schema = HEALTH_SCHEMA_V3 if rule or HEALTH_V3_DEFAULT else HEALTH_SCHEMA
         if schema not in (HEALTH_SCHEMA, HEALTH_SCHEMA_V3) or (
             rule and schema != HEALTH_SCHEMA_V3
         ):

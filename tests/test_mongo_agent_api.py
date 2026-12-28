@@ -65,6 +65,7 @@ def test_settings_default_to_files_and_reject_invalid_combinations(monkeypatch):
         "AGENT_RUN_ID": RUN_ID,
         "AGENT_OBSERVED_AT": "",
         "AGENT_MODEL_DIGEST": "a" * 64,
+        "AGENT_SELECTOR": "ollama",
     }.items():
         monkeypatch.setenv(key, value)
     assert AgentSettings.from_env().material_source == "mongodb"

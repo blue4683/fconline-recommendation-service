@@ -25,7 +25,7 @@ from FRS.api.agent_events import (
 )
 from FRS.api.agent_projection import error_outcome, project_result
 from FRS.api.agent_runtime import (
-    HEALTH_SCHEMA,
+    HEALTH_SCHEMA_V3,
     AgentService,
     AgentSettings,
     build_service,
@@ -284,10 +284,11 @@ def create_agent_app(
         service = app.state.service
         if service is None:
             return dict(
-                schema_version=HEALTH_SCHEMA,
+                schema_version=HEALTH_SCHEMA_V3,
                 status="unavailable",
                 reason="not_configured",
                 data_mode=None,
+                selector=None,
                 model=None,
                 material=None,
             )

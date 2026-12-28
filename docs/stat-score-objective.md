@@ -1,7 +1,8 @@
 # 능력치 점수 목적 (`stat_score`, 실험 정책)
 
 2026-12-28 사용자 결정. 호출자가 `StatScoreObjective()`를 명시할 때만 적용한다. 기본 OVR 목적,
-`gk_priority_multi_factor`, API·웹·MCP 전송 형식은 바뀌지 않는다.
+`gk_priority_multi_factor`, MCP 전송 형식, `web-agent.v1` 응답은 바뀌지 않는다. 같은 날의 후속 결정으로
+API·웹에는 `web-agent.v2`의 "실험" 선택지로 연결한다([계약 §10](web-agent-v2-contract.md#10-stat_score-실험-방식-추가-2026-12-28)).
 
 ## 점수
 

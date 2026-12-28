@@ -21,6 +21,7 @@ import {
   type Squad,
   type SquadRow,
 } from './webAgentV1';
+import { parseTeamColor, type TeamColor } from './teamColor';
 
 export const CONTRACT_VERSION_V2 = 'web-agent.v2';
 
@@ -51,6 +52,9 @@ export interface StreamRequestV2 {
 export interface SquadRowV2 extends SquadRow {
   score_units: number | null;
   score: string | null;
+  /** squad.team_color가 있을 때만 있다. */
+  team_color_bonus?: number;
+  team_color_ovr?: number;
 }
 
 export interface SquadV2 extends Squad {
@@ -59,6 +63,7 @@ export interface SquadV2 extends Squad {
   gk_ovr: number;
   total_score_units: number | null;
   total_score: string | null;
+  team_color?: TeamColor;
 }
 
 export interface ObjectivePolicy {
@@ -162,6 +167,32 @@ function split(o: Obj, path: string, keys: readonly string[]): { rest: Obj; extr
 const ROW_V2 = ['score_units', 'score'] as const;
 const SQUAD_V2 = ['outfield_ovr', 'gk_ovr', 'total_score_units', 'total_score'] as const;
 
+const ROW_TEAM_COLOR = ['team_color_bonus', 'team_color_ovr'] as const;
+
+/** 팀컬러 행 값이 기본 OVR·적용 목록·합계와 맞는지 대조한다. */
+function withTeamColor(squad: SquadV2, raw: unknown, rowExtras: Obj[], club: string | undefined, path: string): SquadV2 {
+  const color = parseTeamColor(raw, `${path}.team_color`);
+  if (color.club.name !== club) fail(`${path}.team_color.club.name`, '요청 클럽과 다릅니다');
+  for (const [i, item] of color.enhancements.entries()) {
+    if (item.members !== squad.rows.filter((r) => r.reinforce_level >= item.min_level).length) {
+      fail(`${path}.team_color.enhancements[${i}].members`, '강화 인원이 행과 다릅니다');
+    }
+  }
+  const rows = squad.rows.map((row, i) => {
+    const rp = `${path}.rows[${i}]`;
+    const bonus = int(rowExtras[i]!.team_color_bonus, `${rp}.team_color_bonus`, 0, 40);
+    const ovr = int(rowExtras[i]!.team_color_ovr, `${rp}.team_color_ovr`, 0, 240);
+    const best = Math.max(0, ...color.enhancements.filter((e) => row.reinforce_level >= e.min_level).map((e) => e.all_stats));
+    if (bonus !== color.club.all_stats + best) fail(`${rp}.team_color_bonus`, '적용 팀컬러와 다릅니다');
+    if (ovr !== row.raw_ovr + bonus) fail(`${rp}.team_color_ovr`, '기본 OVR과 보너스의 합이 아닙니다');
+    return { ...row, team_color_bonus: bonus, team_color_ovr: ovr };
+  });
+  if (color.total_ovr !== rows.reduce((a, r) => a + r.team_color_ovr, 0)) {
+    fail(`${path}.team_color.total_ovr`, '행 합계와 일치하지 않습니다');
+  }
+  return { ...squad, rows, team_color: color };
+}
+
 /**
  * final payload 검사(v2). 서버 WebFinalV2와 같은 순서다.
  * 1) v2 필드를 떼어 v1 parseFinal로 기존 불변 조건(11명·자리·합계·상한·상태 구조)을 검사한다.
@@ -176,13 +207,22 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
 
   let squadExtra: Obj | null = null;
   let rowExtras: Obj[] = [];
+  let teamColor: unknown;
   const v1Body: Obj = { ...top.rest, versions: { ...versions, web_contract: CONTRACT_VERSION } };
   if (o.squad !== null && o.squad !== undefined) {
     const squadPath = `${path}.squad`;
-    const squad = split(obj(o.squad, squadPath), squadPath, SQUAD_V2);
+    const body: Obj = { ...obj(o.squad, squadPath) };
+    const hasTeamColor = Object.prototype.hasOwnProperty.call(body, 'team_color');
+    teamColor = hasTeamColor ? body.team_color : undefined;
+    delete body.team_color;
+    const squad = split(body, squadPath, SQUAD_V2);
     squadExtra = squad.extra;
     const rows = arr(squad.rest.rows, `${squadPath}.rows`).map((r, i) =>
-      split(obj(r, `${squadPath}.rows[${i}]`), `${squadPath}.rows[${i}]`, ROW_V2),
+      split(
+        obj(r, `${squadPath}.rows[${i}]`),
+        `${squadPath}.rows[${i}]`,
+        hasTeamColor ? [...ROW_V2, ...ROW_TEAM_COLOR] : ROW_V2,
+      ),
     );
     rowExtras = rows.map((r) => r.extra);
     v1Body.squad = { ...squad.rest, rows: rows.map((r) => r.rest) };
@@ -222,6 +262,7 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
       if (total_score !== scoreText(total_score_units)) fail(`${sp}.total_score`, '정수 합계의 정확한 두 자리 표기가 아닙니다');
     }
     squad = { ...base.squad, rows, outfield_ovr, gk_ovr, total_score_units, total_score };
+    if (teamColor !== undefined) squad = withTeamColor(squad, teamColor, rowExtras, base.conditions?.team_color, sp);
   }
 
   const success = base.status === 'optimal' || base.status === 'feasible';

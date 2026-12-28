@@ -12,7 +12,7 @@ import type { DataMode } from './contracts/webAgentV1';
 import { DEFAULT_OBJECTIVE, type ObjectiveId } from './contracts/webAgentV2';
 import { OBJECTIVE_LISTINGS, mockCardFor, objectivesResponse, SCENARIOS, type ObjectiveListingId, type ScenarioId } from './mocks/fixtures';
 import { createMockTransport } from './mocks/mockTransport';
-import { createCardFetcher, type CardFetcher } from './services/cards';
+import { createCardFetcher, createTeamColorFetcher, type CardFetcher } from './services/cards';
 import { createHealthChecker, type HealthCheck, type HealthChecker } from './services/health';
 import { createObjectivesChecker, type ObjectivesCheck, type ObjectivesChecker } from './services/objectives';
 import { createLiveTransport, normalizeBaseUrl } from './services/liveTransport';
@@ -142,6 +142,12 @@ const blockedReason = computed(() => {
   }
   return null;
 });
+
+// 팀컬러 상세는 실서버에만 있다. 모의 자료에는 적용할 규칙이 없다.
+const teamColorFetcher = computed(() =>
+  mode.value === 'live' && baseUrl.value ? createTeamColorFetcher(baseUrl.value) : null,
+);
+const teamColorOn = ref(false);
 
 const cardFetcher = computed<CardFetcher | null>(() => {
   if (props.fetchCard) return props.fetchCard;
@@ -276,6 +282,8 @@ function onSubmit(message: string): void {
           :expired="rec.expired.value"
           :observed-at="observedAt"
           :fetch-card="cardFetcher"
+          :fetch-team-color="teamColorFetcher"
+          v-model:team-color="teamColorOn"
         />
         <div v-else-if="running" class="pending-box" data-testid="pending">
           <p class="pending-lead">결과는 서버 검증이 끝난 뒤 한 번에 표시됩니다.</p>

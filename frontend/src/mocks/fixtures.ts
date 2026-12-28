@@ -499,8 +499,8 @@ const MULTI_ANSWER: Partial<Record<FinalStatus, string>> = {
 };
 
 const STAT_ANSWER: Partial<Record<FinalStatus, string>> = {
-  optimal: '합성 가상 자료 기준으로 실험 능력치 점수를 써서 11명을 검증했고 점수 최적성을 확인했습니다.',
-  feasible: '합성 가상 자료 기준으로 실험 능력치 점수를 써서 11명을 검증했습니다. 점수 최적성은 미확인입니다.',
+  optimal: '합성 가상 자료 기준으로 실험 능력치 점수로 필드를 먼저 채우고 남은 급여로 골키퍼를 고른 11명을 검증했고 최적성을 확인했습니다.',
+  feasible: '합성 가상 자료 기준으로 실험 능력치 점수로 필드를 먼저 채우고 남은 급여로 골키퍼를 고른 11명을 검증했습니다. 최적성은 미확인입니다.',
 };
 
 /** 시나리오의 v2 final payload. */

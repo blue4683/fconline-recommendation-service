@@ -8,6 +8,7 @@ from FRS.agent.extraction import ConditionExtractor
 from FRS.agent.material import MaterialProvider
 from FRS.core.candidate_search.search import BatchSelection
 from FRS.core.squad_recommend.objective import MultiFactorObjective
+from FRS.core.squad_recommend.stat_score import StatScoreObjective
 
 
 @dataclass(frozen=True)
@@ -17,5 +18,5 @@ class AgentDependencies:
     batches: BatchSelection
     clock: Callable[[], datetime]
     fixed_salary_cap: int | None = None
-    # 웹 v2가 명시한 다요소 목적. None이면 기존 OVR 목적이다.
-    objective: MultiFactorObjective | None = None
+    # 웹 v2가 명시한 점수 목적. None이면 기존 OVR 목적이다.
+    objective: MultiFactorObjective | StatScoreObjective | None = None

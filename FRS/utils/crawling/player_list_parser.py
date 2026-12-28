@@ -22,14 +22,30 @@ from FRS.schema.scope import SUPPORTED_REINFORCEMENTS
 from FRS.utils.crawling.ability_parser import ParseError
 from FRS.utils.crawling.price_parser import parse_bp
 
-# 현재 확인한 네 열만 지원한다. 요청 순서와 응답 data-type을 모두 대조한다.
-Skill = Literal["sprintspeed", "acceleration", "strength", "stamina"]
+# 요청할 수 있는 열 값과 저장 이름. 요청 순서와 응답 data-type을 모두 대조한다.
+# `accelartion`은 저장소가 쓰는 기존 철자다.
 STAT_NAMES = {
     "sprintspeed": "speed",
     "acceleration": "accelartion",
     "strength": "struggle",
     "stamina": "stamina",
+    "finishing": "goal_determination",
+    "composure": "composure",
+    "shortpassing": "short_pass",
+    "crossing": "cross",
+    "dribbling": "dribble",
+    "agility": "agility",
+    "interceptions": "intercept",
+    "standingtackle": "tackle",
+    "marking": "man-to-man_defense",
+    "headingaccuracy": "header",
+    "jumping": "jump",
+    "gkreflexes": "gk_reaction_speed",
+    "gkdiving": "gk_diving",
+    "gkpositioning": "gk_positioning",
 }
+Skill = Literal[tuple(STAT_NAMES)]
+FOOT = re.compile(r"L\s*([0-9])\s*-\s*R\s*([0-9])")
 
 
 class PlayerListContext(ObservedDocument):
@@ -52,7 +68,10 @@ class PlayerListContext(ObservedDocument):
 
 
 class PlayerListRow(CardObservation):
-    """목록 전용 결과다. PlayerCard/CardSalary 컬렉션에 적재하지 않는다."""
+    """목록 전용 결과다. PlayerCard/CardSalary 컬렉션에 적재하지 않는다.
+
+    예외는 수집기 `--list-stats`가 다섯 회차를 대조해 카드를 만드는 경우뿐이다.
+    """
 
     status: Literal[DataStatus.UNKNOWN] = DataStatus.UNKNOWN
     valid_until: None = None
@@ -65,6 +84,9 @@ class PlayerListRow(CardObservation):
     salary: Positive
     displayed_stats: dict[str, NonNegative]
     prices: tuple[CardPrice, ...]
+    # 양발 표시가 없거나 읽을 수 없으면 비워 둔다. 능력치 수집 모드가 필수로 검사한다.
+    left_foot: Positive | None = None
+    right_foot: Positive | None = None
 
 
 def _one(node, selector):
@@ -82,6 +104,17 @@ def _integer(value):
 
 def _direct_integer(node):
     return _integer("".join(node.find_all(string=True, recursive=False)).strip())
+
+
+def _feet(node):
+    found = node.select("div.foot")
+    if len(found) != 1:
+        return None, None
+    match = FOOT.fullmatch(found[0].get_text(" ", strip=True))
+    if match is None:
+        return None, None
+    feet = int(match[1]), int(match[2])
+    return feet if all(1 <= foot <= 5 for foot in feet) else (None, None)
 
 
 def _parse_row(node, context):
@@ -149,6 +182,7 @@ def _parse_row(node, context):
                 price=title or None,
             )
         )
+    left_foot, right_foot = _feet(node)
     return PlayerListRow(
         **context.metadata(),
         spid=spid,
@@ -161,6 +195,8 @@ def _parse_row(node, context):
         salary=salary,
         displayed_stats=stats,
         prices=tuple(prices),
+        left_foot=left_foot,
+        right_foot=right_foot,
     )
 
 

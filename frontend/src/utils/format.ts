@@ -63,3 +63,17 @@ export function formatTime(iso: string): string {
 export function formatScore(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
+
+/**
+ * 막대 너비(%) 표시 전용 정수 비율 계산. BigInt로 계산해 오버플로·정밀도 손실 없이 0~100 사이로 자른다.
+ * 계약 검증이나 값 보정에는 사용하지 않는다.
+ */
+export function bigIntRatioPercent(numerator: string, denominator: string): number {
+  if (!DECIMAL.test(numerator) || !DECIMAL.test(denominator)) return 0;
+  const num = BigInt(numerator);
+  const den = BigInt(denominator);
+  if (den <= 0n) return 0;
+  if (num <= 0n) return 0;
+  if (num >= den) return 100;
+  return Number((num * 100n) / den);
+}

@@ -139,3 +139,7 @@
 ### 10.5 구현 결과
 
 서버·웹 구현은 병합했다(#196~#198). 검증 결과와 한계는 [stat_score 문서](stat-score-objective.md#서비스-연결과-실데이터-확인-2026-12-28)에 있다.
+
+## 11. 팀컬러 표시 항목 (2026-12-28)
+
+v2 `squad`에 선택 항목 `team_color`와 행의 `team_color_bonus`·`team_color_ovr`을 더한다. 형식·규칙·선수 상세 경로·화면은 [계약](gk-concession-team-color.md#2-팀컬러-표시)에 있다. 같은 결정으로 `stat_score`의 선택 순서가 바뀐다([계약](gk-concession-team-color.md#1-골키퍼-필드를-먼저-채우고-남은-급여로-고른다-stat_score-사양-version-3)).

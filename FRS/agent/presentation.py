@@ -14,6 +14,7 @@ from FRS.core.request_normalization import ConditionNormalizationResult
 from FRS.core.squad_recommend.objective import GK_PRIORITY
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.solver import EngineResult
+from FRS.core.squad_recommend.stat_score import STAT_SCORE, stat_score_spec
 from FRS.core.squad_recommend.validator import (
     SnapshotError,
     SnapshotExpired,
@@ -61,6 +62,45 @@ _MF_PRICE_INCOMPLETE = (
     " 동일 다요소 점수 내 최대 예산 활용은 시간 내 확인하지 못했습니다."
 )
 _OBSERVED_PRICE_NOTE = " 가격은 참고가격입니다."
+# 능력치 점수 목적(web-agent.v2). 단계가 없고 정책 파일 대신 고정 사양을 쓴다.
+STAT_POLICY_ID = "stat-score"
+_STAT_SUCCESS = {
+    "optimal": "{basis} 실험 능력치 점수로 11명을 검증했고 점수 최적성을 확인했습니다.",
+    "feasible": "{basis} 실험 능력치 점수로 11명을 검증했습니다. 점수 최적성은 미확인입니다.",
+}
+_STAT_PRICE_INCOMPLETE = (
+    " 동일 능력치 점수 내 최대 예산 활용은 시간 내 확인하지 못했습니다."
+)
+
+
+def stat_score_policy():
+    """응답에 싣는 능력치 점수 정책 출처. 버전은 엔진 사양의 objective_version이다."""
+    spec = stat_score_spec()
+    return dict(
+        policy_id=STAT_POLICY_ID,
+        version=spec["objective_version"],
+        status=spec["status"],
+    )
+
+
+def stat_score_presentation_spec():
+    """능력치 점수 목적 출력 사양. 다른 목적의 출력 사양 해시는 바꾸지 않는다."""
+    spec = dict(
+        base=presentation_spec()["presentation_version"],
+        objective=STAT_SCORE,
+        rows="ovr_rows_plus_score_units_and_two_decimal_score",
+        squad="totals_plus_score_units_outfield_and_gk_ovr",
+        stages="none",
+        policy=stat_score_policy(),
+        basis=dict(_MF_BASIS),
+        success=dict(_STAT_SUCCESS),
+        price_optimization_incomplete=_STAT_PRICE_INCOMPLETE,
+        observed_price_note=_OBSERVED_PRICE_NOTE,
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
 
 
 def multi_factor_presentation_spec():
@@ -138,18 +178,22 @@ def present_agent_result(
         raise TypeError("내부 AgentRunResult가 필요합니다.")
     if data_mode not in _MODES:
         raise ValueError("명시한 자료 모드가 필요합니다.")
-    if objective not in ("ovr", GK_PRIORITY):
+    specs = {
+        "ovr": presentation_spec,
+        GK_PRIORITY: multi_factor_presentation_spec,
+        STAT_SCORE: stat_score_presentation_spec,
+    }
+    if objective not in specs:
         raise ValueError("지원하는 추천 방식이 필요합니다.")
     multi_factor = objective == GK_PRIORITY
+    stat_mode = objective == STAT_SCORE
     source, messages = _MODES[data_mode]
     price_status = None
     policy_id = None
     payload = dict(
         kind="code_presentation",
         data_mode=data_mode,
-        presentation_version=(
-            multi_factor_presentation_spec() if multi_factor else presentation_spec()
-        )["presentation_version"],
+        presentation_version=specs[objective]()["presentation_version"],
         graph_version=result.graph_version,
         normalizer_version=None,
         engine_version=None,
@@ -173,6 +217,13 @@ def present_agent_result(
                 answer += _OBSERVED_PRICE_NOTE
             if status == "optimal" and price_status == "incomplete":
                 answer += _MF_PRICE_INCOMPLETE
+        elif stat_mode and status in _STAT_SUCCESS:
+            answer = _STAT_SUCCESS[status].format(basis=_MF_BASIS[data_mode])
+            if data_mode == "observed":
+                answer += _OBSERVED_PRICE_NOTE
+            # 점수가 가능해에 그치면 사용액 단계도 실행하지 않는다.
+            if price_status != "optimal":
+                answer += _STAT_PRICE_INCOMPLETE
         elif status == "optimal" and price_status == "incomplete":
             answer += _PRICE_INCOMPLETE
         body = {**payload, "status": status, "code": code, "answer": answer}
@@ -240,6 +291,17 @@ def present_agent_result(
                 ),
                 stages=[],
             )
+        elif stat_mode:
+            pinned = contents["metadata"]["objective"]
+            payload["objective"] = dict(
+                id=STAT_SCORE,
+                policy=dict(
+                    policy_id=STAT_POLICY_ID,
+                    version=pinned["objective_version"],
+                    status=pinned["status"],
+                ),
+                stages=[],
+            )
         t0 = datetime.fromisoformat(contents["query"]["t0"])
         prepared = prepare_snapshot(snapshot, when=t0)
         query = prepared.query.model_dump(mode="json")
@@ -303,13 +365,14 @@ def present_agent_result(
                 total_ovr=report.total_ovr,
                 performance=report.performance,
             )
-            if multi_factor:
+            if multi_factor or stat_mode:
                 for row in payload["squad"]["rows"]:
                     row["score"] = score_text(row["score_units"])
                 payload["squad"].update(
                     total_score_units=report.total_score_units,
                     total_score=score_text(report.total_score_units),
                 )
+            if multi_factor:
                 payload["objective"]["stages"] = [
                     stage.model_dump(mode="json") for stage in engine.objective_stages
                 ]

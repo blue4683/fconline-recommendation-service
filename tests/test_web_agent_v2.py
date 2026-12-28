@@ -119,7 +119,7 @@ def test_objectives_listing_reports_the_pinned_policy(service, plain):
         listing = client.get("/objectives").json()
     assert listing["schema_version"] == "agent-objectives.v1"
     assert listing["default"] == "ovr"
-    ovr, multi = listing["objectives"]
+    ovr, multi, _ = listing["objectives"]
     assert (ovr["id"], ovr["available"], ovr["reason"]) == ("ovr", True, None)
     assert (multi["id"], multi["available"], multi["reason"]) == (
         GK_PRIORITY,
@@ -130,7 +130,7 @@ def test_objectives_listing_reports_the_pinned_policy(service, plain):
         policy_id=POLICY.policy_id, version=POLICY.version, status="experimental"
     )
     assert multi["parameters"] == dict(
-        gk_exchange=15, outfield_tolerance=5, gk_tolerance=2, search_seconds=30.0
+        gk_exchange=15, outfield_tolerance=5, gk_tolerance=2, search_seconds=90.0
     )
     unavailable = plain.objectives()["objectives"][1]
     assert (unavailable["available"], unavailable["reason"]) == (

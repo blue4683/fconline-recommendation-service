@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 
 from FRS.agent.candidate_graph import CandidateSquadAgent
 from FRS.agent.extraction import ExtractionError
+from FRS.api.agent_cards import CardUnavailable, card_detail, season_labels
 from FRS.api.agent_events import (
     ALLOWED_ORIGINS,
     MAX_BODY_BYTES,
@@ -34,7 +35,6 @@ from FRS.api.agent_runtime import (
     utc_now,
 )
 from FRS.api.log import log_event, log_failure
-from FRS.core.squad_recommend.objective import GK_PRIORITY
 
 
 class RunStopped(RuntimeError):
@@ -117,10 +117,8 @@ class GuardedMaterial:
 
 
 def requested_objective(service, body):
-    """v2가 다요소를 고른 경우에만 서비스가 고정한 목적을 쓴다. v1은 항상 OVR이다."""
-    if getattr(body, "objective", "ovr") == GK_PRIORITY:
-        return service.objective
-    return None
+    """v2가 점수 방식을 고른 경우에만 서비스가 고정한 목적을 쓴다. v1은 항상 OVR이다."""
+    return service.objective_for(getattr(body, "objective", "ovr"))[0]
 
 
 SETTING_VARIABLES = {
@@ -348,6 +346,28 @@ def create_agent_app(
             )
         return JSONResponse(service.objectives())
 
+    @app.get("/cards/{spid}")
+    async def card(spid: int, level: int = 5):
+        service = app.state.service
+        if service is None:
+            return JSONResponse(
+                {"detail": {"code": "agent_unavailable"}}, status_code=503
+            )
+        try:
+            records = service.material.load(service.batches)
+            return JSONResponse(
+                card_detail(
+                    records, spid, level, season_labels(service.material), clock()
+                )
+            )
+        except CardUnavailable as exc:
+            return JSONResponse(
+                {"detail": {"code": exc.code}}, status_code=exc.status_code
+            )
+        except (ValueError, OSError) as exc:
+            log_failure("card_failed", exc, app="agent")
+            return JSONResponse({"detail": {"code": "internal_error"}}, status_code=500)
+
     @app.post("/recommend/squad/stream")
     async def recommend(request: Request):
         started = monotonic()
@@ -389,11 +409,9 @@ def create_agent_app(
         if state["status"] != "ready":
             return reject("agent_unavailable", 503, state["reason"])
         service = app.state.service
-        if (
-            getattr(body, "objective", "ovr") == GK_PRIORITY
-            and service.objective is None
-        ):
-            return reject("objective_unavailable", 409, service.objective_reason)
+        objective_reason = service.objective_for(getattr(body, "objective", "ovr"))[1]
+        if objective_reason is not None:
+            return reject("objective_unavailable", 409, objective_reason)
         t0 = clock()
         lease = app.state.gate.acquire(deadline, monotonic)
         if lease is None:

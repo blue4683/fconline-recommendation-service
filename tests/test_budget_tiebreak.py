@@ -80,7 +80,7 @@ def test_primary_feasible_result_is_not_frozen_as_a_proven_optimum():
     assert result.validation.valid
 
 
-def test_primary_and_digit_solves_share_one_ten_second_budget():
+def test_primary_and_digit_solves_share_one_time_budget():
     actual = cp_model.CpSolver.solve
     seen = []
 
@@ -95,13 +95,13 @@ def test_primary_and_digit_solves_share_one_ten_second_budget():
         return actual(self, model)
 
     with (
-        patch("FRS.core.squad_recommend.solver.monotonic", side_effect=(0, 2, 6, 11)),
+        patch("FRS.core.squad_recommend.solver.monotonic", side_effect=(0, 2, 6, 91)),
         patch.object(cp_model.CpSolver, "solve", inspect),
     ):
         result = solve(
             snapshot(choices(10**25, (10**25, 2 * 10**25)), price_cap=10**30)
         )
-    assert seen == [(10, 1, 123), (8, 1, 123), (4, 1, 123)]
+    assert seen == [(90, 1, 123), (88, 1, 123), (84, 1, 123)]
     assert (
         result.status == "optimal" and result.price_optimization_status == "incomplete"
     )
@@ -118,7 +118,7 @@ def test_no_secondary_solve_starts_when_primary_used_the_whole_time_budget():
         return actual(self, model)
 
     with (
-        patch("FRS.core.squad_recommend.solver.monotonic", side_effect=(0, 11)),
+        patch("FRS.core.squad_recommend.solver.monotonic", side_effect=(0, 91)),
         patch.object(cp_model.CpSolver, "solve", inspect),
     ):
         result = solve(snapshot(choices()))

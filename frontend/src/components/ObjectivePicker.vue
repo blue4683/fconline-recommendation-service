@@ -3,11 +3,8 @@ import { computed } from 'vue';
 import type { ObjectiveOption, ObjectiveReason } from '../contracts/agentObjectives';
 import type { ObjectiveId } from '../contracts/webAgentV2';
 import type { ObjectivesCheck } from '../services/objectives';
+import { OBJECTIVE_COPY } from '../utils/objective';
 
-/**
- * 요청마다 고르는 추천 방식. 서버 목록(GET /objectives)의 사용 가능 방식만 고를 수 있다.
- * 언어 모델이나 원문이 방식을 정하지 않으며, 사용할 수 없는 방식을 다른 방식으로 바꿔 보내지 않는다.
- */
 const props = defineProps<{
   check: ObjectivesCheck | null;
   checking: boolean;
@@ -23,6 +20,13 @@ const REASON_COPY: Record<ObjectiveReason, string> = {
   synthetic_material: '합성 자료에는 양발 정보가 없어 다요소 점수를 계산할 수 없습니다.',
   agent_unavailable: '추천 서버가 준비되지 않았습니다.',
 };
+
+function reasonCopy(id: ObjectiveId, reason: ObjectiveReason): string {
+  if (id === 'stat_score' && reason === 'synthetic_material') {
+    return '합성 자료에는 양발 정보가 없어 능력치 점수를 계산할 수 없습니다.';
+  }
+  return REASON_COPY[reason];
+}
 
 const options = computed<ObjectiveOption[]>(() => (props.check?.kind === 'listed' ? props.check.listing.objectives : []));
 
@@ -41,41 +45,48 @@ function choose(id: ObjectiveId): void {
 
 <template>
   <fieldset class="objective" :disabled="disabled" data-testid="objective-picker">
-    <legend>추천 방식</legend>
+    <legend class="visually-hidden">추천 방식</legend>
     <p v-if="status" class="status" data-testid="objective-status">{{ status }}</p>
-    <div v-for="option in options" :key="option.id" class="option" :class="{ off: !option.available }" :data-objective="option.id">
-      <label>
-        <input
-          type="radio"
-          name="objective"
-          :value="option.id"
-          :checked="modelValue === option.id"
-          :disabled="!option.available"
-          @change="choose(option.id)"
-        />
-        <span class="name">
-          <template v-if="option.id === 'ovr'">기존 OVR</template>
-          <template v-else>필드 우선·GK 단계·다요소 보조</template>
-        </span>
-        <span v-if="option.id !== 'ovr'" class="badge" data-testid="objective-experimental">실험</span>
-        <span v-if="option.id === 'ovr'" class="quiet">기본</span>
-      </label>
-      <p class="desc">
-        <template v-if="option.id === 'ovr'">예산·급여 상한 안에서 OVR 합이 가장 높은 조합을 찾습니다.</template>
-        <template v-else>필드 OVR을 먼저 확보하고 GK OVR을 단계로 고른 뒤, 정해진 허용폭 안에서 실험 다요소 점수를 보조 기준으로 씁니다.</template>
-      </p>
-      <p v-if="option.policy" class="desc" data-testid="objective-policy">
-        정책 {{ option.policy.policy_id }} <span class="quiet" :title="option.policy.version">{{ option.policy.version.slice(0, 12) }}</span>
-      </p>
-      <p v-if="option.parameters" class="desc quiet">
-        GK 단계 필드 양보 최대 {{ option.parameters.gk_exchange }} · 허용폭 필드 {{ option.parameters.outfield_tolerance }}·GK
-        {{ option.parameters.gk_tolerance }} · 탐색 {{ option.parameters.search_seconds }}초
-      </p>
-      <p v-if="!option.available && option.reason" class="reason" data-testid="objective-reason">
-        사용할 수 없음: {{ REASON_COPY[option.reason] }}
-      </p>
+
+    <div v-if="options.length" class="bar">
+      <span class="bar-label">추천 방식</span>
+      <div class="seg-group">
+        <label
+          v-for="option in options"
+          :key="option.id"
+          class="seg-option"
+          :class="{ off: !option.available, active: modelValue === option.id }"
+          :data-objective="option.id"
+        >
+          <input
+            type="radio"
+            name="objective"
+            :value="option.id"
+            :checked="modelValue === option.id"
+            :disabled="!option.available"
+            class="visually-hidden"
+            @change="choose(option.id)"
+          />
+          <span class="name">{{ OBJECTIVE_COPY[option.id].name }}</span>
+          <span v-if="option.id !== 'ovr'" class="badge" data-testid="objective-experimental">실험</span>
+        </label>
+      </div>
+      <span class="bar-note">방식은 여기서만 정합니다 (언어 모델이 방식을 바꾸지 않습니다)</span>
     </div>
-    <p v-if="options.length" class="desc quiet">방식은 여기서 고른 값으로만 정합니다. 요청 문장이나 언어 모델이 방식을 바꾸지 않습니다.</p>
+
+    <div v-if="options.length" class="meta-row">
+      <template v-for="option in options" :key="`${option.id}-meta`">
+        <span v-if="option.policy" class="mono meta-item" data-testid="objective-policy">
+          {{ OBJECTIVE_COPY[option.id].policyName }} {{ option.policy.policy_id }} ({{ option.policy.version.slice(0, 12) }})
+        </span>
+        <span v-if="option.parameters" class="mono meta-item">
+          GK 양보 {{ option.parameters.gk_exchange }} · 허용폭 {{ option.parameters.outfield_tolerance }}/{{ option.parameters.gk_tolerance }} · {{ option.parameters.search_seconds }}초
+        </span>
+        <span v-if="!option.available && option.reason" class="reason" data-testid="objective-reason">
+          {{ OBJECTIVE_COPY[option.id].short }} 사용 불가: {{ reasonCopy(option.id, option.reason) }}
+        </span>
+      </template>
+    </div>
   </fieldset>
 </template>
 
@@ -83,60 +94,93 @@ function choose(id: ObjectiveId): void {
 .objective {
   border: 0;
   margin: 0;
-  padding: 1rem 0 0;
-  border-top: 1px solid var(--rule);
+  padding: 0;
   display: grid;
-  gap: 0.75rem;
-  font-size: var(--step--1);
+  gap: 0.375rem;
+  font-size: 0.8125rem;
   min-width: 0;
 }
-legend {
-  float: left;
-  width: 100%;
-  font-size: var(--step-0);
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.875rem;
+}
+
+.bar-label {
   font-weight: 700;
-  margin-bottom: 0.25rem;
+  color: var(--ink-secondary);
 }
-.option {
-  display: grid;
-  gap: 0.125rem;
+
+.seg-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
 }
-.option label {
+
+.seg-option {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 0.375rem;
+  padding: 0.25rem 0.625rem;
+  min-height: 1.875rem;
+  border-radius: var(--radius-sm);
+  color: var(--ink-secondary);
   cursor: pointer;
-  font-weight: 500;
+  font-weight: 600;
+  transition: background-color 140ms ease, color 140ms ease;
 }
-.option input {
-  accent-color: var(--pitch);
+
+.seg-option:hover:not(.off) {
+  color: var(--ink-primary);
+  background: var(--bg-elevated);
 }
-.option.off label {
-  color: var(--ink-3);
+
+.seg-option.active {
+  background: var(--bg-hover);
+  color: var(--status-verified);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+
+.seg-option.off {
+  color: var(--ink-muted);
   cursor: not-allowed;
+  opacity: 0.65;
 }
+
 .badge {
-  border: 1px solid var(--warn);
-  color: var(--warn);
-  border-radius: 3px;
-  padding: 0 0.3rem;
-  font-size: 0.75rem;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  border-radius: var(--radius-sm);
+  padding: 0 0.25rem;
+  font-size: 0.6875rem;
   font-weight: 700;
 }
-.desc {
-  color: var(--ink-2);
-  padding-left: 1.4rem;
-  overflow-wrap: anywhere;
+
+.bar-note {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
 }
-.quiet {
-  color: var(--ink-3);
+
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
 }
+
 .reason {
-  color: var(--warn);
-  padding-left: 1.4rem;
+  color: var(--status-warn);
 }
+
 .status {
-  color: var(--ink-2);
+  color: var(--ink-secondary);
 }
 </style>

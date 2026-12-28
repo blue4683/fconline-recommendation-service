@@ -45,7 +45,7 @@ class SolverConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     max_time_seconds: Annotated[
         float, Field(strict=True, gt=0, allow_inf_nan=False)
-    ] = 10.0
+    ] = 90.0
     workers: Annotated[int, Field(strict=True, ge=1, le=1)] = 1
     seed: Annotated[int, Field(strict=True, ge=0, le=2**31 - 1)] = 123
 
@@ -623,7 +623,7 @@ def solve_squad(
         (prepared is not None and prepared.objective is not None)
         or (invalid is not None and invalid.objective != "ovr")
     ):
-        # 명시 목적만 기본 30초를 공유한다. OVR 모드는 10초를 유지한다.
+        # 명시 목적은 모든 단계가 기본 90초를 공유한다. OVR 모드도 90초다.
         config = SolverConfig(max_time_seconds=DEFAULT_SECONDS)
     if invalid is not None:
         return invalid.model_copy(update={"config": config})

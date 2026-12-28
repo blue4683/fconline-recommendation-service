@@ -37,7 +37,7 @@ const stream = (name: string) => fixture.streams.find((s) => s.name === name)!;
 const recorded = (list: Recorded[], name: string) => list.find((r) => r.name === name)!;
 const BASE = 'http://127.0.0.1:8001';
 const OBSERVED = Date.parse(fixture.observed_at);
-const MESSAGE = '예산 6조, 리버풀, 4-2-3-1, 5~8강으로 구성해줘';
+const MESSAGE = '예산 50억, 리버풀, 4-2-3-1, 5~8강으로 구성해줘';
 
 function finalPayload(s: Stream): Record<string, unknown> {
   const line = s.sse.split('\n').find((l) => l.startsWith('data: ') && l.includes('"type":"final"'))!;
@@ -80,13 +80,13 @@ async function submit(w: ReturnType<typeof mount>, text = MESSAGE) {
 }
 
 describe('추천 방식 선택 — 모의 모드', () => {
-  it('두 방식을 보이고 기본은 OVR이며 다요소는 실험·정책 ID로 표시한다', async () => {
+  it('서버 목록의 방식을 보이고 기본은 OVR이며 다요소는 실험·정책 ID로 표시한다', async () => {
     const w = mountApp();
     expect(w.find('[data-testid=objective-picker]').exists()).toBe(false);
     await w.get('input[value=mock]').setValue(true);
     const picker = w.get('[data-testid=objective-picker]');
     const radios = picker.findAll('input[name=objective]');
-    expect(radios.map((r) => r.attributes('value'))).toEqual(['ovr', 'gk_priority_multi_factor']);
+    expect(radios.map((r) => r.attributes('value'))).toEqual(['ovr', 'gk_priority_multi_factor', 'stat_score']);
     expect((radios[0]!.element as HTMLInputElement).checked).toBe(true);
     expect(radios.every((r) => r.attributes('disabled') === undefined)).toBe(true);
     expect(picker.get('[data-testid=objective-experimental]').text()).toBe('실험');
@@ -162,7 +162,7 @@ describe('추천 방식 선택 — 모의 모드', () => {
     const multi = w.get('input[value=gk_priority_multi_factor]');
     expect(multi.attributes('disabled')).toBeDefined();
     expect(w.get('[data-testid=objective-reason]').text()).toContain(reason);
-    expect(w.find('[data-testid=objective-policy]').exists()).toBe(false);
+    expect(w.get('[data-testid=objective-picker]').text()).not.toContain(MOCK_POLICY.policy_id);
     await submit(w);
     await vi.waitFor(() => expect(w.findAll('[data-testid=squad-row]')).toHaveLength(11));
   });

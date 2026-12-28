@@ -25,11 +25,11 @@ from FRS.mcp.server import create_server
 from FRS.mcp.service import MCPService
 from FRS.schema.scope import FORMATION_SLOTS, PRIORITY_CLUBS
 
-SOURCE = LEGACY_SOURCE.replace("급여 999", "급여 310")
+SOURCE = LEGACY_SOURCE.replace("급여 999", "급여 315")
 
 
 def prepare_candidates(original):
-    return prepare(original, fixed_salary_cap=310)
+    return prepare(original, fixed_salary_cap=315)
 
 
 @pytest.fixture(scope="module")

@@ -521,7 +521,7 @@ def test_effective_config_runtime_and_policy_are_recorded():
 
     with patch.object(cp_model.CpSolver, "solve", inspect):
         result = solve(snapshot())
-    assert seen == [(10, 1, 123)]
+    assert seen == [(90, 1, 123)]
     assert result.config == SolverConfig() and result.ortools_version == "9.15.6755"
     assert result.engine_version == engine_spec()["engine_version"]
     altered = engine_spec()

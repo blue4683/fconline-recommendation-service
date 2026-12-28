@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue';
+import FormationPitch from './components/FormationPitch.vue';
 import ObjectivePicker from './components/ObjectivePicker.vue';
 import ProgressSteps from './components/ProgressSteps.vue';
 import RequestComposer from './components/RequestComposer.vue';
 import ResultView from './components/ResultView.vue';
 import ServerStatus from './components/ServerStatus.vue';
+import StatusStrip from './components/StatusStrip.vue';
 import { optionFor, parseObjectives } from './contracts/agentObjectives';
 import type { DataMode } from './contracts/webAgentV1';
 import { DEFAULT_OBJECTIVE, type ObjectiveId } from './contracts/webAgentV2';
-import { OBJECTIVE_LISTINGS, objectivesResponse, SCENARIOS, type ObjectiveListingId, type ScenarioId } from './mocks/fixtures';
+import { OBJECTIVE_LISTINGS, mockCardFor, objectivesResponse, SCENARIOS, type ObjectiveListingId, type ScenarioId } from './mocks/fixtures';
 import { createMockTransport } from './mocks/mockTransport';
+import { createCardFetcher, type CardFetcher } from './services/cards';
 import { createHealthChecker, type HealthCheck, type HealthChecker } from './services/health';
 import { createObjectivesChecker, type ObjectivesCheck, type ObjectivesChecker } from './services/objectives';
 import { createLiveTransport, normalizeBaseUrl } from './services/liveTransport';
@@ -18,14 +21,11 @@ import { useRecommendation } from './services/useRecommendation';
 
 const props = withDefaults(
   defineProps<{
-    /** 실제 연결 기준 주소. 기본은 VITE_FRS_API_BASE_URL. 비어 있으면 실제 연결을 선택할 수 없다. */
     liveBaseUrl?: string;
-    /** 테스트용 교체 지점. */
     makeTransport?: (mode: TransportMode, scenario: () => ScenarioId) => Transport | null;
-    /** 실제 연결의 GET /health 확인. 테스트용 교체 지점. */
     checkHealth?: HealthChecker;
-    /** 실제 연결의 GET /objectives 확인. 테스트용 교체 지점. */
     checkObjectives?: ObjectivesChecker;
+    fetchCard?: CardFetcher;
     now?: () => number;
     mockDelayMs?: number;
   }>(),
@@ -34,6 +34,7 @@ const props = withDefaults(
     makeTransport: undefined,
     checkHealth: undefined,
     checkObjectives: undefined,
+    fetchCard: undefined,
     now: undefined,
     mockDelayMs: 450,
   },
@@ -42,20 +43,17 @@ const props = withDefaults(
 const baseUrl = computed(() => normalizeBaseUrl(props.liveBaseUrl));
 const mode = ref<TransportMode | null>(null);
 const scenario = ref<ScenarioId>('optimal');
-/** 요청마다 사용자가 고르는 추천 방식. 기본은 OVR이며 서버 목록에서 사용 가능한 방식만 고를 수 있다. */
 const objective = ref<ObjectiveId>(DEFAULT_OBJECTIVE);
 const mockListing = ref<ObjectiveListingId>('available');
 
 const rec = useRecommendation({ now: props.now });
 const nowFn = () => (props.now ?? Date.now)();
 
-// 실제 연결의 서버 상태. 연결 방식을 고를 때·다시 확인을 누를 때·요청이 끝날 때만 한 번씩 조회한다(주기 조회 없음).
 const checker = props.checkHealth ?? createHealthChecker();
 const health = shallowRef<HealthCheck | null>(null);
 const checking = ref(false);
 let healthGeneration = 0;
 
-// 실제 연결의 방식 목록. 서버 상태와 같은 시점에만 한 번씩 조회한다.
 const objectivesChecker = props.checkObjectives ?? createObjectivesChecker();
 const liveObjectives = shallowRef<ObjectivesCheck | null>(null);
 const checkingObjectives = ref(false);
@@ -77,7 +75,6 @@ async function refreshHealth(): Promise<void> {
   checkingObjectives.value = false;
 }
 
-/** 모의 방식 목록. 실제 파서를 그대로 통과시킨다. */
 const mockObjectives = computed<ObjectivesCheck>(() => {
   const raw = objectivesResponse(mockListing.value);
   return { kind: 'listed', listing: parseObjectives(raw.body, raw.status) };
@@ -93,6 +90,7 @@ const listing = computed(() => (objectives.value?.kind === 'listed' ? objectives
 
 watch(mode, (m) => {
   rec.reset();
+  requestStartedAt.value = null;
   if (m === 'live') {
     void refreshHealth();
   } else {
@@ -110,6 +108,13 @@ const dataMode = computed<DataMode | null>(() => {
   const result = rec.outcome.value;
   if (result?.kind === 'final') return result.result.data_mode;
   return health.value?.kind === 'ready' || health.value?.kind === 'unavailable' ? health.value.health.data_mode : null;
+});
+
+const observedAt = computed<string | null>(() => {
+  if (mode.value !== 'live') return null;
+  const h = health.value;
+  if (h?.kind !== 'ready' && h?.kind !== 'unavailable') return null;
+  return h.health.data_mode === 'observed' ? (h.health.material?.observed_at ?? null) : null;
 });
 
 function transportFor(m: TransportMode): Transport | null {
@@ -138,212 +143,356 @@ const blockedReason = computed(() => {
   return null;
 });
 
-const running = computed(() => rec.phase.value === 'running');
+const cardFetcher = computed<CardFetcher | null>(() => {
+  if (props.fetchCard) return props.fetchCard;
+  if (mode.value === 'live' && baseUrl.value) return createCardFetcher(baseUrl.value);
+  if (mode.value === 'mock') {
+    return (spid, level) => Promise.resolve(mockCardFor(spid, level, nowFn()));
+  }
+  return null;
+});
 
-// 실제 요청이 끝나면 서버의 busy·기한 표시를 새로 읽는다.
+const running = computed(() => rec.phase.value === 'running');
+const requestStartedAt = ref<number | null>(null);
+
 watch(running, (now, before) => {
-  if (before && !now && mode.value === 'live') void refreshHealth();
+  if (before && !now) {
+    requestStartedAt.value = null;
+    if (mode.value === 'live') void refreshHealth();
+  }
 });
 
 function onSubmit(message: string): void {
   if (mode.value === null) return;
   const transport = transportFor(mode.value);
   if (!transport) return;
+  requestStartedAt.value = nowFn();
   void rec.send(message, transport, objective.value);
 }
 </script>
 
 <template>
-  <div class="shell">
-    <header class="masthead">
-      <div class="brand">
-        <h1>FRS 스쿼드 추천</h1>
-        <p class="data-note" data-testid="data-note">
-          <template v-if="dataMode === 'observed'">넥슨 데이터센터 관측 자료를 사용합니다. 가격은 참고가격이며 거래를 보장하지 않습니다.</template>
-          <template v-else-if="dataMode === 'synthetic'">합성 가상 리그 자료입니다. 선수 이름과 수치는 실제와 무관합니다.</template>
-          <template v-else>자료 모드는 연결 방식을 고른 뒤 서버 확인 결과에 따라 표시합니다.</template>
-        </p>
+  <div class="studio">
+    <!-- 상단 스튜디오 네비게이션 바 -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-group">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="4" width="20" height="16" rx="2" />
+              <line x1="12" y1="4" x2="12" y2="20" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </span>
+          <div class="brand-copy">
+            <h1>FRS 스쿼드 스튜디오</h1>
+            <p class="data-note" data-testid="data-note">
+              <template v-if="dataMode === 'observed'">넥슨 데이터센터 관측 자료 · 참고가격(거래 비보장)</template>
+              <template v-else-if="dataMode === 'synthetic'">합성 가상 리그 자료 · 가상 선수/수치</template>
+              <template v-else>자료 모드는 연결 방식을 고른 뒤 서버 확인 결과에 따라 표시합니다.</template>
+            </p>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <span class="mode-pill" :data-mode="mode ?? 'none'" data-testid="mode-banner">
+            <template v-if="mode === 'mock'">모의 응답 모드</template>
+            <template v-else-if="mode === 'live'">실제 연결 · {{ baseUrl }}</template>
+            <template v-else>연결 대기</template>
+          </span>
+
+          <fieldset class="seg-mode" :disabled="running">
+            <legend class="visually-hidden">연결 방식</legend>
+            <label class="seg-btn" :class="{ active: mode === 'mock' }">
+              <input v-model="mode" type="radio" name="mode" value="mock" class="visually-hidden" />
+              <span>모의 응답</span>
+            </label>
+            <label class="seg-btn" :class="{ active: mode === 'live', disabled: !baseUrl, unavailable: !baseUrl }">
+              <input v-model="mode" type="radio" name="mode" value="live" :disabled="!baseUrl" class="visually-hidden" />
+              <span>실제 연결{{ !baseUrl ? ' (미설정)' : '' }}</span>
+            </label>
+          </fieldset>
+
+          <div v-if="mode === 'mock'" class="mock-selects">
+            <label class="visually-hidden" for="scenario">모의 결과</label>
+            <select id="scenario" v-model="scenario" :disabled="running" aria-label="모의 결과">
+              <option v-for="s in SCENARIOS" :key="s.id" :value="s.id">{{ s.label }}</option>
+            </select>
+            <label class="visually-hidden" for="mock-listing">모의 방식 목록</label>
+            <select id="mock-listing" v-model="mockListing" :disabled="running" aria-label="모의 방식 목록">
+              <option v-for="l in OBJECTIVE_LISTINGS" :key="l.id" :value="l.id">{{ l.label }}</option>
+            </select>
+          </div>
+        </div>
       </div>
-      <fieldset class="mode" :disabled="running">
-        <legend>연결 방식</legend>
-        <label>
-          <input v-model="mode" type="radio" name="mode" value="mock" />
-          모의 응답
-        </label>
-        <label :class="{ unavailable: !baseUrl }">
-          <input v-model="mode" type="radio" name="mode" value="live" :disabled="!baseUrl" />
-          실제 연결
-        </label>
-      </fieldset>
     </header>
 
-    <p v-if="mode" class="mode-banner" :data-mode="mode" data-testid="mode-banner">
-      <template v-if="mode === 'mock'">
-        모의 응답 모드입니다. 서버에 요청을 보내지 않고, 원문을 해석하지 않은 채 아래에서 고른 결과를 재생합니다.
-      </template>
-      <template v-else>실제 연결 모드입니다. {{ baseUrl }} 에 요청을 보냅니다.</template>
-    </p>
-    <p v-else class="mode-banner" data-testid="mode-banner">
-      연결 방식을 고르면 시작할 수 있습니다.
-      <template v-if="!baseUrl">실제 연결은 서버 주소가 정해진 뒤에 열립니다.</template>
-    </p>
+    <div class="shell">
+      <!-- 스쿼드메이커 4단 KPI 검증 바 -->
+      <StatusStrip
+        :phase="rec.phase.value"
+        :outcome="rec.outcome.value"
+        :expired="rec.expired.value"
+        :observed-at="observedAt"
+      />
 
-    <main class="workspace">
-      <aside class="side">
+      <!-- 상단 슬림 커맨드 독 -->
+      <section class="command-dock" aria-label="스쿼드 조건 입력">
         <RequestComposer :running="running" :blocked-reason="blockedReason" @submit="onSubmit" />
-        <ObjectivePicker
-          v-if="mode"
-          v-model="objective"
-          :check="objectives"
-          :checking="mode === 'live' && checkingObjectives"
-          :disabled="running"
-        />
-        <div v-if="mode === 'mock'" class="scenario">
-          <label for="scenario">모의 결과</label>
-          <select id="scenario" v-model="scenario" :disabled="running">
-            <option v-for="s in SCENARIOS" :key="s.id" :value="s.id">{{ s.label }}</option>
-          </select>
-          <label for="mock-listing">모의 방식 목록</label>
-          <select id="mock-listing" v-model="mockListing" :disabled="running">
-            <option v-for="l in OBJECTIVE_LISTINGS" :key="l.id" :value="l.id">{{ l.label }}</option>
-          </select>
+
+        <div v-if="mode" class="dock-sub">
+          <ObjectivePicker
+            v-model="objective"
+            :check="objectives"
+            :checking="mode === 'live' && checkingObjectives"
+            :disabled="running"
+          />
+          <ServerStatus
+            v-if="mode === 'live' && baseUrl"
+            :base-url="baseUrl"
+            :check="health"
+            :checking="checking"
+            :locked="running"
+            :now="nowFn"
+            @refresh="refreshHealth"
+          />
         </div>
-        <ServerStatus
-          v-if="mode === 'live' && baseUrl"
-          :base-url="baseUrl"
-          :check="health"
-          :checking="checking"
-          :locked="running"
-          :now="nowFn"
-          @refresh="refreshHealth"
-        />
+
         <ProgressSteps
           v-if="rec.phase.value !== 'idle'"
           :started="rec.started.value"
           :steps="rec.progress.value"
           :running="running"
+          :started-at="requestStartedAt"
+          :now="props.now"
         />
-      </aside>
-
-      <section class="stage" aria-label="결과">
-        <ResultView v-if="rec.outcome.value" :outcome="rec.outcome.value" :expired="rec.expired.value" />
-        <div v-else-if="running" class="placeholder" data-testid="pending">
-          <p>결과는 서버 검증이 끝난 뒤 한 번에 표시됩니다.</p>
-        </div>
-        <div v-else class="placeholder">
-          <p class="lead">예산·클럽·포메이션·강화 네 가지 조건을 적어 보내면 이곳에 검증된 11명이 경기장 배치도와 표로 나타납니다.</p>
-          <p>급여 상한은 310으로 고정되며 입력을 생략할 수 있습니다. 기본 방식은 예산과 급여 상한을 넘지 않는 조합 중 OVR 합이 높은 스쿼드를 찾습니다. 추천 방식은 왼쪽에서 요청마다 고릅니다.</p>
-        </div>
       </section>
-    </main>
+
+      <!-- 메인 전술 보드 + 스카우팅 무대 -->
+      <main class="stage" aria-label="결과">
+        <ResultView
+          v-if="rec.outcome.value"
+          :outcome="rec.outcome.value"
+          :expired="rec.expired.value"
+          :observed-at="observedAt"
+          :fetch-card="cardFetcher"
+        />
+        <div v-else-if="running" class="pending-box" data-testid="pending">
+          <p class="pending-lead">결과는 서버 검증이 끝난 뒤 한 번에 표시됩니다.</p>
+          <p class="pending-sub">OR-Tools CP-SAT 조합 최적화와 독립 검증기 재확인을 수행하고 있습니다. 탐색은 최대 90초(전체 요청 제한 150초)가 걸릴 수 있습니다.</p>
+        </div>
+        <div v-else class="idle-pitch">
+          <FormationPitch formation="4-2-3-1" :rows="[]" :empty-mode="true" />
+        </div>
+      </main>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.shell {
-  max-width: 78rem;
-  margin: 0 auto;
-  padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 3rem;
+.studio {
+  min-height: 100vh;
+  background: var(--bg-canvas);
 }
-.masthead {
+
+.topbar {
+  background: var(--bg-shell);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.topbar-inner {
+  max-width: 82rem;
+  margin: 0 auto;
+  padding: 0.75rem clamp(1rem, 3vw, 2rem);
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 1rem 2rem;
-  padding-bottom: 1rem;
-  border-bottom: 2px solid var(--ink);
+  gap: 0.75rem 1.5rem;
 }
-h1 {
-  font-size: var(--step-3);
-  line-height: 1.1;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-.data-note {
-  margin-top: 0.375rem;
-  font-size: var(--step--1);
-  color: var(--ink-2);
-}
-.mode {
-  border: 0;
-  margin: 0;
-  padding: 0;
+
+.brand-group {
   display: flex;
   align-items: center;
-  gap: 1rem;
-  font-size: var(--step--1);
+  gap: 0.75rem;
 }
-.mode legend {
-  float: left;
-  color: var(--ink-3);
-  margin-right: 0.25rem;
+
+.brand-mark {
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--radius-md);
+  background: var(--accent-emerald-dim);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: var(--accent-emerald);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
 }
-.mode label {
+
+.brand-copy {
+  display: grid;
+  gap: 0.125rem;
+}
+
+h1 {
+  font-family: var(--font-sans);
+  font-size: 1.125rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+.data-note {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.topbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.mode-pill {
+  padding: 0.25rem 0.625rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-muted);
+}
+
+.mode-pill[data-mode='mock'] {
+  color: var(--status-warn);
+  border-color: rgba(251, 191, 36, 0.35);
+  background: var(--status-warn-bg);
+}
+
+.mode-pill[data-mode='live'] {
+  color: var(--status-verified);
+  border-color: rgba(52, 211, 153, 0.35);
+  background: var(--status-verified-bg);
+}
+
+.seg-mode {
+  display: inline-flex;
+  padding: 3px;
+  margin: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  gap: 2px;
+}
+
+.seg-btn {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
+  justify-content: center;
+  padding: 0.3125rem 0.75rem;
+  min-height: 2rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
 }
-.mode input {
-  accent-color: var(--pitch);
+
+.seg-btn:hover:not(.disabled) {
+  color: var(--ink-primary);
+  background: var(--bg-elevated);
 }
-.mode .unavailable {
-  color: var(--ink-3);
+
+.seg-btn.active {
+  background: var(--accent-emerald);
+  color: var(--accent-emerald-ink);
+  font-weight: 700;
+}
+
+.seg-btn.disabled {
+  color: var(--ink-muted);
   cursor: not-allowed;
 }
-.mode-banner {
-  padding: 0.625rem 0;
-  font-size: var(--step--1);
-  color: var(--ink-2);
-  border-bottom: 1px solid var(--rule);
+
+.mock-selects {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
-.mode-banner[data-mode='mock'] {
-  color: var(--warn);
+
+.mock-selects select {
+  padding: 0.375rem 0.625rem;
+  min-height: 2.375rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  font-size: 0.8125rem;
+  color: var(--ink-primary);
+  cursor: pointer;
 }
-.mode-banner[data-mode='live'] {
-  color: var(--info);
-}
-.workspace {
+
+.shell {
+  max-width: 82rem;
+  margin: 0 auto;
+  padding: 1.25rem clamp(1rem, 3vw, 2rem) 3.5rem;
   display: grid;
-  grid-template-columns: minmax(18rem, 24rem) 1fr;
-  gap: 3rem;
-  padding-top: 2rem;
-  align-items: start;
+  gap: 1rem;
 }
-.side {
+
+.command-dock {
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 1rem 1.125rem;
   display: grid;
-  gap: 1.5rem;
+  gap: 0.875rem;
 }
-.scenario {
+
+.dock-sub {
   display: grid;
-  gap: 0.25rem;
-  font-size: var(--step--1);
-  color: var(--ink-2);
+  gap: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
 }
-.scenario select {
-  padding: 0.4rem 0.5rem;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  background: var(--surface);
-}
+
 .stage {
   min-width: 0;
 }
-.placeholder {
-  color: var(--ink-2);
-  max-width: 46ch;
+
+.pending-box {
+  padding: 3.5rem 1.5rem;
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  text-align: center;
   display: grid;
-  gap: 0.5rem;
+  gap: 0.375rem;
 }
-.placeholder .lead {
+
+.pending-lead {
   font-size: var(--step-1);
-  color: var(--ink);
+  font-weight: 700;
+  color: var(--ink-primary);
 }
+
+.pending-sub {
+  font-size: var(--step--1);
+  color: var(--ink-muted);
+}
+
+.idle-pitch {
+  display: grid;
+}
+
 @media (max-width: 52rem) {
-  .workspace {
-    grid-template-columns: 1fr;
-    gap: 2rem;
+  .seg-btn {
+    min-height: 2.5rem;
+  }
+  .mock-selects select {
+    min-height: 2.5rem;
+    font-size: 1rem;
   }
 }
 </style>

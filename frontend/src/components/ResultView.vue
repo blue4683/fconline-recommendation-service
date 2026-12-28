@@ -1,13 +1,32 @@
 <script setup lang="ts">
-import { computed } from 'vue';
-import type { Conditions, FinalStatus } from '../contracts/webAgentV1';
-import { isFinalV2, MULTI_FACTOR, scoreText, type FinalResultV2, type ObjectiveStage, type StageName, type StageStatus } from '../contracts/webAgentV2';
+import { computed, onUnmounted, ref, watch } from 'vue';
+import { CARD_STAT_SPECS, type CardDetail, type StatGroup } from '../contracts/agentCard';
+import type { Conditions, FinalStatus, SquadRow } from '../contracts/webAgentV1';
+import {
+  isFinalV2,
+  MULTI_FACTOR,
+  SCORE_LIMITS,
+  scoreText,
+  STAT_SCORE,
+  type FinalResultV2,
+  type ObjectiveStage,
+  type SquadRowV2,
+  type StageName,
+  type StageStatus,
+} from '../contracts/webAgentV2';
 import type { AnyFinalResult, Outcome } from '../services/agentSession';
-import { formatTime, groupDigits, koreanUnits } from '../utils/format';
+import type { CardFetcher } from '../services/cards';
+import { formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
+import { OBJECTIVE_COPY, placementLabel } from '../utils/objective';
 import FormationPitch from './FormationPitch.vue';
 import SquadTable from './SquadTable.vue';
 
-const props = defineProps<{ outcome: Outcome; expired: boolean }>();
+const props = defineProps<{
+  outcome: Outcome;
+  expired: boolean;
+  observedAt?: string | null;
+  fetchCard?: CardFetcher | null;
+}>();
 
 type Tone = 'ok' | 'info' | 'warn' | 'bad';
 
@@ -64,7 +83,6 @@ const STATUS_COPY: Record<FinalStatus, { title: string; note: string | null; ton
   },
 };
 
-/** 스트림 error 이벤트의 공개 코드별 제목. 안내 문장은 서버가 보낸 message를 그대로 쓴다. */
 const SELECTION_CHECK = '모델의 조건 선택을 검증하지 못해 추천하지 않았습니다';
 const ERROR_TITLES: Record<string, string> = {
   selection_provider_error: '조건 추출 모델을 사용할 수 없어 요청을 처리하지 못했습니다',
@@ -79,10 +97,14 @@ const ERROR_TITLES: Record<string, string> = {
   invalid_registry: SELECTION_CHECK,
 };
 
-/** 다요소 방식 성공 결과의 상태 설명. OVR 방식 문구(OVR 합 최대)를 다요소 결과에 쓰지 않는다. */
 const MULTI_NOTE: Partial<Record<FinalStatus, string>> = {
   optimal: '필드 OVR → GK OVR → 실험 다요소 점수 순서의 단계 목표를 확인한 조합입니다. 실험 점수이며 실제 경기 성능을 보장하지 않습니다.',
   feasible: '조건은 모두 지켰지만 일부 단계의 최적성은 제한 시간 안에 확인하지 못했습니다. 아래 단계 요약을 확인해 주세요.',
+};
+
+const STAT_NOTE: Partial<Record<FinalStatus, string>> = {
+  optimal: '실험 능력치 점수의 합이 가장 높은 조합으로 확인했습니다. 실험 점수이며 실제 경기 성능을 보장하지 않습니다.',
+  feasible: '조건은 모두 지켰지만 능력치 점수 합이 가장 높은지는 제한 시간 안에 확인하지 못했습니다.',
 };
 
 const STAGE_LABELS: Record<StageName, string> = {
@@ -97,14 +119,12 @@ const STAGE_STATUS: Record<StageStatus, string> = {
   not_run: '실행 안 함',
 };
 
-/** 409 objective_unavailable: 고른 방식을 실행 전에 거절한 경우. 다른 방식으로 바꿔 다시 보내지 않는다. */
 const OBJECTIVE_UNAVAILABLE = {
   title: '고른 추천 방식을 지금 서버에서 사용할 수 없습니다',
   note: '서버가 실행 전에 요청을 거절했습니다. OVR 방식으로 바꾸거나 자동으로 다시 보내지 않습니다. 방식 목록을 다시 확인한 뒤 사용 가능한 방식을 골라 새로 보내 주세요.',
   tone: 'warn' as Tone,
 };
 
-/** 스트림을 열기 전 HTTP 거절. 본문은 해석하지 않고 상태 코드만으로 안내한다(INT-020/021). */
 const HTTP_COPY: Record<number, { title: string; note: string; tone: Tone }> = {
   409: {
     title: '다른 추천 요청이 진행 중입니다',
@@ -146,9 +166,185 @@ const HTTP_COPY: Record<number, { title: string; note: string; tone: Tone }> = {
 const final = computed<AnyFinalResult | null>(() => (props.outcome.kind === 'final' ? props.outcome.result : null));
 const v2 = computed<FinalResultV2 | null>(() => (final.value && isFinalV2(final.value) ? final.value : null));
 const multi = computed(() => v2.value?.objective.id === MULTI_FACTOR);
+/** 선수 점수를 보이는 방식(OVR이 아닌 방식). */
+const scored = computed(() => v2.value !== null && v2.value.objective.id !== 'ovr');
+const objectiveCopy = computed(() => OBJECTIVE_COPY[v2.value?.objective.id ?? 'ovr']);
+const scoreBarMax = computed(() => SCORE_LIMITS[v2.value?.objective.id === STAT_SCORE ? 'stat_score' : 'gk_priority_multi_factor'].row);
 const showSquad = computed(() => final.value?.squad != null && !props.expired);
 
-/** 단계 값: OVR 단계는 정수, 다요소 단계는 정수 점수의 정확한 두 자리 표기(반올림 없음). */
+const selectedSlot = ref<string | null>(null);
+
+type CardPanelState =
+  | { kind: 'idle' }
+  | { kind: 'loading'; key: string }
+  | { kind: 'ok'; key: string; card: CardDetail }
+  | { kind: 'error'; key: string; message: string };
+
+const cardCache = ref<Record<string, CardDetail>>({});
+const cardState = ref<CardPanelState>({ kind: 'idle' });
+let cardAbort: AbortController | null = null;
+let cardGen = 0;
+
+onUnmounted(() => {
+  cardAbort?.abort();
+  cardAbort = null;
+});
+
+watch(
+  () => final.value,
+  () => {
+    cardCache.value = {};
+  },
+);
+
+watch(
+  () => final.value?.squad?.rows,
+  (rows) => {
+    if (!rows || rows.length === 0) {
+      selectedSlot.value = null;
+      return;
+    }
+    const preferred = rows.find((r) => r.slot === 'ST') ?? rows[rows.length - 1] ?? rows[0];
+    selectedSlot.value = preferred?.slot ?? null;
+  },
+  { immediate: true },
+);
+
+const selectedPlayer = computed<(SquadRow | SquadRowV2) | null>(() => {
+  const rows = final.value?.squad?.rows;
+  if (!rows || !showSquad.value) return null;
+  return rows.find((r) => r.slot === selectedSlot.value) ?? rows[0] ?? null;
+});
+
+watch(
+  [selectedPlayer, () => props.fetchCard],
+  async ([player, fetcher]) => {
+    cardAbort?.abort();
+    cardAbort = null;
+    const gen = ++cardGen;
+    if (!player) {
+      cardState.value = { kind: 'idle' };
+      return;
+    }
+    const key = `${player.spid}:${player.reinforce_level}`;
+    const cached = cardCache.value[key];
+    if (cached) {
+      cardState.value = { kind: 'ok', key, card: cached };
+      return;
+    }
+    if (!fetcher) {
+      cardState.value = { kind: 'idle' };
+      return;
+    }
+    cardState.value = { kind: 'loading', key };
+    const controller = new AbortController();
+    cardAbort = controller;
+    try {
+      const res = await fetcher(player.spid, player.reinforce_level, controller.signal);
+      if (gen !== cardGen || controller.signal.aborted) return;
+      if (res.kind === 'ok') {
+        cardCache.value = { ...cardCache.value, [key]: res.card };
+        cardState.value = { kind: 'ok', key, card: res.card };
+      } else if (res.kind === 'error') {
+        cardState.value = { kind: 'error', key, message: res.message };
+      } else if (res.kind === 'unreachable') {
+        cardState.value = { kind: 'error', key, message: '서버에 연결하지 못해 선수 상세를 불러오지 못했습니다.' };
+      } else {
+        cardState.value = { kind: 'error', key, message: res.detail };
+      }
+    } catch (error) {
+      if (gen !== cardGen || controller.signal.aborted) return;
+      cardState.value = {
+        kind: 'error',
+        key,
+        message: error instanceof Error ? error.message : '선수 상세 조회 중 오류가 발생했습니다.',
+      };
+    }
+  },
+  { immediate: true },
+);
+
+const activeCard = computed<CardDetail | null>(() => {
+  if (cardState.value.kind !== 'ok' || !selectedPlayer.value) return null;
+  const key = `${selectedPlayer.value.spid}:${selectedPlayer.value.reinforce_level}`;
+  return cardState.value.key === key ? cardState.value.card : null;
+});
+
+const cardSeasons = computed<Record<string, string | null>>(() => {
+  const out: Record<string, string | null> = {};
+  for (const [k, card] of Object.entries(cardCache.value)) {
+    out[k] = card.season;
+  }
+  return out;
+});
+
+const cardPositionOvrs = computed<{ pos: string; ovr: number }[]>(() => {
+  const card = activeCard.value;
+  if (!card) return [];
+  const seen = new Set<string>();
+  const out: { pos: string; ovr: number }[] = [];
+  for (const pos of card.positions) {
+    const ovr = card.position_ovr[pos];
+    if (typeof ovr === 'number') {
+      seen.add(pos);
+      out.push({ pos, ovr });
+    }
+  }
+  for (const [pos, ovr] of Object.entries(card.position_ovr)) {
+    if (!seen.has(pos)) out.push({ pos, ovr });
+  }
+  return out;
+});
+
+const cardStatGroups = computed<{ group: StatGroup | '기타 능력치'; items: { key: string; label: string; value: number }[] }[]>(() => {
+  const card = activeCard.value;
+  if (!card) return [];
+  const groupsOrder: StatGroup[] = ['공격 · 패스', '스피드 · 피지컬', '수비', 'GK'];
+  const knownKeys = new Set<string>();
+  const result: { group: StatGroup | '기타 능력치'; items: { key: string; label: string; value: number }[] }[] = [];
+  for (const group of groupsOrder) {
+    const items: { key: string; label: string; value: number }[] = [];
+    for (const spec of CARD_STAT_SPECS) {
+      if (spec.group !== group) continue;
+      knownKeys.add(spec.key);
+      if (Object.prototype.hasOwnProperty.call(card.stats, spec.key)) {
+        items.push({ key: spec.key, label: spec.label, value: card.stats[spec.key]! });
+      }
+    }
+    if (items.length > 0) result.push({ group, items });
+  }
+  const extra: { key: string; label: string; value: number }[] = [];
+  for (const [key, value] of Object.entries(card.stats)) {
+    if (!knownKeys.has(key)) extra.push({ key, label: key, value });
+  }
+  if (extra.length > 0) result.push({ group: '기타 능력치', items: extra });
+  return result;
+});
+
+const activeCardStatCount = computed(() => (activeCard.value ? Object.keys(activeCard.value.stats).length : 0));
+
+function footDisplay(card: CardDetail): string {
+  if (card.left_foot === null && card.right_foot === null) return '미상';
+  return `L${card.left_foot ?? '-'} / R${card.right_foot ?? '-'}`;
+}
+
+function selectPlayer(slot: string): void {
+  selectedSlot.value = slot;
+}
+
+function barPercent(value: number, max: number): number {
+  if (max <= 0 || value <= 0) return 0;
+  return Math.min(100, Math.round((value / max) * 100));
+}
+
+function selectedScoreUnits(row: SquadRow | SquadRowV2): number | null {
+  return 'score_units' in row && typeof row.score_units === 'number' ? row.score_units : null;
+}
+
+function selectedScoreText(row: SquadRow | SquadRowV2): string | null {
+  return 'score' in row && typeof row.score === 'string' ? row.score : null;
+}
+
 function stageValue(stage: ObjectiveStage): string {
   if (stage.value === null) return '—';
   return stage.name === 'multi_factor' ? `${scoreText(stage.value)}점` : String(stage.value);
@@ -170,11 +366,17 @@ const header = computed<{ title: string; note: string | null; tone: Tone; detail
       if (isFinalV2(o.result) && o.result.objective.id === MULTI_FACTOR && MULTI_NOTE[o.result.status]) {
         return { ...copy, note: MULTI_NOTE[o.result.status]! };
       }
+      if (isFinalV2(o.result) && o.result.objective.id === STAT_SCORE && STAT_NOTE[o.result.status]) {
+        return { ...copy, note: STAT_NOTE[o.result.status]! };
+      }
       if (o.result.data_mode === 'observed' && o.result.status === 'optimal') {
         return { ...copy, note: '관측 자료와 조건에서 OVR 합이 가장 높은 조합입니다. 실제 경기 성능을 보장하지 않습니다.' };
       }
       if (o.result.data_mode === 'observed' && o.result.status === 'infeasible') {
-        return { ...copy, note: '보유한 관측 자료 기준의 결과입니다. 수집하지 않은 클럽이나 누락된 자료가 있을 수 있으며, 게임 전체에서 불가능하다는 뜻은 아닙니다.' };
+        return {
+          ...copy,
+          note: '보유한 관측 자료 기준의 결과입니다. 수집하지 않은 클럽이나 누락된 자료가 있을 수 있으며, 게임 전체에서 불가능하다는 뜻은 아닙니다.',
+        };
       }
       return copy;
     case 'server_error':
@@ -219,27 +421,31 @@ function versionText(v: Record<string, string>): string {
 
 <template>
   <section class="result" :data-tone="header.tone" aria-live="polite" data-testid="result">
-    <h2 class="headline" data-testid="result-title">{{ header.title }}</h2>
-    <p v-if="header.note" class="note">{{ header.note }}</p>
-    <p v-if="header.detail" class="detail">{{ header.detail }}</p>
+    <header class="report-header">
+      <div class="report-title-row">
+        <h2 class="headline" data-testid="result-title">{{ header.title }}</h2>
+        <span v-if="final && !expired" class="mode-tag" data-testid="result-data-mode">
+          {{ final.data_mode === 'observed' ? '넥슨 데이터센터 관측 자료 · 참고가격' : '합성 가상 리그 자료 · 가상 선수' }}
+        </span>
+      </div>
+      <p v-if="header.note" class="note">{{ header.note }}</p>
+      <p v-if="header.detail" class="detail mono">{{ header.detail }}</p>
+    </header>
 
     <template v-if="final && !expired">
-      <p class="note" data-testid="result-data-mode">
-        {{ final.data_mode === 'observed' ? '넥슨 데이터센터 관측 자료 · 가격은 참고가격이며 거래를 보장하지 않습니다.' : '합성 가상 리그 자료 · 선수 이름과 수치는 실제와 무관합니다.' }}
-      </p>
-      <div v-if="v2" class="objective" data-testid="result-objective">
-        <p>
-          <span class="label">추천 방식</span>
-          <template v-if="multi">
-            필드 우선·GK 단계·다요소 보조 <span class="badge">실험</span>
-          </template>
-          <template v-else>기존 OVR</template>
-        </p>
-        <p v-if="v2.objective.policy" class="policy" data-testid="result-policy">
-          정책 {{ v2.objective.policy.policy_id }}
-          <span class="quiet" :title="v2.objective.policy.version">{{ v2.objective.policy.version.slice(0, 12) }}</span>
-        </p>
+      <div v-if="v2" class="objective-line" data-testid="result-objective">
+        <span class="obj-item">
+          <strong>{{ objectiveCopy.name }}</strong>
+          <span v-if="scored" class="badge">실험</span>
+        </span>
+        <span v-if="scored && v2.squad?.total_score" class="mono score-badge">
+          {{ objectiveCopy.totalName }} <strong data-testid="summary-score">{{ v2.squad.total_score }}</strong>
+        </span>
+        <span v-if="v2.objective.policy" class="obj-policy mono" data-testid="result-policy">
+          {{ objectiveCopy.policyName }} {{ v2.objective.policy.policy_id }} ({{ v2.objective.policy.version.slice(0, 12) }})
+        </span>
       </div>
+
       <ul v-if="final.issues.length" class="issues" data-testid="issues">
         <li v-for="(issue, i) in final.issues" :key="i">
           <span class="issue-field">{{ FIELD_LABELS[issue.field] ?? issue.field }}</span>
@@ -247,81 +453,185 @@ function versionText(v: Record<string, string>): string {
         </li>
       </ul>
 
-      <div v-if="final.status === 'needs_clarification'" class="supported">
+      <div v-if="final.status === 'needs_clarification'" class="supported-line">
         <p>지원 클럽: {{ final.supported.clubs.join(', ') }}</p>
         <p>지원 포메이션: {{ final.supported.formations.join(', ') }}</p>
         <p>추천 강화: {{ final.supported.reinforcements.map((l) => `${l}강`).join(', ') }}</p>
       </div>
 
+      <!-- 넓은 전술 보드 (좌) + 통합 다크 스카우팅 인스펙터 (우) -->
       <div v-if="showSquad && final.squad && final.conditions" class="squad-layout">
-        <FormationPitch class="pitch-col" :formation="final.conditions.formation" :rows="final.squad.rows" />
-        <div class="facts">
-          <dl class="summary">
-            <div>
-              <dt>총 가격</dt>
-              <dd data-testid="summary-price">
-                {{ koreanUnits(final.squad.total_price) }} BP
-                <span class="exact">{{ groupDigits(final.squad.total_price) }}</span>
-              </dd>
+        <FormationPitch
+          class="pitch-col"
+          :formation="final.conditions.formation"
+          :rows="final.squad.rows"
+          :selected-slot="selectedSlot"
+          :show-score="scored"
+          :card-seasons="cardSeasons"
+          @select="selectPlayer"
+        />
+
+        <aside class="inspector-panel">
+          <section v-if="selectedPlayer" class="drawer" data-testid="scouting-drawer" aria-label="선택 선수 스카우팅 상세">
+            <div class="drawer-head">
+              <div class="drawer-title">
+                <span class="slot-pill display-num">{{ selectedPlayer.slot }}</span>
+                <span v-if="activeCard?.season" class="season-pill mono" data-testid="card-season">{{ activeCard.season }}</span>
+                <h3 class="player-name">{{ selectedPlayer.name }}</h3>
+                <span class="grade-tag" :data-tier="selectedPlayer.reinforce_level >= 8 ? 'platinum' : 'gold'">
+                  +{{ selectedPlayer.reinforce_level }}
+                </span>
+              </div>
+              <span class="mono ids">spid {{ selectedPlayer.spid }} · id {{ selectedPlayer.person_id }}</span>
             </div>
-            <div>
-              <dt>총 급여</dt>
-              <dd>{{ groupDigits(final.squad.total_salary) }}</dd>
+
+            <div class="stat-bars">
+              <div class="stat-row">
+                <span class="stat-name">포지션 OVR</span>
+                <span class="stat-track"><span class="stat-fill" :style="{ width: `${barPercent(selectedPlayer.raw_ovr, 150)}%` }" /></span>
+                <span class="stat-val display-num">{{ selectedPlayer.raw_ovr }}</span>
+              </div>
+              <div class="stat-row">
+                <span class="stat-name">성능 (OVR/2)</span>
+                <span class="stat-track"><span class="stat-fill" :style="{ width: `${barPercent(selectedPlayer.performance, 75)}%` }" /></span>
+                <span class="stat-val mono">{{ formatScore(selectedPlayer.performance) }}</span>
+              </div>
+              <div v-if="scored && selectedScoreText(selectedPlayer)" class="stat-row">
+                <span class="stat-name">{{ objectiveCopy.scoreName }}</span>
+                <span class="stat-track">
+                  <span
+                    class="stat-fill gold"
+                    :style="{ width: `${barPercent(selectedScoreUnits(selectedPlayer) ?? 0, scoreBarMax)}%` }"
+                  />
+                </span>
+                <span class="stat-val mono">{{ selectedScoreText(selectedPlayer) }}</span>
+              </div>
             </div>
-            <div>
-              <dt>OVR 합</dt>
-              <dd data-testid="summary-ovr">{{ final.squad.total_ovr }}</dd>
+
+            <dl class="drawer-meta">
+              <div>
+                <dt>급여</dt>
+                <dd class="mono">{{ groupDigits(activeCard?.salary ?? selectedPlayer.salary) }}</dd>
+              </div>
+              <div>
+                <dt>가격</dt>
+                <dd class="mono">{{ koreanUnits(selectedPlayer.price) }} BP ({{ groupDigits(selectedPlayer.price) }})</dd>
+              </div>
+              <div>
+                <dt>배치 · 클럽</dt>
+                <dd>{{ placementLabel(selectedPlayer.placement_type, '기본 포지션') }} · {{ final.conditions.team_color }}</dd>
+              </div>
+              <template v-if="activeCard">
+                <div>
+                  <dt>시즌</dt>
+                  <dd class="mono" data-testid="card-season-meta">{{ activeCard.season ?? '시즌 미상' }}</dd>
+                </div>
+                <div>
+                  <dt>양발</dt>
+                  <dd class="mono" data-testid="card-feet">{{ footDisplay(activeCard) }}</dd>
+                </div>
+              </template>
+              <div v-if="observedAt || final.snapshot || activeCard">
+                <dt>기준 시각</dt>
+                <dd class="mono">
+                  <template v-if="activeCard">카드 관측 {{ formatTime(activeCard.observed_at) }}</template>
+                  <template v-else-if="observedAt">시세 관측 {{ formatTime(observedAt) }}<template v-if="final.snapshot"> · </template></template>
+                  <template v-if="!activeCard && final.snapshot">요청 {{ formatTime(final.snapshot.t0) }}</template>
+                </dd>
+              </div>
+            </dl>
+
+            <div v-if="cardState.kind === 'loading'" class="card-status mono" data-testid="card-loading">
+              세부 능력치를 불러오는 중입니다…
             </div>
-            <div v-if="v2?.squad" class="split">
-              <dt>필드 OVR · GK OVR</dt>
-              <dd data-testid="summary-ovr-split">{{ v2.squad.outfield_ovr }} · {{ v2.squad.gk_ovr }}</dd>
+            <div v-else-if="cardState.kind === 'error'" class="card-error" data-testid="card-error" role="status">
+              {{ cardState.message }}
             </div>
-            <div v-if="multi && v2?.squad?.total_score">
-              <dt>다요소 점수 합 (실험)</dt>
-              <dd data-testid="summary-score">{{ v2.squad.total_score }}</dd>
+            <div v-else-if="activeCard" class="card-detail" data-testid="card-detail">
+              <div v-if="cardPositionOvrs.length" class="pos-ovrs" aria-label="포지션별 OVR">
+                <span v-for="item in cardPositionOvrs" :key="item.pos" class="pos-ovr-chip mono">
+                  <strong>{{ item.pos }}</strong> {{ item.ovr }}
+                </span>
+              </div>
+
+              <div v-if="cardStatGroups.length" class="detail-groups">
+                <div v-for="grp in cardStatGroups" :key="grp.group" class="stat-group">
+                  <h4 class="group-title">{{ grp.group }}</h4>
+                  <ul class="stat-grid">
+                    <li v-for="stat in grp.items" :key="stat.key" class="stat-item" :data-stat="stat.key">
+                      <span class="s-label">{{ stat.label }}</span>
+                      <span class="stat-track compact">
+                        <span class="stat-fill" :style="{ width: `${barPercent(stat.value, 160)}%` }" />
+                      </span>
+                      <span class="s-val mono">{{ stat.value }}</span>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+              <p v-else class="drawer-honesty">표시할 세부 능력치가 현재 카드 응답에 없습니다.</p>
+              <p v-if="activeCardStatCount > 0 && activeCardStatCount < CARD_STAT_SPECS.length" class="drawer-honesty">
+                강화 증분이 관측되지 않은 일부 능력치는 제외되었습니다.
+              </p>
             </div>
-          </dl>
-          <dl class="conditions">
+            <p v-else-if="!props.fetchCard" class="drawer-honesty">
+              세부 능력치 조회는 연결된 스튜디오에서 선수를 선택하면 불러옵니다.
+            </p>
+          </section>
+
+          <dl class="conditions-list">
             <div v-for="line in conditionLines(final.conditions)" :key="line.label">
               <dt>{{ line.label }}</dt>
-              <dd :title="line.exact ?? undefined">{{ line.value }}</dd>
+              <dd class="mono" :title="line.exact ?? undefined">{{ line.value }}</dd>
             </div>
           </dl>
-        </div>
+
+          <section v-if="v2 && v2.objective.stages.length" class="stages" data-testid="stages">
+            <h3 class="data-label">CP-SAT STAGES</h3>
+            <ol>
+              <li v-for="stage in v2.objective.stages" :key="stage.name" :data-stage="stage.name" :data-status="stage.status">
+                <span class="stage-name">{{ STAGE_LABELS[stage.name] }}</span>
+                <span class="stage-status">{{ STAGE_STATUS[stage.status] }}</span>
+                <span class="stage-value mono">{{ stageValue(stage) }}</span>
+              </li>
+            </ol>
+          </section>
+
+          <div v-if="final.answer" class="answer">
+            <p data-testid="answer">{{ final.answer }}</p>
+            <p class="source">
+              {{ final.narration_source === 'llm_checked' ? '언어 모델이 쓰고 표의 수치와 대조한 설명입니다.' : '정해진 문장 틀로 만든 설명입니다.' }}
+            </p>
+          </div>
+        </aside>
       </div>
 
-      <dl v-else-if="final.conditions" class="conditions inline">
-        <div v-for="line in conditionLines(final.conditions)" :key="line.label">
-          <dt>{{ line.label }}</dt>
-          <dd>{{ line.value }}</dd>
+      <template v-else>
+        <dl v-if="final.conditions" class="conditions-list inline">
+          <div v-for="line in conditionLines(final.conditions)" :key="line.label">
+            <dt>{{ line.label }}</dt>
+            <dd class="mono">{{ line.value }}</dd>
+          </div>
+        </dl>
+        <div v-if="final.answer" class="answer">
+          <p data-testid="answer">{{ final.answer }}</p>
+          <p class="source">
+            {{ final.narration_source === 'llm_checked' ? '언어 모델이 쓰고 표의 수치와 대조한 설명입니다.' : '정해진 문장 틀로 만든 설명입니다.' }}
+          </p>
         </div>
-      </dl>
+      </template>
 
-      <section v-if="showSquad && v2 && v2.objective.stages.length" class="stages" data-testid="stages">
-        <h3>단계 요약</h3>
-        <ol>
-          <li v-for="stage in v2.objective.stages" :key="stage.name" :data-stage="stage.name" :data-status="stage.status">
-            <span class="stage-name">{{ STAGE_LABELS[stage.name] }}</span>
-            <span class="stage-status">{{ STAGE_STATUS[stage.status] }}</span>
-            <span class="stage-value">{{ stageValue(stage) }}</span>
-          </li>
-        </ol>
-        <p class="quiet">단계 값은 그 단계에서 확인한 목표값입니다. 다음 단계의 허용폭 때문에 최종 표의 합과 다를 수 있습니다.</p>
-      </section>
+      <SquadTable
+        v-if="showSquad && final.squad"
+        :squad="final.squad"
+        :scores="scored"
+        :score-label="multi ? 'SCORE (EXP)' : 'STAT SCORE (EXP)'"
+        :selected-slot="selectedSlot"
+        @select="selectPlayer"
+      />
 
-      <SquadTable v-if="showSquad && final.squad" :squad="final.squad" :scores="multi" />
-
-      <div v-if="final.answer" class="answer">
-        <h3>설명</h3>
-        <p data-testid="answer">{{ final.answer }}</p>
-        <p class="source">
-          {{ final.narration_source === 'llm_checked' ? '언어 모델이 쓰고 표의 수치와 대조한 설명입니다.' : '정해진 문장 틀로 만든 설명입니다.' }}
-        </p>
-      </div>
-
-      <footer class="provenance">
+      <footer class="provenance mono">
         <p v-if="final.snapshot">
-          요청 기준 {{ formatTime(final.snapshot.t0) }}<template v-if="final.snapshot.valid_until">, 유효 기한 {{ formatTime(final.snapshot.valid_until) }}</template>
+          요청 기준 {{ formatTime(final.snapshot.t0) }}<template v-if="final.snapshot.valid_until"> · 유효 기한 {{ formatTime(final.snapshot.valid_until) }}</template>
         </p>
         <p>적용 버전: {{ versionText(final.versions) }}</p>
       </footer>
@@ -331,194 +641,462 @@ function versionText(v: Record<string, string>): string {
 
 <style scoped>
 .result {
-  --tone: var(--info);
+  --tone: var(--status-info);
   display: grid;
   gap: 1rem;
 }
+
 .result[data-tone='ok'] {
-  --tone: var(--ok);
+  --tone: var(--status-verified);
 }
+
 .result[data-tone='warn'] {
-  --tone: var(--warn);
+  --tone: var(--status-warn);
 }
+
 .result[data-tone='bad'] {
-  --tone: var(--bad);
+  --tone: var(--status-alert);
 }
+
+.report-header {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.75rem 1rem;
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.report-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
 .headline {
-  font-size: var(--step-2);
+  font-size: var(--step-1);
   line-height: 1.3;
   font-weight: 700;
   color: var(--tone);
-  max-width: 30ch;
   text-wrap: balance;
 }
-.note {
-  color: var(--ink-2);
-  max-width: 60ch;
-  margin-top: -0.5rem;
+
+.mode-tag {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
 }
+
+.note {
+  color: var(--ink-secondary);
+  max-width: 72ch;
+  font-size: 0.8125rem;
+}
+
 .detail {
-  font-size: var(--step--1);
-  color: var(--ink-3);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
   overflow-wrap: anywhere;
 }
+
+.objective-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  font-size: 0.8125rem;
+  color: var(--ink-primary);
+}
+
+.obj-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.score-badge {
+  color: var(--status-verified);
+}
+
+.obj-policy {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  border-radius: var(--radius-sm);
+  padding: 0 0.3125rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
 .issues {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  gap: 0.5rem;
-  max-width: 60ch;
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
 }
+
 .issues li {
   display: grid;
   grid-template-columns: 6.5rem 1fr;
   gap: 1rem;
-  padding: 0.5rem 0;
-  border-top: 1px solid var(--rule);
+  padding: 0.625rem 1rem;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.8125rem;
 }
+
+.issues li:first-child {
+  border-top: 0;
+}
+
 .issue-field {
   font-weight: 700;
-  color: var(--warn);
+  color: var(--status-warn);
 }
-.supported {
-  font-size: var(--step--1);
-  color: var(--ink-2);
+
+.supported-line {
+  padding: 0.75rem 1rem;
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
 }
+
 .squad-layout {
   display: grid;
-  grid-template-columns: minmax(15rem, 22rem) 1fr;
-  gap: 2rem;
+  grid-template-columns: minmax(0, 1fr) 22rem;
+  gap: 1.25rem;
   align-items: start;
 }
-.facts {
+
+.inspector-panel {
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 1rem;
   display: grid;
-  gap: 1.5rem;
+  gap: 1rem;
+  min-width: 0;
 }
-.summary {
-  margin: 0;
+
+.drawer {
   display: grid;
   gap: 0.75rem;
 }
-.summary dt {
-  font-size: var(--step--1);
-  color: var(--ink-3);
+
+.drawer-head {
+  display: grid;
+  gap: 0.25rem;
+  padding-bottom: 0.625rem;
+  border-bottom: 1px solid var(--border-subtle);
 }
-.summary dd {
-  margin: 0;
-  font-size: var(--step-2);
+
+.drawer-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.slot-pill {
+  padding: 0.125rem 0.4375rem;
+  background: var(--accent-emerald);
+  color: var(--accent-emerald-ink);
+  border-radius: var(--radius-sm);
+  font-size: 0.8125rem;
   font-weight: 700;
-  line-height: 1.25;
+}
+
+.player-name {
+  font-size: 1.0625rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.ids {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.stat-bars {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.stat-row {
+  display: grid;
+  grid-template-columns: 5.5rem 1fr 3rem;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+}
+
+.stat-name {
+  color: var(--ink-muted);
+}
+
+.stat-track {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.stat-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent-emerald);
+}
+
+.stat-fill.gold {
+  background: var(--grade-gold);
+}
+
+.stat-val {
+  text-align: right;
+  font-weight: 700;
+  font-size: 0.875rem;
+  color: var(--ink-primary);
+}
+
+.drawer-meta {
+  margin: 0;
+  display: grid;
+  gap: 0.375rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
+}
+
+.drawer-meta div {
+  display: grid;
+  grid-template-columns: 4.5rem 1fr;
+  gap: 0.5rem;
+}
+
+.drawer-meta dt {
+  color: var(--ink-muted);
+}
+
+.drawer-meta dd {
+  margin: 0;
+  color: var(--ink-secondary);
   overflow-wrap: anywhere;
 }
-.exact {
-  display: block;
-  font-size: var(--step--1);
-  font-weight: 400;
-  color: var(--ink-3);
+
+.drawer-honesty {
+  font-size: 0.6875rem;
+  color: var(--ink-muted);
 }
-.conditions {
+
+.season-pill {
+  padding: 0.125rem 0.375rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+.card-status {
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.card-error {
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--radius-sm);
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  font-size: 0.75rem;
+  color: var(--status-alert);
+}
+
+.card-detail {
+  display: grid;
+  gap: 0.625rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pos-ovrs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.pos-ovr-chip {
+  padding: 0.125rem 0.4375rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.6875rem;
+  color: var(--ink-secondary);
+}
+
+.pos-ovr-chip strong {
+  color: var(--ink-primary);
+}
+
+.detail-groups {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.stat-group {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.group-title {
+  margin: 0;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+
+.stat-grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.stat-item {
+  display: grid;
+  grid-template-columns: 5.5rem 1fr 2.25rem;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+}
+
+.s-label {
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stat-track.compact {
+  height: 2px;
+}
+
+.s-val {
+  text-align: right;
+  font-weight: 700;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.conditions-list {
   margin: 0;
   display: grid;
   gap: 0.25rem;
-  font-size: var(--step--1);
-}
-.conditions div {
-  display: grid;
-  grid-template-columns: 5.5rem 1fr;
-  gap: 0.75rem;
-}
-.conditions dt {
-  color: var(--ink-3);
-}
-.conditions dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.conditions.inline {
-  max-width: 32rem;
-}
-.answer h3 {
-  font-size: var(--step-0);
-  margin-bottom: 0.25rem;
-}
-.answer p {
-  max-width: 62ch;
-}
-.answer .source {
-  font-size: var(--step--1);
-  color: var(--ink-3);
-  margin-top: 0.25rem;
-}
-.provenance {
-  border-top: 1px solid var(--rule);
+  font-size: 0.75rem;
   padding-top: 0.75rem;
-  font-size: 0.75rem;
-  color: var(--ink-3);
-  overflow-wrap: anywhere;
+  border-top: 1px solid var(--border-subtle);
 }
-.objective {
+
+.conditions-list div {
   display: grid;
-  gap: 0.125rem;
-  font-size: var(--step--1);
+  grid-template-columns: 4.75rem 1fr;
+  gap: 0.5rem;
 }
-.objective .label {
-  color: var(--ink-3);
-  margin-right: 0.5rem;
+
+.conditions-list dt {
+  color: var(--ink-muted);
 }
-.badge {
-  border: 1px solid var(--warn);
-  color: var(--warn);
-  border-radius: 3px;
-  padding: 0 0.3rem;
-  font-size: 0.75rem;
-  font-weight: 700;
-}
-.policy,
-.quiet {
-  color: var(--ink-3);
+
+.conditions-list dd {
+  margin: 0;
+  color: var(--ink-secondary);
   overflow-wrap: anywhere;
 }
-.summary .split dd {
-  font-size: var(--step-1);
+
+.conditions-list.inline {
+  max-width: 34rem;
 }
+
 .stages {
   display: grid;
-  gap: 0.375rem;
-  font-size: var(--step--1);
+  gap: 0.25rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
 }
-.stages h3 {
-  font-size: var(--step-0);
-}
+
 .stages ol {
   margin: 0;
   padding: 0;
   list-style: none;
   display: grid;
-  gap: 0.25rem;
-  max-width: 32rem;
+  gap: 0.125rem;
 }
+
 .stages li {
   display: grid;
-  grid-template-columns: 7rem 7rem 1fr;
+  grid-template-columns: 6.5rem 6.5rem 1fr;
   gap: 0.5rem;
-  padding: 0.25rem 0;
-  border-top: 1px solid var(--rule);
+  padding: 0.2rem 0;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
 }
+
 .stages li[data-status='incomplete'] .stage-status,
 .stages li[data-status='not_run'] .stage-status {
-  color: var(--warn);
+  color: var(--status-warn);
 }
+
 .stage-value {
   text-align: right;
-  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary);
 }
-@media (max-width: 52rem) {
+
+.answer {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.answer .source {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.provenance {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 0.25rem;
+}
+
+@media (max-width: 62rem) {
   .squad-layout {
     grid-template-columns: 1fr;
-  }
-  .pitch-col {
-    max-width: 22rem;
   }
 }
 </style>

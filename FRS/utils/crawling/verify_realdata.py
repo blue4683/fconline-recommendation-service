@@ -8,6 +8,8 @@
    요청(주소·자원·폼)·관측 시각·분할 기록·가공 파일 바이트가 같은지 본다.
 3. 독립 대조: 주 파서를 거치지 않고 원본에서 카드 ID·직접 표시 능력치를 읽어
    분할 칸의 급여 범위, 칸별 200장 미만, 카드 수, 능력치, 6~11강 파생 OVR을 대조한다.
+   능력치 목록 수집(`list_stats`)은 회차별 요청 폼, 최종 칸 재사용, 18개 능력치, 양발,
+   관측 시각을 원본 목록에서 다시 읽어 대조한다.
 
 검증은 읽기 전용이다. 실행 기록·가공 파일을 고치거나 다시 만들지 않는다.
 """
@@ -17,8 +19,10 @@ import hashlib
 import json
 import re
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+
+from bs4 import BeautifulSoup
 
 from FRS.core.reinforcement import reinforcement_delta
 from FRS.schema.models import (
@@ -35,6 +39,7 @@ from FRS.utils.crawling.realdata_catalog import (
     CATALOG_URL,
     ELIGIBILITY_BASIS,
     LIST_CAP,
+    LIST_STATS,
     MIXED_ELIGIBILITY_BASIS,
     OVR_MAX,
     OVR_MIN,
@@ -127,6 +132,44 @@ def check_intervals(state, responses):
 
 def prices_only(state):
     return state.get("mode") == "prices_only"
+
+
+# 수집기의 회차 구성·저장 이름과 따로 적어 대조한다.
+ROUND_COLUMNS = (
+    ("sprintspeed", "acceleration", "strength", "stamina"),
+    ("finishing", "composure", "shortpassing", "crossing"),
+    ("dribbling", "agility", "interceptions", "standingtackle"),
+    ("marking", "headingaccuracy", "jumping", "gkreflexes"),
+    ("gkdiving", "gkpositioning", "sprintspeed", "stamina"),
+)
+COLUMN_NAMES = dict(
+    sprintspeed="speed",
+    acceleration="accelartion",
+    strength="struggle",
+    stamina="stamina",
+    finishing="goal_determination",
+    composure="composure",
+    shortpassing="short_pass",
+    crossing="cross",
+    dribbling="dribble",
+    agility="agility",
+    interceptions="intercept",
+    standingtackle="tackle",
+    marking="man-to-man_defense",
+    headingaccuracy="header",
+    jumping="jump",
+    gkreflexes="gk_reaction_speed",
+    gkdiving="gk_diving",
+    gkpositioning="gk_positioning",
+)
+
+
+def list_stats(state):
+    return state.get("mode") == LIST_STATS
+
+
+def _columns(form):
+    return tuple(form.get(f"strSkill{i}") for i in range(1, 5))
 
 
 def expected_files(state):
@@ -282,6 +325,7 @@ def replay(
             allow_empty_cells=allow_empty_cells,
             prices_only=prices_only(state),
             split_ovr=state.get("split_ovr", False),
+            list_stats=list_stats(state),
             clock=clock,
             timing_version=timing_version(state),
         )
@@ -319,6 +363,17 @@ def replay(
                 _canonical(replayed[key]) == _canonical(report.get(key, 0)),
                 f"재생한 보고서의 {key}가 다릅니다",
             )
+        if list_stats(state):
+            require(
+                run.state.get("later_price_changes")
+                == state.get("later_price_changes"),
+                "재생한 later_price_changes가 다릅니다",
+            )
+            for key in ("mode", "list_stat_names", "later_price_changes"):
+                require(
+                    _canonical(replayed.get(key)) == _canonical(report.get(key)),
+                    f"재생한 보고서의 {key}가 다릅니다",
+                )
         for name in expected_files(state):
             require(
                 (root / "processed" / state["run_id"] / f"{name}.jsonl").read_bytes()
@@ -396,6 +451,7 @@ def check_independently(
     catalog = set()
     memberships = set()  # (클럽 이름, spid). 여러 클럽 경력 카드는 클럽마다 하나씩
     abilities = []
+    leaf_requests = []  # 최종 칸의 (요청 기록, 원본)
     lists = [e for e in state["responses"] if e["resource"] == "player_list"]
     # 포지션 칸이 아니면 폼의 포지션 값은 저장된 템플릿 값 그대로다.
     blank = lists[0]["form"].get(position_field) if position_field else None
@@ -408,6 +464,8 @@ def check_independently(
         require(entry["url"] == CATALOG_URL, "목록 주소가 다릅니다")
         if form["n1Strong"] != "5":
             continue  # 11강 급여 대조 요청. 카드 목록에 넣지 않는다.
+        if list_stats(state) and _columns(form) != ROUND_COLUMNS[0]:
+            continue  # 2~5회차는 check_list_stats가 1회차 칸과 대조한다.
         position = form.get(position_field) if position_field else None
         span = (form.get("n4OvrMin"), form.get("n4OvrMax"))
         cell = (
@@ -432,6 +490,7 @@ def check_independently(
             "200장 칸을 나누지도 잘림으로 표시하지도 않았습니다",
         )
         leaves[cell] = rows
+        leaf_requests.append((entry, body))
         catalog |= {int(spid) for spid in rows}
         memberships |= {(cell[0], int(spid)) for spid in rows}
     for club in state["clubs"]:
@@ -453,6 +512,10 @@ def check_independently(
             and report["profile_cards"] == 0,
             "목록 급여가 목록 카드와 다릅니다",
         )
+    elif list_stats(state):
+        require(not abilities, "능력치 목록 수집에 상세 요청이 있습니다")
+        require(not truncated, "잘린 칸이 있는 실행입니다")
+        check_list_stats(state, report, bodies, processed_path, leaf_requests)
     else:
         check_profiles(report, abilities, catalog, memberships, names, processed_path)
     check_memberships_and_prices(state, report, processed_path, memberships)
@@ -496,6 +559,10 @@ def check_profiles(report, abilities, catalog, memberships, names, processed_pat
             flags = {int(flag) for flag in FLAG.findall(body)}
             require(flags == nations, f"{spid}: 상세 국적이 국적 검색 조건과 다릅니다")
 
+    check_derivations(cards, processed_path)
+
+
+def check_derivations(cards, processed_path):
     derived = read_jsonl(processed_path / "reinforce_stats.jsonl", ReinforceStats)
     require(len(derived) == len(cards) * 6, "6~11강 파생 행 수가 다릅니다")
     for row in derived:
@@ -509,6 +576,155 @@ def check_profiles(report, abilities, catalog, memberships, names, processed_pat
             == {p: v + delta for p, v in card.position_ovr.items()},
             f"{row.spid}: {row.reinforce_level}강 파생이 강화 표와 다릅니다",
         )
+
+
+def _list_rows(body):
+    """주 파서 없이 목록 행의 값을 읽는다."""
+    rows = {}
+    for node in BeautifulSoup(body, "html.parser").select('[id^="area_playerunit_"]'):
+        spid = int(node["id"].rsplit("_", 1)[1])
+        require(spid not in rows, f"{spid}: 목록 행이 중복됩니다")
+
+        def shown(element):
+            return int("".join(element.find_all(string=True, recursive=False)))
+
+        stats = node.select("[data-type]")
+        feet = re.findall(
+            r"L\s*([1-5])\s*-\s*R\s*([1-5])",
+            " ".join(e.get_text(" ", strip=True) for e in node.select("div.foot")),
+        )
+        require(len(feet) == 1, f"{spid}: 양발 표시를 읽을 수 없습니다")
+        rows[spid] = dict(
+            name=node.select_one(".info_top .name").get_text(strip=True),
+            salary=int(node.select_one(".pay").get_text(strip=True)),
+            positions=[
+                (
+                    p.select_one(".txt").get_text(strip=True),
+                    shown(p.select_one(f".skillData_{spid}")),
+                )
+                for p in node.select(".info_middle .position")
+            ],
+            feet=(int(feet[0][0]), int(feet[0][1])),
+            columns=tuple(e["data-type"] for e in stats),
+            values=[shown(e) for e in stats],
+        )
+    return rows
+
+
+def check_list_stats(state, report, bodies, processed_path, leaves):
+    """회차별 요청 폼과 원본 목록 값으로 만든 카드를 대조한다."""
+    lists = [
+        (entry, body)
+        for entry, body in zip(state["responses"], bodies, strict=True)
+        if entry["form"]["n1Strong"] == "5"
+    ]
+    rounds = [
+        [item for item in lists if _columns(item[0]["form"]) == columns]
+        for columns in ROUND_COLUMNS
+    ]
+    require(
+        [item for items in rounds for item in items] == lists,
+        "회차 순서가 다르거나 알 수 없는 열을 요청했습니다",
+    )
+    first_rows = [_list_rows(body) for _, body in leaves]
+    cards = {}  # spid -> 원본에서 모은 값
+    for number, (columns, items) in enumerate(zip(ROUND_COLUMNS, rounds)):
+        if number:
+            require(
+                [_canonical(entry["form"]) for entry, _ in items]
+                == [
+                    _canonical(
+                        {
+                            **entry["form"],
+                            **{f"strSkill{i}": c for i, c in enumerate(columns, 1)},
+                        }
+                    )
+                    for entry, _ in leaves
+                ],
+                f"{number + 1}회차 요청이 1회차 최종 칸과 다릅니다",
+            )
+        for index, (entry, body) in enumerate(items if number else leaves):
+            rows = _list_rows(body)
+            require(len(rows) < LIST_CAP, "200장 응답이 있습니다")
+            require(
+                set(rows) == set(first_rows[index]), "회차마다 카드 집합이 다릅니다"
+            )
+            for spid, row in rows.items():
+                require(row["columns"] == columns, f"{spid}: 응답 열이 요청과 다릅니다")
+                identity = {k: row[k] for k in ("name", "salary", "positions", "feet")}
+                card = cards.setdefault(
+                    spid, dict(identity=identity, stats={}, entries=[])
+                )
+                require(
+                    card["identity"] == identity,
+                    f"{spid}: 급여·포지션·OVR·양발이 응답마다 다릅니다",
+                )
+                for column, value in zip(columns, row["values"], strict=True):
+                    require(
+                        card["stats"].setdefault(COLUMN_NAMES[column], value) == value,
+                        f"{spid}: {column} 값이 응답마다 다릅니다",
+                    )
+                if len(card["entries"]) == number:
+                    card["entries"].append(entry)
+    stored = {
+        c.spid: c for c in read_jsonl(processed_path / "player_card.jsonl", PlayerCard)
+    }
+    salaries = {
+        s.spid: s
+        for s in read_jsonl(processed_path / "card_salary.jsonl", CardSalary)
+        if s.reinforce_level == 5
+    }
+    require(
+        sorted(stored) == sorted(salaries) == sorted(cards)
+        and len(cards) == report["profile_cards"],
+        "선수 카드가 목록 카드와 다릅니다",
+    )
+    require(
+        set(report["list_stat_names"]) == set(COLUMN_NAMES.values()),
+        "수집한 능력치 이름 기록이 다릅니다",
+    )
+    for spid, source in cards.items():
+        card, salary = stored[spid], salaries[spid]
+        entries = source["entries"]
+        observed = ParseContext.normalize_time(
+            min(_time(e["observed_at"]) for e in entries)
+        )
+        version = hashlib.sha256(
+            "\n".join(e["sha256"] for e in entries).encode()
+        ).hexdigest()
+        require(
+            len(entries) == len(ROUND_COLUMNS)
+            and card.version == salary.version == version
+            and card.observed_at == salary.observed_at == observed
+            and card.valid_until == salary.valid_until == observed + timedelta(days=7),
+            f"{spid}: 카드 출처·관측 시각·기한이 원본과 다릅니다",
+        )
+        identity = source["identity"]
+        require(card.stats == source["stats"], f"{spid}: 능력치가 원본과 다릅니다")
+        require(
+            card.name == identity["name"]
+            and card.base_reinforce_level == 5
+            and list(card.positions) == [p for p, _ in identity["positions"]]
+            and card.position_ovr == dict(identity["positions"])
+            and (card.left_foot, card.right_foot) == identity["feet"]
+            and salary.salary == identity["salary"],
+            f"{spid}: 이름·포지션·OVR·양발·급여가 원본과 다릅니다",
+        )
+        require(
+            all(
+                value is None
+                for value in (
+                    card.height,
+                    card.weight,
+                    card.physical,
+                    card.dribble_skill,
+                    card.skills,
+                    card.used,
+                )
+            ),
+            f"{spid}: 확인하지 않은 값이 채워져 있습니다",
+        )
+    check_derivations(stored, processed_path)
 
 
 def check_memberships_and_prices(state, report, processed_path, memberships):
@@ -572,6 +788,7 @@ def verify(
         attempts=state["attempts"],
         list_requests=sum(e["resource"] == "player_list" for e in state["responses"]),
         ability_requests=sum(e["resource"] == "ability" for e in state["responses"]),
+        **({"mode": LIST_STATS} if list_stats(state) else {}),
         leaf_cells=leaves,
         catalog_cards=report["catalog_cards"],
         profile_cards=report["profile_cards"],

@@ -1,68 +1,143 @@
 <script setup lang="ts">
+import { onUnmounted, ref, watch } from 'vue';
 import type { ProgressPayload } from '../contracts/webAgentV1';
 
-/** 서버가 보낸 단계만 순서대로 보여 준다. 진행률을 만들어 내지 않는다. */
-defineProps<{
-  started: boolean;
-  steps: ProgressPayload[];
-  running: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    started: boolean;
+    steps: ProgressPayload[];
+    running: boolean;
+    startedAt?: number | null;
+    now?: () => number;
+  }>(),
+  {
+    startedAt: null,
+    now: () => Date.now(),
+  },
+);
 
-/** 백엔드가 보내는 단계 이름의 화면 표기. 모르는 단계는 받은 이름을 그대로 보인다. */
 const STAGE_LABELS: Record<string, string> = { agent: '조건·구성', render: '결과 확인' };
+
+const elapsedSeconds = ref(0);
+let timerId: ReturnType<typeof setInterval> | null = null;
+
+function updateElapsed(): void {
+  if (props.startedAt == null) {
+    elapsedSeconds.value = 0;
+    return;
+  }
+  elapsedSeconds.value = Math.max(0, Math.floor((props.now() - props.startedAt) / 1000));
+}
+
+function stopTimer(): void {
+  if (timerId !== null) {
+    clearInterval(timerId);
+    timerId = null;
+  }
+}
+
+watch(
+  [() => props.running, () => props.startedAt],
+  ([isRunning]) => {
+    stopTimer();
+    updateElapsed();
+    if (isRunning) {
+      timerId = setInterval(updateElapsed, 1000);
+    }
+  },
+  { immediate: true },
+);
+
+onUnmounted(stopTimer);
+
+function formatElapsed(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 </script>
 
 <template>
   <section class="progress" aria-label="진행 단계">
-    <h2 class="title">진행</h2>
-    <p v-if="!started && running" class="waiting">서버 응답을 기다리고 있습니다.</p>
+    <span class="title">실행 로그</span>
+    <span v-if="running" class="timer mono" data-testid="search-timer">
+      경과 {{ formatElapsed(elapsedSeconds) }} / 탐색 최대 90초
+    </span>
+    <p v-if="!started && running" class="waiting">
+      서버 응답을 기다리고 있습니다. 최적 스쿼드 탐색은 최대 90초까지 걸릴 수 있습니다.
+    </p>
     <ol v-if="steps.length" class="steps" aria-live="polite">
       <li
         v-for="(step, i) in steps"
         :key="i"
         :class="{ current: running && i === steps.length - 1 }"
       >
-        <span class="stage" :data-stage="step.stage">{{ STAGE_LABELS[step.stage] ?? step.stage }}</span>
+        <span class="stage mono" :data-stage="step.stage">{{ STAGE_LABELS[step.stage] ?? step.stage }}</span>
         <span class="message">{{ step.message }}</span>
       </li>
     </ol>
-    <p v-else-if="started" class="waiting">요청을 받았습니다.</p>
+    <p v-else-if="started" class="waiting">
+      요청을 받았습니다.{{ running ? ' 최적 조합을 탐색하고 있습니다 (최대 90초).' : '' }}
+    </p>
   </section>
 </template>
 
 <style scoped>
 .progress {
-  border-top: 1px solid var(--rule);
-  padding-top: 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: 0.75rem;
 }
+
 .title {
-  font-size: var(--step-0);
   font-weight: 700;
-  margin-bottom: 0.5rem;
+  color: var(--ink-secondary);
 }
+
+.timer {
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  color: var(--status-verified);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .waiting {
-  color: var(--ink-2);
-  font-size: var(--step--1);
+  color: var(--ink-muted);
 }
+
 .steps {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  gap: 0.375rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
 }
+
 .steps li {
-  display: grid;
-  grid-template-columns: 5.5rem 1fr;
-  gap: 0.75rem;
-  font-size: var(--step--1);
-  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--ink-muted);
 }
+
 .stage {
-  color: var(--ink-3);
+  color: var(--status-verified);
+  font-weight: 600;
 }
+
 .current .message {
-  color: var(--ink);
-  font-weight: 500;
+  color: var(--ink-primary);
+  font-weight: 600;
 }
 </style>

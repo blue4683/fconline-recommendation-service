@@ -3,6 +3,9 @@
 설계: docs/real-data-branch-design.md §4. 이 모듈은 요청 계획·분할 규칙·관측 변환·
 실행 상태를 담당한다. 네트워크 전송은 주입한 `fetch`가 맡으므로 단위 테스트는
 합성 응답만 쓴다. 기본 CLI 실행은 계획 출력이며 `--run`은 별도 승인 범위에서만 쓴다.
+
+`--list-stats`는 목록의 능력치 네 열을 바꿔 다섯 번 받고 회차끼리 대조해 선수 카드를
+만든다(능력치 상세 요청 0회). 그 밖의 목록 결과는 `PlayerCard`로 저장하지 않는다.
 """
 
 import argparse
@@ -14,17 +17,29 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from FRS.core.freshness import Resource
 from FRS.schema.models import (
     CardPrice,
     CardSalary,
     DataStatus,
+    PlayerCard,
     ReinforceStats,
     TeamColor,
 )
 from FRS.schema.scope import SUPPORTED_REINFORCEMENTS
-from FRS.utils.crawling.ability_parser import ParseContext, ParseError, parse_ability
-from FRS.utils.crawling.player_list_parser import PlayerListContext, parse_player_list
+from FRS.utils.crawling.ability_parser import (
+    ParseContext,
+    ParsedAbility,
+    ParseError,
+    parse_ability,
+)
+from FRS.utils.crawling.player_list_parser import (
+    STAT_NAMES,
+    PlayerListContext,
+    parse_player_list,
+)
 from FRS.utils.crawling.refresh_observations import (
     CATALOG_URL,
     _policy_values,
@@ -52,6 +67,19 @@ NATION_FLAG = re.compile(
     rb'<div class="nation">\s*<img src="[^"]*/smallflags/([0-9]+)\.png"'
 )
 SKILLS = ("sprintspeed", "acceleration", "strength", "stamina")
+# 능력치 수집 모드의 회차별 열. 1회차는 저장된 폼의 열이고, 5회차의 sprintspeed·stamina는
+# 1회차 값과 대조한다. 다섯 회차로 `stat_score`가 읽는 18개 능력치가 모인다.
+STAT_ROUNDS = (
+    SKILLS,
+    ("finishing", "composure", "shortpassing", "crossing"),
+    ("dribbling", "agility", "interceptions", "standingtackle"),
+    ("marking", "headingaccuracy", "jumping", "gkreflexes"),
+    ("gkdiving", "gkpositioning", "sprintspeed", "stamina"),
+)
+LIST_STAT_NAMES = tuple(
+    dict.fromkeys(STAT_NAMES[skill] for skills in STAT_ROUNDS for skill in skills)
+)
+LIST_STATS = "list_stats"
 RUN_ID_PATTERN = r"real-data-[a-z0-9]+(?:-[a-z0-9]+)*"
 # 코드의 안전 상한이다. 실행마다 승인받은 --max-attempts가 실제 상한이다.
 # 3클럽 한 실행(측정 기준 약 5,530회)을 담도록 2026-10-22 사용자 결정으로 올렸다(RD-4).
@@ -282,6 +310,18 @@ def bonus_delta(level):
     return BONUSES[level - 1] - BONUSES[4]
 
 
+def _identity(row):
+    """회차·칸이 달라도 같아야 하는 목록 값."""
+    return (
+        row.name,
+        row.salary,
+        row.primary_position,
+        row.listed_position_ovr,
+        row.left_foot,
+        row.right_foot,
+    )
+
+
 def validate_run_id(value):
     if (
         not isinstance(value, str)
@@ -326,12 +366,15 @@ class RealDataRun:
         catalog_only=False,
         prices_only=False,
         split_ovr=False,
+        list_stats=False,
         clock=_now,
         timing_version=1,
     ):
         validate_run_id(run_id)
         if catalog_only and prices_only:
             raise ValueError("측정 실행과 가격 갱신 실행은 함께 쓸 수 없습니다.")
+        if list_stats and (catalog_only or prices_only):
+            raise ValueError("능력치 목록 수집은 측정·가격 갱신과 함께 쓸 수 없습니다.")
         if type(timing_version) is not int or timing_version not in (1, 2):
             raise ValueError("지원하는 요청 시각 형식은 1 또는 2입니다.")
         self.timing_version = timing_version
@@ -348,6 +391,10 @@ class RealDataRun:
             raise ValueError(
                 "국적 검색에는 n4NationId가 있는 저장된 공식 폼이 필요합니다."
             )
+        if list_stats and any(team.kind == "nation" for team in self.teams.values()):
+            raise ValueError(
+                "국적은 상세 응답으로 확인하므로 능력치 목록 수집에서 쓸 수 없습니다."
+            )
         self.template = validate_template(template)
         self.positions = tuple(positions)
         self.position_field = position_field
@@ -357,6 +404,9 @@ class RealDataRun:
         self.catalog_only = catalog_only
         self.prices_only = prices_only
         self.split_ovr = split_ovr
+        self.list_stats = list_stats
+        self.card_stats = {}  # spid -> {저장 이름: 값}
+        self.card_entries = {}  # spid -> 회차 순서의 응답 기록
         if split_ovr:
             if not self.positions:
                 raise ValueError(
@@ -413,6 +463,8 @@ class RealDataRun:
             self.state["split_ovr"] = True
         if prices_only:
             self.state["mode"] = "prices_only"
+        if list_stats:
+            self.state["mode"] = LIST_STATS
         if timing_version == 2:
             self.state["timing_version"] = 2
         self.flush()
@@ -488,9 +540,14 @@ class RealDataRun:
                 )
             return (), entry
         try:
-            return parse_player_list(body, context), entry
+            rows = parse_player_list(body, context)
         except ParseError as error:
             raise CatalogStopped("parsing", str(error)) from None
+        if self.list_stats and any(
+            row.left_foot is None or row.right_foot is None for row in rows
+        ):
+            raise CatalogStopped("foot", "목록에서 양발 수치를 읽을 수 없습니다.")
+        return rows, entry
 
     def collect_catalog(self):
         queue = list(self.cells)
@@ -571,6 +628,13 @@ class RealDataRun:
             first = self.rows.setdefault(row.spid, row)
             if first.salary != row.salary:
                 raise CatalogStopped("conflict", "같은 카드의 급여 관측이 충돌합니다.")
+            if self.list_stats:
+                if _identity(first) != _identity(row):
+                    raise CatalogStopped(
+                        "conflict", f"{row.spid}: 칸마다 목록 값이 다릅니다."
+                    )
+                self.merge_stats(row)
+                self.card_entries.setdefault(row.spid, [entry])
             self.memberships.setdefault(
                 (row.spid, cell.club.name),
                 TeamColor(
@@ -658,6 +722,94 @@ class RealDataRun:
                     "conflict", f"{spid}: 목록과 상세 급여가 다릅니다."
                 )
             self.check_nationality(spid, body)
+            self.add_card(parsed)
+
+    def merge_stats(self, row):
+        known = self.card_stats.setdefault(row.spid, {})
+        for name, value in row.displayed_stats.items():
+            if known.setdefault(name, value) != value:
+                raise CatalogStopped(
+                    "stat_mismatch", f"{row.spid}: {name} 값이 응답마다 다릅니다."
+                )
+
+    def collect_stat_rounds(self):
+        """1회차에서 확정한 칸을 열만 바꿔 다시 받는다. 새로 분할하지 않는다."""
+        if self.truncated:
+            raise CatalogStopped(
+                "truncated", "1회차에 잘린 칸이 있어 다음 회차로 넘어가지 않습니다."
+            )
+        changed_prices = set()
+        for number, skills in enumerate(STAT_ROUNDS[1:], 2):
+            for cell, base in self.accepted:
+                form = build_form(
+                    self.template, cell, position_field=self.position_field
+                )
+                form.update({f"strSkill{i}": s for i, s in enumerate(skills, 1)})
+                rows, entry = self.list_rows(form, 5)
+                where = f"{number}회차 {cell.describe()}"
+                if len(rows) >= LIST_CAP:
+                    raise CatalogStopped("over_cap", f"{where}: {len(rows)}장입니다.")
+                if {r.spid: _identity(r) for r in rows} != {
+                    r.spid: _identity(r) for r in base
+                }:
+                    raise CatalogStopped(
+                        "round_mismatch",
+                        f"{where}: 카드·급여·포지션·OVR·양발이 1회차와 다릅니다.",
+                    )
+                for row in rows:
+                    self.merge_stats(row)
+                    used = self.card_entries[row.spid]
+                    if len(used) < number:
+                        used.append(entry)
+                    # 가격은 1회차 관측만 쓴다. 달라진 키는 건수만 남긴다.
+                    changed_prices.update(
+                        (row.spid, old.reinforce_level)
+                        for old, new in zip(
+                            self.rows[row.spid].prices, row.prices, strict=True
+                        )
+                        if old.price != new.price
+                    )
+        self.state["later_price_changes"] = len(changed_prices)
+        self.flush()
+
+    def build_list_cards(self):
+        """대조를 마친 목록 값만으로 카드를 만든다. 확인하지 않은 값은 비워 둔다."""
+        for spid, row in sorted(self.rows.items()):
+            entries = self.card_entries[spid]
+            meta = dict(
+                batch_id=self.run_id,
+                source="nexon_web",
+                # 회차 중 가장 이른 시각부터 기한을 센다.
+                observed_at=min(
+                    (e["observed_at"] for e in entries), key=datetime.fromisoformat
+                ),
+                delete_after=None,
+                spid=spid,
+                version=hashlib.sha256(
+                    "\n".join(e["sha256"] for e in entries).encode()
+                ).hexdigest(),
+                status=DataStatus.UNKNOWN,
+                valid_until=None,
+            )
+            try:
+                card = PlayerCard(
+                    **meta,
+                    season_id=spid // 1_000_000,
+                    person_id=spid % 1_000_000,
+                    name=row.name,
+                    base_reinforce_level=5,
+                    positions=tuple(row.listed_position_ovr),
+                    position_ovr=row.listed_position_ovr,
+                    stats={n: self.card_stats[spid][n] for n in LIST_STAT_NAMES},
+                    left_foot=row.left_foot,
+                    right_foot=row.right_foot,
+                )
+                salary = CardSalary(**meta, reinforce_level=5, salary=row.salary)
+                parsed = adopt_ability(
+                    ParsedAbility(card, salary, None), at=self.clock()
+                )
+            except (ParseError, ValidationError) as error:
+                raise CatalogStopped("parsing", f"{spid}: {error}") from None
             self.add_card(parsed)
 
     def check_nationality(self, spid, body):
@@ -772,6 +924,11 @@ class RealDataRun:
                 # 공급기가 읽지 않으며, 기존 완료 배치와 합친 파생 배치로만 쓴다.
                 self.save_prices()
                 self.state["status"] = PRICES_COLLECTED
+            elif self.list_stats:
+                self.collect_stat_rounds()
+                self.build_list_cards()
+                self.save()
+                self.state["status"] = "completed"
             else:
                 self.collect_abilities()
                 self.save()
@@ -812,18 +969,30 @@ class RealDataRun:
             report["timing_version"] = 2
         if self.prices_only:
             report["mode"] = "prices_only"
+        if self.list_stats:
+            report.update(
+                mode=LIST_STATS,
+                list_stat_names=list(LIST_STAT_NAMES),
+                later_price_changes=self.state.get("later_price_changes"),
+            )
         _write_json(self.processed_path / "report.json", report)
         return report
 
 
 def plan(
-    clubs, *, max_attempts=None, catalog_only=False, prices_only=False, split_ovr=False
+    clubs,
+    *,
+    max_attempts=None,
+    catalog_only=False,
+    prices_only=False,
+    split_ovr=False,
+    list_stats=False,
 ):
     cells = initial_cells(clubs)
     if catalog_only and prices_only:
         raise ValueError("측정 실행과 가격 갱신 실행은 함께 쓸 수 없습니다.")
     mode = "catalog_only" if catalog_only else "prices_only" if prices_only else "full"
-    return dict(
+    result = dict(
         scope="real_data_branch_single_run",
         mode=mode,
         eligibility_basis=eligibility_basis(c.club for c in cells),
@@ -840,6 +1009,14 @@ def plan(
         max_attempts=max_attempts,
         approval_required="exact run-id and max-attempts before --run",
     )
+    if list_stats:
+        result.update(
+            mode=LIST_STATS,
+            ability_requests=0,
+            stat_rounds=[list(skills) for skills in STAT_ROUNDS],
+            extra_list_requests="4_per_final_cell",
+        )
+    return result
 
 
 def _club(value):
@@ -941,6 +1118,11 @@ def main(argv=None):
         help="목록·급여 대조만 요청해 가격·자격·목록 급여를 남긴다. 기존 배치와 합쳐 쓴다",
     )
     parser.add_argument(
+        "--list-stats",
+        action="store_true",
+        help="목록 열을 바꿔 18개 능력치를 받는다. 능력치 상세 요청 없음",
+    )
+    parser.add_argument(
         "--split-ovr",
         action="store_true",
         help="포지션까지 나눠도 200장인 칸을 OVR 범위로 더 나눈다",
@@ -949,6 +1131,10 @@ def main(argv=None):
     teams = [*args.club, *args.nation]
     if not teams:
         parser.error("--club 또는 --nation을 하나 이상 명시해야 합니다.")
+    if args.list_stats and (args.catalog_only or args.prices_only or args.nation):
+        parser.error(
+            "--list-stats는 --catalog-only, --prices-only, --nation과 함께 쓸 수 없습니다."
+        )
     if not args.run:
         print(
             json.dumps(
@@ -958,6 +1144,7 @@ def main(argv=None):
                     catalog_only=args.catalog_only,
                     prices_only=args.prices_only,
                     split_ovr=args.split_ovr,
+                    list_stats=args.list_stats,
                 ),
                 ensure_ascii=False,
                 indent=2,
@@ -987,6 +1174,7 @@ def main(argv=None):
             catalog_only=args.catalog_only,
             prices_only=args.prices_only,
             split_ovr=args.split_ovr,
+            list_stats=args.list_stats,
             timing_version=2,
         )
         report = run.execute()

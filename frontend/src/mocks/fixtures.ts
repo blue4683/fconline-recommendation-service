@@ -3,6 +3,12 @@
  * 합계는 모의 "서버" 쪽에서 BigInt로 정확히 계산한다(브라우저 화면 로직과 분리).
  */
 import {
+  CARD_ERROR_MESSAGES,
+  CARD_STAT_SPECS,
+  SCHEMA_VERSION_CARD,
+  type CardDetail,
+} from '../contracts/agentCard';
+import {
   CONTRACT_VERSION,
   FORMATION_SLOTS,
   SUPPORTED_CLUBS,
@@ -14,10 +20,12 @@ import {
   type SquadRow,
   type Supported,
 } from '../contracts/webAgentV1';
+import type { CardFetchResult } from '../services/cards';
 import {
   CONTRACT_VERSION_V2,
   MULTI_FACTOR,
   scoreText,
+  STAT_SCORE,
   type FinalResultV2,
   type ObjectiveId,
   type ObjectivePolicy,
@@ -115,17 +123,17 @@ function squadOf(r: SquadRow[]) {
 }
 
 const NORMAL_SEEDS: RowSeed[] = [
-  { level: 7, price: '412000000000', salary: '18', ovr: 121 },
-  { level: 6, price: '238500000000', salary: '17', ovr: 118 },
-  { level: 5, price: '96400000000', salary: '15', ovr: 114 },
-  { level: 8, price: '1120000000000', salary: '21', ovr: 127 },
-  { level: 5, price: '87150000000', salary: '14', ovr: 112 },
-  { level: 6, price: '301000000000', salary: '19', ovr: 119 },
-  { level: 7, price: '655000000000', salary: '20', ovr: 124 },
-  { level: 5, price: '143800000000', salary: '16', ovr: 116 },
-  { level: 6, price: '274250000000', salary: '18', ovr: 120 },
-  { level: 8, price: '1384000000000', salary: '22', ovr: 129 },
-  { level: 7, price: '918600000000', salary: '23', ovr: 126 },
+  { level: 7, price: '340000000', salary: '25', ovr: 121 },
+  { level: 6, price: '265000000', salary: '24', ovr: 118 },
+  { level: 5, price: '180000000', salary: '23', ovr: 114 },
+  { level: 8, price: '690000000', salary: '29', ovr: 127 },
+  { level: 5, price: '145000000', salary: '22', ovr: 112 },
+  { level: 6, price: '320000000', salary: '27', ovr: 119 },
+  { level: 7, price: '540000000', salary: '28', ovr: 124 },
+  { level: 5, price: '210000000', salary: '24', ovr: 116 },
+  { level: 6, price: '290000000', salary: '26', ovr: 120 },
+  { level: 8, price: '1120000000', salary: '30', ovr: 129 },
+  { level: 7, price: '880000000', salary: '31', ovr: 126 },
 ];
 
 const HUGE_SEEDS: RowSeed[] = [
@@ -176,16 +184,16 @@ export const SCENARIOS: ScenarioInfo[] = [
 ];
 
 const LIVERPOOL: Conditions = {
-  price_cap: '6000000000000',
-  salary_cap: '310',
+  price_cap: '5000000000',
+  salary_cap: '315',
   team_color: '리버풀',
   formation: '4-2-3-1',
   allowed_reinforcements: [5, 6, 7, 8],
 };
 
 const CHELSEA: Conditions = {
-  price_cap: '5800000000000',
-  salary_cap: '310',
+  price_cap: '8000000000',
+  salary_cap: '315',
   team_color: '첼시',
   formation: '4-1-2-3',
   allowed_reinforcements: [5, 6, 7, 8],
@@ -226,7 +234,7 @@ const CLARIFY_ISSUES: ConditionIssue[] = [
 
 /**
  * 준비 단계 사유. 백엔드 투영은 code에 prepare. 접두어를 붙이고 occurrence는 null이며 원문 구간은 보내지 않는다.
- * '리버풀 4-2-3-1, 예산 6조 BP, 급여 210 이하, 5~8강으로 구성해줘'의 실제 투영 결과와 같다.
+ * '리버풀 4-2-3-1, 예산 50억 BP, 급여 210 이하, 5~8강으로 구성해줘'의 실제 투영 결과와 같다.
  */
 const FORMAT_ISSUES: ConditionIssue[] = [
   {
@@ -394,10 +402,16 @@ export const MOCK_POLICY: ObjectivePolicy = {
 /** 서버 objectives_listing의 다요소 탐색 설정과 같은 모양. 값은 계약 문서 예시와 같다. */
 const MOCK_PARAMETERS = { gk_exchange: 15, outfield_tolerance: 5, gk_tolerance: 2, search_seconds: 30.0 };
 
+export const MOCK_STAT_POLICY: ObjectivePolicy = {
+  policy_id: 'mock-stat-score',
+  version: '7a'.repeat(32),
+  status: 'experimental',
+};
+
 export type ObjectiveListingId = 'available' | 'not_configured' | 'synthetic_material' | 'policy_mismatch';
 
 export const OBJECTIVE_LISTINGS: { id: ObjectiveListingId; label: string }[] = [
-  { id: 'available', label: '두 방식 모두 사용 가능' },
+  { id: 'available', label: '모든 방식 사용 가능' },
   { id: 'not_configured', label: '다요소 정책 미설정' },
   { id: 'synthetic_material', label: '합성 자료라 다요소 불가' },
   { id: 'policy_mismatch', label: '정책 해시 불일치' },
@@ -420,6 +434,14 @@ export function objectivesResponse(id: ObjectiveListingId): { status: number; bo
           policy: available ? { ...MOCK_POLICY } : null,
           parameters: { ...MOCK_PARAMETERS },
         },
+        // 능력치 점수는 정책 파일이 필요 없어 합성 자료일 때만 막힌다.
+        {
+          id: STAT_SCORE,
+          available: id !== 'synthetic_material',
+          reason: id === 'synthetic_material' ? id : null,
+          policy: id === 'synthetic_material' ? null : { ...MOCK_STAT_POLICY },
+          parameters: null,
+        },
       ],
     },
   };
@@ -430,13 +452,21 @@ function mockScoreUnits(index: number): number {
   return 4200 + ((index * 613) % 4100);
 }
 
-function squadV2(squad: NonNullable<FinalResult['squad']>, multi: boolean): SquadV2 {
+/** 가상 능력치 점수. 100점을 넘는 범위다. */
+function mockStatScoreUnits(index: number): number {
+  return 12200 + ((index * 613) % 2600);
+}
+
+function squadV2(squad: NonNullable<FinalResult['squad']>, objective: ObjectiveId): SquadV2 {
+  const scored = objective !== 'ovr';
   const rows = squad.rows.map((row, i) => {
-    const units = multi ? mockScoreUnits(i) : null;
-    return { ...row, score_units: units, score: units === null ? null : scoreText(units) };
+    const units = !scored ? null : objective === STAT_SCORE ? mockStatScoreUnits(i) : mockScoreUnits(i);
+    // 능력치 점수 모의 결과는 첫 필드 선수를 타 포지션으로 표시한다.
+    const placement_type = objective === STAT_SCORE && i === squad.rows.findIndex((r) => r.slot !== 'GK') ? 'off_position' : row.placement_type;
+    return { ...row, placement_type, score_units: units, score: units === null ? null : scoreText(units) };
   });
   const gk = rows.find((r) => r.slot === 'GK')!.raw_ovr;
-  const total = multi ? rows.reduce((a, r) => a + r.score_units!, 0) : null;
+  const total = scored ? rows.reduce((a, r) => a + r.score_units!, 0) : null;
   return {
     ...squad,
     rows,
@@ -468,6 +498,11 @@ const MULTI_ANSWER: Partial<Record<FinalStatus, string>> = {
   feasible: `합성 가상 자료 기준으로 필드 우선·GK 단계와 실험 다요소 점수(${MOCK_POLICY.policy_id})로 조건을 만족하는 11명을 검증했지만 모든 단계의 최적성은 확인하지 못했습니다.`,
 };
 
+const STAT_ANSWER: Partial<Record<FinalStatus, string>> = {
+  optimal: '합성 가상 자료 기준으로 실험 능력치 점수를 써서 11명을 검증했고 점수 최적성을 확인했습니다.',
+  feasible: '합성 가상 자료 기준으로 실험 능력치 점수를 써서 11명을 검증했습니다. 점수 최적성은 미확인입니다.',
+};
+
 /** 시나리오의 v2 final payload. */
 export function finalForV2(id: ScenarioId, now: number, objective: ObjectiveId): FinalResultV2 | null {
   const v1 = finalFor(id, now);
@@ -477,9 +512,10 @@ export function finalForV2(id: ScenarioId, now: number, objective: ObjectiveId):
 /** v1 모의 결과에 방식·필드/GK OVR·(다요소일 때) 가상 점수와 단계를 더해 v2 payload로 만든다. */
 export function withObjective(v1: FinalResult, objective: ObjectiveId): FinalResultV2 {
   const multi = objective === MULTI_FACTOR;
-  const squad = v1.squad === null ? null : squadV2(v1.squad, multi);
+  const squad = v1.squad === null ? null : squadV2(v1.squad, objective);
   const success = v1.status === 'optimal' || v1.status === 'feasible';
-  const answer = multi && success && v1.answer !== null ? (MULTI_ANSWER[v1.status] ?? v1.answer) : v1.answer;
+  const answers = multi ? MULTI_ANSWER : objective === STAT_SCORE ? STAT_ANSWER : {};
+  const answer = success && v1.answer !== null ? (answers[v1.status] ?? v1.answer) : v1.answer;
   return {
     ...v1,
     versions: { ...v1.versions, web_contract: CONTRACT_VERSION_V2 },
@@ -488,8 +524,53 @@ export function withObjective(v1: FinalResult, objective: ObjectiveId): FinalRes
     narration_source: answer !== v1.answer ? 'template' : v1.narration_source,
     objective: {
       id: objective,
-      policy: multi ? { ...MOCK_POLICY } : null,
+      policy: multi ? { ...MOCK_POLICY } : objective === STAT_SCORE ? { ...MOCK_STAT_POLICY } : null,
       stages: multi && success && squad ? stagesFor(v1.status, squad) : [],
     },
   };
+}
+
+const MOCK_SEASONS = ['25SYN', '24VRT', '24TOTS', '23MOC'];
+const MOCK_CANDIDATE_LISTS: { idBase: number; formation: string; seeds: RowSeed[] }[] = [
+  { idBase: 1000, formation: LIVERPOOL.formation, seeds: NORMAL_SEEDS },
+  { idBase: 2000, formation: CHELSEA.formation, seeds: NORMAL_SEEDS },
+  { idBase: 9000, formation: MUNICH_HUGE.formation, seeds: HUGE_SEEDS },
+];
+
+/** 모의 스쿼드 선수의 agent-card.v1 가상 상세 응답. */
+export function mockCardFor(spid: string, level: number, now = Date.now()): CardFetchResult {
+  if (!Number.isInteger(level) || level < 5 || level > 11) {
+    return { kind: 'error', status: 422, code: 'unsupported_level', message: CARD_ERROR_MESSAGES.unsupported_level };
+  }
+  for (const cand of MOCK_CANDIDATE_LISTS) {
+    const squadRows = rows(cand.formation, cand.seeds, cand.idBase);
+    const index = squadRows.findIndex((r) => r.spid === spid);
+    if (index === -1) continue;
+    const row = squadRows[index]!;
+    const isGk = row.slot === 'GK';
+    const baseStats: Record<string, number> = {};
+    for (const [statIndex, spec] of CARD_STAT_SPECS.entries()) {
+      const gkStat = spec.group === 'GK';
+      const offset = ((index * 7 + statIndex * 3 + level) % 13) - 6;
+      const base = isGk === gkStat ? row.raw_ovr + offset : Math.max(42, row.raw_ovr - 48 + (statIndex % 9));
+      baseStats[spec.key] = Math.max(30, Math.min(160, base));
+    }
+    const card: CardDetail = {
+      schema_version: SCHEMA_VERSION_CARD,
+      spid: row.spid,
+      name: row.name,
+      season_id: 900 + (index % MOCK_SEASONS.length),
+      season: MOCK_SEASONS[index % MOCK_SEASONS.length]!,
+      reinforce_level: level,
+      positions: [row.slot],
+      position_ovr: { [row.slot]: row.raw_ovr + (level - row.reinforce_level) },
+      stats: baseStats,
+      left_foot: isGk ? 3 : 4 + (index % 2),
+      right_foot: 5,
+      salary: row.salary,
+      observed_at: new Date(now).toISOString(),
+    };
+    return { kind: 'ok', card };
+  }
+  return { kind: 'error', status: 404, code: 'card_not_found', message: CARD_ERROR_MESSAGES.card_not_found };
 }

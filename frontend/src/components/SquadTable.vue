@@ -2,12 +2,16 @@
 import type { Squad, SquadRow } from '../contracts/webAgentV1';
 import type { SquadV2 } from '../contracts/webAgentV2';
 import { formatScore, groupDigits } from '../utils/format';
+import { placementLabel } from '../utils/objective';
 
-/**
- * 서버가 확정한 행과 합계를 그대로 표시한다. 정렬·재계산하지 않는다.
- * scores는 다요소 방식 결과에서만 켠다. 점수는 서버 문자열(score·total_score)을 그대로 보인다.
- */
-const props = defineProps<{ squad: Squad | SquadV2; scores?: boolean }>();
+const props = defineProps<{
+  squad: Squad | SquadV2;
+  scores?: boolean;
+  scoreLabel?: string;
+  selectedSlot?: string | null;
+}>();
+
+const emit = defineEmits<{ select: [slot: string] }>();
 
 function rowScore(row: SquadRow): string {
   return 'score' in row && typeof row.score === 'string' ? row.score : '';
@@ -20,94 +24,179 @@ function totalScore(): string {
 </script>
 
 <template>
-  <div class="table-wrap" tabindex="0" role="region" aria-label="스쿼드 표, 좁은 화면에서는 가로로 스크롤됩니다">
-    <table>
-      <caption class="visually-hidden">검증된 스쿼드 11명</caption>
-      <thead>
-        <tr>
-          <th scope="col">자리</th>
-          <th scope="col">선수</th>
-          <th scope="col" class="num">강화</th>
-          <th scope="col" class="num">OVR</th>
-          <th scope="col" class="num">성능</th>
-          <th v-if="scores" scope="col" class="num">다요소 점수</th>
-          <th scope="col" class="num">가격 (BP)</th>
-          <th scope="col" class="num">급여</th>
-          <th scope="col">배치</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="row in squad.rows" :key="row.slot" data-testid="squad-row">
-          <th scope="row">{{ row.slot }}</th>
-          <td class="name">
-            {{ row.name }}
-            <span class="id">spid {{ row.spid }}</span>
-          </td>
-          <td class="num">{{ row.reinforce_level }}강</td>
-          <td class="num">{{ row.raw_ovr }}</td>
-          <td class="num">{{ formatScore(row.performance) }}</td>
-          <td v-if="scores" class="num" data-testid="row-score">{{ rowScore(row) }}</td>
-          <td class="num" data-testid="row-price">{{ groupDigits(row.price) }}</td>
-          <td class="num" data-testid="row-salary">{{ groupDigits(row.salary) }}</td>
-          <td>{{ row.placement_type === 'base' ? '기본' : row.placement_type }}</td>
-        </tr>
-      </tbody>
-      <tfoot>
-        <tr>
-          <th scope="row" colspan="3">합계</th>
-          <td class="num" data-testid="total-ovr">{{ squad.total_ovr }}</td>
-          <td class="num">{{ formatScore(squad.performance) }}</td>
-          <td v-if="scores" class="num" data-testid="total-score">{{ totalScore() }}</td>
-          <td class="num" data-testid="total-price">{{ groupDigits(squad.total_price) }}</td>
-          <td class="num" data-testid="total-salary">{{ groupDigits(squad.total_salary) }}</td>
-          <td />
-        </tr>
-      </tfoot>
-    </table>
+  <div class="report-table-card">
+    <div class="table-head">
+      <span class="data-label">SCOUTING ROSTER · 11 VERIFIED SLOTS</span>
+      <span class="table-hint">행을 클릭하면 위 전술 보드와 상세 인스펙터가 연동됩니다</span>
+    </div>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="스쿼드 표, 좁은 화면에서는 가로로 스크롤됩니다">
+      <table>
+        <caption class="visually-hidden">검증된 스쿼드 11명</caption>
+        <thead>
+          <tr>
+            <th scope="col" class="col-label">SLOT</th>
+            <th scope="col" class="col-label">PLAYER</th>
+            <th scope="col" class="col-label num">GRADE</th>
+            <th scope="col" class="col-label num">OVR</th>
+            <th scope="col" class="col-label num">PERF</th>
+            <th v-if="scores" scope="col" class="col-label num">{{ scoreLabel ?? 'SCORE (EXP)' }}</th>
+            <th scope="col" class="col-label num">PRICE (BP)</th>
+            <th scope="col" class="col-label num">PAY</th>
+            <th scope="col" class="col-label">ROLE</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="row in squad.rows"
+            :key="row.slot"
+            data-testid="squad-row"
+            class="roster-row"
+            :class="{ selected: selectedSlot === row.slot }"
+            @click="emit('select', row.slot)"
+          >
+            <th scope="row" class="slot-cell display-num">{{ row.slot }}</th>
+            <td class="name">
+              {{ row.name }}
+              <span class="id mono">spid {{ row.spid }}</span>
+            </td>
+            <td class="num">
+              <span class="grade-tag" :data-tier="row.reinforce_level >= 8 ? 'platinum' : 'gold'">{{ row.reinforce_level }}강</span>
+            </td>
+            <td class="num strong">{{ row.raw_ovr }}</td>
+            <td class="num">{{ formatScore(row.performance) }}</td>
+            <td v-if="scores" class="num strong" data-testid="row-score">{{ rowScore(row) }}</td>
+            <td class="num" data-testid="row-price">{{ groupDigits(row.price) }}</td>
+            <td class="num" data-testid="row-salary">{{ groupDigits(row.salary) }}</td>
+            <td class="role-cell">{{ placementLabel(row.placement_type) }}</td>
+          </tr>
+        </tbody>
+        <tfoot>
+          <tr>
+            <th scope="row" colspan="3" class="total-label">TOTAL (11)</th>
+            <td class="num" data-testid="total-ovr">{{ squad.total_ovr }}</td>
+            <td class="num">{{ formatScore(squad.performance) }}</td>
+            <td v-if="scores" class="num" data-testid="total-score">{{ totalScore() }}</td>
+            <td class="num" data-testid="total-price">{{ groupDigits(squad.total_price) }}</td>
+            <td class="num" data-testid="total-salary">{{ groupDigits(squad.total_salary) }}</td>
+            <td />
+          </tr>
+        </tfoot>
+      </table>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.report-table-card {
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.table-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.6875rem 1rem;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.table-hint {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
 .table-wrap {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
+
 table {
   width: 100%;
   border-collapse: collapse;
   font-size: var(--step--1);
   white-space: nowrap;
 }
+
 th,
 td {
-  padding: 0.5rem 0.75rem 0.5rem 0;
+  padding: 0.5625rem 0.875rem;
   text-align: left;
-  border-bottom: 1px solid var(--rule);
-  vertical-align: baseline;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
 }
-thead th {
-  color: var(--ink-3);
-  font-weight: 500;
-}
-tbody th {
+
+.col-label {
+  font-size: var(--step--2);
   font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  background: var(--bg-shell);
 }
+
+.roster-row {
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.roster-row:hover {
+  background: var(--bg-elevated);
+}
+
+.roster-row.selected {
+  background: var(--accent-emerald-dim);
+}
+
+.slot-cell {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
 .num {
   text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
+
+.strong {
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
 .name {
-  font-weight: 500;
+  font-weight: 600;
+  color: var(--ink-primary);
 }
+
 .id {
   display: block;
   font-weight: 400;
-  font-size: 0.75rem;
-  color: var(--ink-3);
+  font-size: 0.6875rem;
+  color: var(--ink-muted);
 }
+
+.role-cell {
+  color: var(--ink-muted);
+  font-size: 0.75rem;
+}
+
 tfoot th,
 tfoot td {
   border-bottom: 0;
-  border-top: 2px solid var(--ink);
+  border-top: 2px solid var(--border-strong);
+  background: var(--bg-elevated);
   font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.total-label {
+  font-size: var(--step--2);
+  letter-spacing: 0.06em;
 }
 </style>

@@ -185,7 +185,7 @@ class CandidateContext(_Frozen):
 
 
 class CandidateSet(_Frozen):
-    fixed_salary_cap: Literal[310] | None = None
+    fixed_salary_cap: Literal[315] | None = None
     original: Annotated[
         str, Field(strict=True, min_length=1, max_length=MAX_SOURCE_LENGTH)
     ]

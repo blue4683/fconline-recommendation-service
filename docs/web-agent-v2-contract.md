@@ -87,3 +87,55 @@
 
 - 웹(WEB-V2-001, PR #157)은 방식 목록·선택 UI·v2 요청/409 처리·엄격 v2 파서·점수/단계/정책 표시를 구현했다. 실제 앱을 TestClient로 호출한 합성 기록과 대조한다. 실제 서버·모델·브라우저 E2E는 아직이다.
 - 웹 제안에 따라 서버 DTO도 단계 순서·중복을 검사하고, 단계 값의 의미와 `search_seconds` 표기를 §4에 적었다.
+
+## 10. `stat_score` 실험 방식 추가 (2026-12-28)
+
+사용자 결정: 비교 평가(F2) 전에 `stat_score`를 웹·API의 "실험" 선택지로 연결한다. F2 평가는 남은 일이다. 기본 방식은 OVR 그대로이며 LLM은 방식을 고르지 않는다. 새 계약 버전을 만들지 않고 `web-agent.v2`를 확장한다. 점수·감점·후보 축소·탐색 시간은 [stat_score 문서](stat-score-objective.md)의 사양을 그대로 쓴다. MCP는 OVR만 지원하고 `web-agent.v1` 응답 bytes는 바뀌지 않는다. 이 절은 계약이며 구현·검증 결과는 따로 기록한다.
+
+### 10.1 방식 목록 `GET /objectives`
+
+`agent-objectives.v1`을 유지하고 세 번째 항목을 더한다. 순서는 `ovr`, `gk_priority_multi_factor`, `stat_score`다.
+
+```json
+{"id": "stat_score", "available": true, "reason": null,
+ "policy": {"policy_id": "stat-score", "version": "<stat_score_spec()의 objective_version>", "status": "experimental"},
+ "parameters": null}
+```
+
+| 상태 | `available` | `reason` | `policy` | HTTP |
+|---|---|---|---|---|
+| 관측 모드 | `true` | `null` | 위 값 | 200 |
+| 합성 모드 | `false` | `synthetic_material`(양발 정보 없음) | `null` | 200 |
+| 서버 준비 실패(세 방식 모두) | `false` | `agent_unavailable` | `null` | 503 |
+
+- 정책 환경 변수는 필요 없다. 다요소의 사용 가능 여부와 서로 영향을 주지 않는다.
+
+### 10.2 요청
+
+- v2 `objective`는 `ovr`·`gk_priority_multi_factor`·`stat_score` 중 하나다.
+- 사용할 수 없으면 실행 전에 HTTP 409 `{"detail": {"code": "objective_unavailable"}}`다.
+
+### 10.3 최종 응답
+
+- `objective`는 `{"id": "stat_score", "policy": {...}, "stages": []}`다. 정책 버전은 스냅샷에 기록된 `objective_version`과 대조하고 다르면 기술 오류다.
+- 점수는 기존 `score_units`·`score`·`total_score_units`·`total_score`를 다시 쓴다. 값은 엔진 결과 그대로이며 자르거나 환산하지 않는다.
+- 점수 상한은 방식별로 검사한다. 범위를 벗어나면 자르지 않고 기술 오류로 처리한다. 서버와 웹이 같은 값을 쓴다. 하한은 0이다.
+
+| 방식 | 선수당 상한 | 11명 합 상한 | 근거 |
+|---|---:|---:|---|
+| `gk_priority_multi_factor` | 10000 | 110000 | 기존 값 유지 |
+| `stat_score` | 20300 | 223300 | 능력치 스키마에 상한이 없어 OVR 계약의 상한 200을 능력치에도 적용(200×100)하고 약발 가산점 3점(300)을 더한 값과 그 11배 |
+
+- 세 단계 요약은 다요소 성공 결과에만 필수다. `stat_score`에 단계가 있으면 거부한다.
+- `squad.rows[].placement_type`은 `stat_score`에서 `off_position`(등록 계열이 아닌 필드 자리, -5점)일 수 있다.
+- 답변 문구는 실험 점수 방식임과 참고가격임을 밝히고, 사용액 최적화를 끝내지 못했으면 그 사실도 알린다. "단계별"·"다요소"라는 말은 쓰지 않는다.
+- v2 응답 스키마가 바뀌므로 `versions.projection` 값이 달라진다. OVR·다요소 응답은 버전 해시 외에는 바뀌지 않는다.
+
+### 10.4 웹
+
+- 방식 목록은 `ovr`와 `gk_priority_multi_factor`를 필수로, `stat_score`를 선택 항목으로 받는다. 모르는 ID와 중복은 거부한다. 웹을 먼저 병합해야 3개짜리 목록이 OVR 요청까지 막지 않는다.
+- 서버 목록에 있을 때만 "포지션별 능력치 점수"를 "실험" 표시와 함께 보인다. `off_position`은 "타 포지션"으로 표시한다. 단계 요약은 보이지 않는다.
+
+### 10.5 구현 결과
+
+서버·웹 구현은 병합했다(#196~#198). 검증 결과와 한계는 [stat_score 문서](stat-score-objective.md#서비스-연결과-실데이터-확인-2026-12-28)에 있다.

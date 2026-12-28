@@ -188,8 +188,14 @@ class WebFinal(WireModel):
 
 # web-agent.v2: 요청마다 고른 추천 방식과 다요소 점수를 더한다. v1 모델은 바꾸지 않는다.
 WEB_CONTRACT_V2 = "web-agent.v2"
-Objective = Literal["ovr", "gk_priority_multi_factor"]
-ScoreUnits = Annotated[int, Field(ge=0, le=10000)]
+Objective = Literal["ovr", "gk_priority_multi_factor", "stat_score"]
+# 방식별 (선수당, 11명 합) 점수 상한. 웹과 같은 값이며 넘으면 자르지 않고 거부한다.
+SCORE_LIMITS = {
+    "gk_priority_multi_factor": (10000, 110000),
+    # 능력치 상한 200(OVR 계약)×100 + 약발 가산점 300.
+    "stat_score": (20300, 223300),
+}
+ScoreUnits = Annotated[int, Field(ge=0, le=20300)]
 ScoreText = Annotated[str, Field(pattern=r"^(0|[1-9][0-9]*)\.[0-9]{2}$")]
 Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
@@ -207,7 +213,7 @@ class WebRowV2(WebRow):
         if (self.score_units is None) != (self.score is None) or (
             self.score_units is not None and self.score != _score_text(self.score_units)
         ):
-            raise ValueError("다요소 점수 표기가 정수 점수와 다릅니다.")
+            raise ValueError("점수 표기가 정수 점수와 다릅니다.")
         return self
 
 
@@ -215,7 +221,7 @@ class WebSquadV2(WebSquad):
     rows: Annotated[list[WebRowV2], Field(min_length=11, max_length=11)]
     outfield_ovr: Annotated[int, Field(ge=0, le=2000)]
     gk_ovr: Annotated[int, Field(ge=0, le=200)]
-    total_score_units: Annotated[int, Field(ge=0, le=110000)] | None
+    total_score_units: Annotated[int, Field(ge=0, le=223300)] | None
     total_score: ScoreText | None
 
     @model_validator(mode="after")
@@ -230,13 +236,13 @@ class WebSquadV2(WebSquad):
             raise ValueError("필드/GK OVR 합이 일치하지 않습니다.")
         if self.total_score_units is None:
             if any(s is not None for s in scored) or self.total_score is not None:
-                raise ValueError("OVR 방식에는 다요소 점수가 없어야 합니다.")
+                raise ValueError("OVR 방식에는 점수가 없어야 합니다.")
         elif (
             None in scored
             or sum(scored) != self.total_score_units
             or self.total_score != _score_text(self.total_score_units)
         ):
-            raise ValueError("다요소 점수 합계가 일치하지 않습니다.")
+            raise ValueError("점수 합계가 일치하지 않습니다.")
         return self
 
 
@@ -262,7 +268,9 @@ class WebObjective(WireModel):
         if self.id == "ovr" and (self.policy is not None or self.stages):
             raise ValueError("OVR 방식에는 정책·단계가 없어야 합니다.")
         if self.id != "ovr" and self.policy is None:
-            raise ValueError("다요소 방식에는 정책 출처가 필요합니다.")
+            raise ValueError("점수 방식에는 정책 출처가 필요합니다.")
+        if self.id == "stat_score" and self.stages:
+            raise ValueError("능력치 점수 방식에는 단계가 없어야 합니다.")
         return self
 
 
@@ -294,11 +302,19 @@ class WebFinalV2(WebFinal):
             }
         )
         success = self.status in ("optimal", "feasible")
-        multi_factor = self.objective.id != "ovr"
-        if self.squad is not None and multi_factor != (
+        scored = self.objective.id != "ovr"
+        multi_factor = self.objective.id == "gk_priority_multi_factor"
+        if self.squad is not None and scored != (
             self.squad.total_score_units is not None
         ):
-            raise ValueError("방식과 다요소 점수 유무가 일치하지 않습니다.")
+            raise ValueError("방식과 점수 유무가 일치하지 않습니다.")
+        if self.squad is not None and scored:
+            row_limit, total_limit = SCORE_LIMITS[self.objective.id]
+            if (
+                any(row.score_units > row_limit for row in self.squad.rows)
+                or self.squad.total_score_units > total_limit
+            ):
+                raise ValueError("방식의 점수 상한을 넘었습니다.")
         if self.objective.stages and not (success and multi_factor):
             raise ValueError("단계 요약은 다요소 성공 결과에만 있습니다.")
         if (

@@ -20,6 +20,8 @@ from FRS.agent.presentation import (
     multi_factor_presentation_spec,
     present_agent_result,
     presentation_spec,
+    stat_score_policy,
+    stat_score_presentation_spec,
 )
 from FRS.agent.quote_extraction import (
     MODEL_ISSUE_PREFIX,
@@ -36,6 +38,7 @@ from FRS.core.request_normalization import (
 )
 from FRS.core.squad_recommend.objective import GK_PRIORITY, MultiFactorObjective
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
+from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
 
 ERROR_MESSAGES = {
     "selection_provider_error": "조건 추출 모델을 사용할 수 없습니다. 잠시 후 새 요청을 보내 주세요.",
@@ -119,16 +122,22 @@ def projection_v2_spec():
         base=projection_spec()["projection_version"],
         web_contract=WEB_CONTRACT_V2,
         output=WebFinalV2.model_json_schema(),
-        objectives=["ovr", GK_PRIORITY],
+        objectives=["ovr", GK_PRIORITY, STAT_SCORE],
         multi_factor_presentation=multi_factor_presentation_spec()[
             "presentation_version"
         ],
+        stat_score_presentation=stat_score_presentation_spec()["presentation_version"],
         objective_source="service_pinned_policy_cross_checked_with_snapshot",
         expiry="data_expired_drops_squad_and_stage_summary",
     )
     return {**spec, "projection_version": hashlib.sha256(canonical(spec)).hexdigest()}
 
 
+_OBJECTIVE_IDS = {
+    type(None): "ovr",
+    MultiFactorObjective: GK_PRIORITY,
+    StatScoreObjective: STAT_SCORE,
+}
 _FINAL = {WEB_CONTRACT: WebFinal, WEB_CONTRACT_V2: WebFinalV2}
 
 
@@ -211,7 +220,7 @@ def project_result(
 ):
     """복구/모델 호출 없이 원문-준비-도메인 결과의 결합을 검사한다.
 
-    objective는 v2 요청이 고른 다요소 목적(서비스가 고정한 정책)이며 v1에서는 None이다.
+    objective는 v2 요청이 고른 점수 목적(서비스가 고정한 정책)이며 v1과 OVR은 None이다.
     """
     try:
         if data_mode not in DATA_MODES:
@@ -220,8 +229,8 @@ def project_result(
             contract == WEB_CONTRACT and objective is not None
         ):
             raise ValueError("요청 계약과 방식이 일치하지 않습니다.")
-        if objective is not None and type(objective) is not MultiFactorObjective:
-            raise ValueError("서비스가 고정한 다요소 목적이 필요합니다.")
+        if type(objective) not in _OBJECTIVE_IDS:
+            raise ValueError("서비스가 고정한 점수 목적이 필요합니다.")
         return _project(
             original,
             result,
@@ -253,25 +262,31 @@ def _final(body, snapshot, *, contract, objective, presented=None):
         final = WebFinal.model_validate(body)
         return WebOutcome("final", canonical(final.model_dump(mode="json")), snapshot)
     pinned = (presented or {}).get("objective")
+    objective_id = _OBJECTIVE_IDS[type(objective)]
     policy = None
-    if objective is not None:
+    if objective_id == STAT_SCORE:
+        policy = stat_score_policy()
+    elif objective_id == GK_PRIORITY:
         policy = dict(
             policy_id=objective.policy.policy_id,
             version=objective.policy.version,
             status=objective.policy.status,
         )
-        # 스냅샷에 고정된 정책이 서비스 정책과 다르면 결과를 쓰지 않는다.
-        if pinned is not None and pinned["policy"] != policy:
-            raise ValueError("스냅샷 정책과 서비스 정책이 다릅니다.")
-    elif pinned is not None:
-        raise ValueError("OVR 요청에 다요소 결과가 섞였습니다.")
+    if policy is None and pinned is not None:
+        raise ValueError("OVR 요청에 점수 방식 결과가 섞였습니다.")
+    # 스냅샷에 고정된 정책이 서비스 정책과 다르면 결과를 쓰지 않는다.
+    if pinned is not None and (pinned["id"], pinned["policy"]) != (
+        objective_id,
+        policy,
+    ):
+        raise ValueError("스냅샷 정책과 서비스 정책이 다릅니다.")
     body["versions"] = {
         **body["versions"],
         "web_contract": WEB_CONTRACT_V2,
         "projection": projection_v2_spec()["projection_version"],
     }
     body["objective"] = dict(
-        id="ovr" if objective is None else GK_PRIORITY,
+        id=objective_id,
         policy=policy,
         stages=[] if pinned is None else pinned["stages"],
     )
@@ -415,7 +430,7 @@ def _project(
         agent,
         clock=clock,
         data_mode=data_mode,
-        objective="ovr" if objective is None else GK_PRIORITY,
+        objective=_OBJECTIVE_IDS[type(objective)],
     ).to_dict()
     versions.update(
         selection="unused"

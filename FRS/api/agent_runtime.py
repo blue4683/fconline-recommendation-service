@@ -25,6 +25,7 @@ from FRS.agent.material import (
 from FRS.agent.mongo_material import MongoObservedMaterial
 from FRS.agent.ollama_selection import selector_spec
 from FRS.agent.ollama_transport import LOCAL_ORIGIN
+from FRS.agent.presentation import stat_score_policy
 from FRS.agent.quote_extraction import OllamaQuoteExtractor, quote_spec
 from FRS.agent.real_material import RUN_ID_PATTERN, ObservedMaterial
 from FRS.agent.rule_selection import RuleIDSelector
@@ -41,6 +42,7 @@ from FRS.core.squad_recommend.objective import (
     OUTFIELD_TOLERANCE,
     MultiFactorObjective,
 )
+from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
 from FRS.schema.models import DataStatus
 from FRS.schema.scope import ROOT
 
@@ -100,7 +102,15 @@ def load_objective(settings, data_mode):
         return None, "policy_mismatch"
 
 
-def objectives_listing(objective, reason):
+def stat_score_objective(data_mode):
+    """정책 파일 없이 고정 사양을 쓴다. (목적, 사용 불가 사유)를 반환한다."""
+    if data_mode != "observed":
+        # 합성 자료는 양발 정보를 만들지 않아 약발 보정을 계산할 수 없다.
+        return None, "synthetic_material"
+    return StatScoreObjective(), None
+
+
+def objectives_listing(objective, reason, data_mode=None):
     multi_factor = dict(
         id=GK_PRIORITY,
         available=objective is not None,
@@ -120,6 +130,11 @@ def objectives_listing(objective, reason):
             status=objective.policy.status,
         )
     ovr_reason = "agent_unavailable" if reason == "agent_unavailable" else None
+    stat, stat_reason = (
+        (None, ovr_reason)
+        if ovr_reason is not None
+        else stat_score_objective(data_mode)
+    )
     return dict(
         schema_version=OBJECTIVES_SCHEMA,
         default="ovr",
@@ -132,6 +147,13 @@ def objectives_listing(objective, reason):
                 parameters=None,
             ),
             multi_factor,
+            dict(
+                id=STAT_SCORE,
+                available=stat is not None,
+                reason=stat_reason,
+                policy=None if stat is None else stat_score_policy(),
+                parameters=None,
+            ),
         ],
     )
 
@@ -362,7 +384,15 @@ class AgentService:
         )
 
     def objectives(self):
-        return objectives_listing(self.objective, self.objective_reason)
+        return objectives_listing(self.objective, self.objective_reason, self.data_mode)
+
+    def objective_for(self, name):
+        """요청한 방식의 (목적, 사용 불가 사유). OVR은 둘 다 None이다."""
+        if name == GK_PRIORITY:
+            return self.objective, self.objective_reason
+        if name == STAT_SCORE:
+            return stat_score_objective(self.data_mode)
+        return None, None
 
     def health(self, now, *, schema=HEALTH_SCHEMA_V3):
         """기본은 v3다. v2는 모델 선택기에서 명시할 때만 만든다."""

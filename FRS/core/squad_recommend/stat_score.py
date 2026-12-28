@@ -3,6 +3,7 @@
 점수 = 자리별 가중 능력치 합 + 약발 보정 + 포지션 적합 보정이며 100배 정수로 고정한다.
 """
 
+from functools import cache
 from types import MappingProxyType
 from typing import Literal, NamedTuple
 
@@ -117,6 +118,11 @@ def stat_score_spec():
         ),
     )
     return {**spec, "objective_version": content_hash(spec)}
+
+
+@cache
+def _objective_version():
+    return stat_score_spec()["objective_version"]
 
 
 def off_position_allowed(card: PlayerCard, slot, placement_exclusion):
@@ -239,7 +245,7 @@ class StatScoreObjective(Frozen):
             score_units=scored.score_units,
             input_version=content_hash(
                 dict(
-                    objective_version=stat_score_spec()["objective_version"],
+                    objective_version=_objective_version(),
                     query=query.model_dump(mode="json"),
                     card=card.model_dump(mode="json"),
                     reinforcement=None

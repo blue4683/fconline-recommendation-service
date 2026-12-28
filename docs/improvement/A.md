@@ -43,3 +43,7 @@
 
 - `core/position_recommend/compare.py`, `diagnostics/model_input_report.py`에도 `str(relative_to(...))` 키가 있다. 테스트 실패가 없어 고치지 않았다.
 - 병합 뒤 기존 작업 폴더는 `git status`가 깨끗한지 확인한 다음 `git rm --cached -r .`와 `git reset --hard`로 줄바꿈을 맞춘다. 커밋하지 않은 변경은 사라진다.
+
+## Windows CI 첫 실행
+
+영어 로캘(cp1252) Windows에서 `python -m FRS --check-environment`의 한글 출력이 `UnicodeEncodeError`로 실패했다. `FRS/__main__.py`에서 표준 출력을 UTF-8로 설정하고 회귀 테스트를 추가했다.

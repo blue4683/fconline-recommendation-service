@@ -24,19 +24,22 @@ import {
 
 export const CONTRACT_VERSION_V2 = 'web-agent.v2';
 
-export const OBJECTIVE_IDS = ['ovr', 'gk_priority_multi_factor'] as const;
+export const OBJECTIVE_IDS = ['ovr', 'gk_priority_multi_factor', 'stat_score'] as const;
 export type ObjectiveId = (typeof OBJECTIVE_IDS)[number];
 export const DEFAULT_OBJECTIVE: ObjectiveId = 'ovr';
 export const MULTI_FACTOR: ObjectiveId = 'gk_priority_multi_factor';
+export const STAT_SCORE: ObjectiveId = 'stat_score';
 
 export const STAGE_NAMES = ['outfield_ovr', 'gk_ovr', 'multi_factor'] as const;
 export type StageName = (typeof STAGE_NAMES)[number];
 export const STAGE_STATUSES = ['optimal', 'incomplete', 'not_run'] as const;
 export type StageStatus = (typeof STAGE_STATUSES)[number];
 
-/** 선수 1명 다요소 점수 상한(1unit=0.01점)과 11명 합계 상한. 서버 DTO와 같다. */
-export const MAX_SCORE_UNITS = 10000;
-export const MAX_TOTAL_SCORE_UNITS = 110000;
+/** 방식별 선수 1명 점수 상한(1unit=0.01점)과 11명 합계 상한. 서버 DTO와 같고, 넘으면 자르지 않고 거부한다. */
+export const SCORE_LIMITS = {
+  gk_priority_multi_factor: { row: 10000, total: 110000 },
+  stat_score: { row: 20300, total: 223300 },
+} as const;
 
 export interface StreamRequestV2 {
   contract_version: typeof CONTRACT_VERSION_V2;
@@ -127,7 +130,8 @@ function parseStage(value: unknown, path: string): ObjectiveStage {
   return {
     name: oneOf(o.name, STAGE_NAMES, `${path}.name`),
     status: oneOf(o.status, STAGE_STATUSES, `${path}.status`),
-    value: scoreUnits(o.value, `${path}.value`, MAX_TOTAL_SCORE_UNITS),
+    // 단계 요약은 다요소 방식에만 있다.
+    value: scoreUnits(o.value, `${path}.value`, SCORE_LIMITS.gk_priority_multi_factor.total),
   };
 }
 
@@ -138,7 +142,8 @@ function parseObjective(value: unknown, path: string): ObjectiveResult {
   const policy = o.policy === null ? null : parsePolicy(o.policy, `${path}.policy`);
   const stages = arr(o.stages, `${path}.stages`).map((s, i) => parseStage(s, `${path}.stages[${i}]`));
   if (id === 'ovr' && (policy !== null || stages.length > 0)) fail(path, 'OVR 방식에는 정책·단계가 없어야 합니다');
-  if (id !== 'ovr' && policy === null) fail(`${path}.policy`, '다요소 방식에는 정책 출처가 필요합니다');
+  if (id !== 'ovr' && policy === null) fail(`${path}.policy`, '점수 방식에는 정책 출처가 필요합니다');
+  if (id === STAT_SCORE && stages.length > 0) fail(`${path}.stages`, '능력치 점수 방식에는 단계 요약이 없어야 합니다');
   return { id, policy, stages };
 }
 
@@ -184,13 +189,15 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
   }
   const base = parseFinal(v1Body);
   const objective = parseObjective(top.extra.objective, `${path}.objective`);
+  // OVR 방식은 점수가 없어야 하며, 있으면 아래 방식 대조에서 거부한다.
+  const limits = SCORE_LIMITS[objective.id === STAT_SCORE ? 'stat_score' : 'gk_priority_multi_factor'];
 
   let squad: SquadV2 | null = null;
   if (base.squad !== null && squadExtra !== null) {
     const sp = `${path}.squad`;
     const rows: SquadRowV2[] = base.squad.rows.map((row, i) => {
       const rp = `${sp}.rows[${i}]`;
-      const units = scoreUnits(rowExtras[i]!.score_units, `${rp}.score_units`, MAX_SCORE_UNITS);
+      const units = scoreUnits(rowExtras[i]!.score_units, `${rp}.score_units`, limits.row);
       const score = scoreString(rowExtras[i]!.score, `${rp}.score`);
       if ((units === null) !== (score === null)) fail(rp, '점수와 정수 점수는 함께 있거나 함께 없어야 합니다');
       if (units !== null && score !== scoreText(units)) fail(`${rp}.score`, '정수 점수의 정확한 두 자리 표기가 아닙니다');
@@ -198,7 +205,7 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
     });
     const outfield_ovr = int(squadExtra.outfield_ovr, `${sp}.outfield_ovr`, 0, 2000);
     const gk_ovr = int(squadExtra.gk_ovr, `${sp}.gk_ovr`, 0, 200);
-    const total_score_units = scoreUnits(squadExtra.total_score_units, `${sp}.total_score_units`, MAX_TOTAL_SCORE_UNITS);
+    const total_score_units = scoreUnits(squadExtra.total_score_units, `${sp}.total_score_units`, limits.total);
     const total_score = scoreString(squadExtra.total_score, `${sp}.total_score`);
 
     const keepers = rows.filter((r) => r.slot === 'GK');
@@ -207,9 +214,9 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
 
     const scored = rows.map((r) => r.score_units);
     if (total_score_units === null) {
-      if (scored.some((s) => s !== null) || total_score !== null) fail(sp, 'OVR 방식에는 다요소 점수가 없어야 합니다');
+      if (scored.some((s) => s !== null) || total_score !== null) fail(sp, 'OVR 방식에는 점수가 없어야 합니다');
     } else {
-      if (scored.some((s) => s === null)) fail(sp, '다요소 방식에는 모든 선수의 점수가 필요합니다');
+      if (scored.some((s) => s === null)) fail(sp, '점수 방식에는 모든 선수의 점수가 필요합니다');
       const sum = scored.reduce<bigint>((acc, s) => acc + BigInt(s!), 0n);
       if (sum !== BigInt(total_score_units)) fail(`${sp}.total_score_units`, '행 점수 합과 일치하지 않습니다');
       if (total_score !== scoreText(total_score_units)) fail(`${sp}.total_score`, '정수 합계의 정확한 두 자리 표기가 아닙니다');
@@ -218,9 +225,10 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
   }
 
   const success = base.status === 'optimal' || base.status === 'feasible';
-  const multiFactor = objective.id !== 'ovr';
-  if (squad !== null && multiFactor !== (squad.total_score_units !== null)) {
-    fail(`${path}.squad`, '방식과 다요소 점수 유무가 일치하지 않습니다');
+  const hasScore = objective.id !== 'ovr';
+  const multiFactor = objective.id === MULTI_FACTOR;
+  if (squad !== null && hasScore !== (squad.total_score_units !== null)) {
+    fail(`${path}.squad`, '방식과 점수 유무가 일치하지 않습니다');
   }
   if (objective.stages.length > 0 && !(success && multiFactor)) {
     fail(`${path}.objective.stages`, '단계 요약은 다요소 성공 결과에만 있습니다');

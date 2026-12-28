@@ -213,11 +213,11 @@ describe('parseFinalV2 — 변조 거부', () => {
 });
 
 describe('모의 v2 자료', () => {
-  it('모든 final 시나리오 × 두 방식이 v2 계약을 통과한다', () => {
+  it('모든 final 시나리오 × 세 방식이 v2 계약을 통과한다', () => {
     const ids = SCENARIOS.map((s) => s.id).filter((id) => finalForV2(id, FIXED_NOW, 'ovr') !== null);
     expect(ids.length).toBeGreaterThanOrEqual(9);
     for (const id of ids) {
-      for (const objective of ['ovr', 'gk_priority_multi_factor'] as const) {
+      for (const objective of ['ovr', 'gk_priority_multi_factor', 'stat_score'] as const) {
         expect(() => parseFinalV2(clone(finalForV2(id, FIXED_NOW, objective))), `${id}/${objective}`).not.toThrow();
       }
     }

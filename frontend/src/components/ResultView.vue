@@ -5,7 +5,9 @@ import type { Conditions, FinalStatus, SquadRow } from '../contracts/webAgentV1'
 import {
   isFinalV2,
   MULTI_FACTOR,
+  SCORE_LIMITS,
   scoreText,
+  STAT_SCORE,
   type FinalResultV2,
   type ObjectiveStage,
   type SquadRowV2,
@@ -15,6 +17,7 @@ import {
 import type { AnyFinalResult, Outcome } from '../services/agentSession';
 import type { CardFetcher } from '../services/cards';
 import { formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
+import { OBJECTIVE_COPY, placementLabel } from '../utils/objective';
 import FormationPitch from './FormationPitch.vue';
 import SquadTable from './SquadTable.vue';
 
@@ -99,6 +102,11 @@ const MULTI_NOTE: Partial<Record<FinalStatus, string>> = {
   feasible: '조건은 모두 지켰지만 일부 단계의 최적성은 제한 시간 안에 확인하지 못했습니다. 아래 단계 요약을 확인해 주세요.',
 };
 
+const STAT_NOTE: Partial<Record<FinalStatus, string>> = {
+  optimal: '실험 능력치 점수의 합이 가장 높은 조합으로 확인했습니다. 실험 점수이며 실제 경기 성능을 보장하지 않습니다.',
+  feasible: '조건은 모두 지켰지만 능력치 점수 합이 가장 높은지는 제한 시간 안에 확인하지 못했습니다.',
+};
+
 const STAGE_LABELS: Record<StageName, string> = {
   outfield_ovr: '필드 OVR 최대',
   gk_ovr: 'GK OVR',
@@ -158,6 +166,10 @@ const HTTP_COPY: Record<number, { title: string; note: string; tone: Tone }> = {
 const final = computed<AnyFinalResult | null>(() => (props.outcome.kind === 'final' ? props.outcome.result : null));
 const v2 = computed<FinalResultV2 | null>(() => (final.value && isFinalV2(final.value) ? final.value : null));
 const multi = computed(() => v2.value?.objective.id === MULTI_FACTOR);
+/** 선수 점수를 보이는 방식(OVR이 아닌 방식). */
+const scored = computed(() => v2.value !== null && v2.value.objective.id !== 'ovr');
+const objectiveCopy = computed(() => OBJECTIVE_COPY[v2.value?.objective.id ?? 'ovr']);
+const scoreBarMax = computed(() => SCORE_LIMITS[v2.value?.objective.id === STAT_SCORE ? 'stat_score' : 'gk_priority_multi_factor'].row);
 const showSquad = computed(() => final.value?.squad != null && !props.expired);
 
 const selectedSlot = ref<string | null>(null);
@@ -354,6 +366,9 @@ const header = computed<{ title: string; note: string | null; tone: Tone; detail
       if (isFinalV2(o.result) && o.result.objective.id === MULTI_FACTOR && MULTI_NOTE[o.result.status]) {
         return { ...copy, note: MULTI_NOTE[o.result.status]! };
       }
+      if (isFinalV2(o.result) && o.result.objective.id === STAT_SCORE && STAT_NOTE[o.result.status]) {
+        return { ...copy, note: STAT_NOTE[o.result.status]! };
+      }
       if (o.result.data_mode === 'observed' && o.result.status === 'optimal') {
         return { ...copy, note: '관측 자료와 조건에서 OVR 합이 가장 높은 조합입니다. 실제 경기 성능을 보장하지 않습니다.' };
       }
@@ -420,14 +435,14 @@ function versionText(v: Record<string, string>): string {
     <template v-if="final && !expired">
       <div v-if="v2" class="objective-line" data-testid="result-objective">
         <span class="obj-item">
-          <strong>{{ multi ? '필드 우선·GK 단계·다요소 보조' : '기존 OVR' }}</strong>
-          <span v-if="multi" class="badge">실험</span>
+          <strong>{{ objectiveCopy.name }}</strong>
+          <span v-if="scored" class="badge">실험</span>
         </span>
-        <span v-if="multi && v2.squad?.total_score" class="mono score-badge">
-          다요소 합 <strong data-testid="summary-score">{{ v2.squad.total_score }}</strong>
+        <span v-if="scored && v2.squad?.total_score" class="mono score-badge">
+          {{ objectiveCopy.totalName }} <strong data-testid="summary-score">{{ v2.squad.total_score }}</strong>
         </span>
         <span v-if="v2.objective.policy" class="obj-policy mono" data-testid="result-policy">
-          정책 {{ v2.objective.policy.policy_id }} ({{ v2.objective.policy.version.slice(0, 12) }})
+          {{ objectiveCopy.policyName }} {{ v2.objective.policy.policy_id }} ({{ v2.objective.policy.version.slice(0, 12) }})
         </span>
       </div>
 
@@ -451,7 +466,7 @@ function versionText(v: Record<string, string>): string {
           :formation="final.conditions.formation"
           :rows="final.squad.rows"
           :selected-slot="selectedSlot"
-          :multi-factor="multi"
+          :show-score="scored"
           :card-seasons="cardSeasons"
           @select="selectPlayer"
         />
@@ -481,12 +496,12 @@ function versionText(v: Record<string, string>): string {
                 <span class="stat-track"><span class="stat-fill" :style="{ width: `${barPercent(selectedPlayer.performance, 75)}%` }" /></span>
                 <span class="stat-val mono">{{ formatScore(selectedPlayer.performance) }}</span>
               </div>
-              <div v-if="multi && selectedScoreText(selectedPlayer)" class="stat-row">
-                <span class="stat-name">다요소 (실험)</span>
+              <div v-if="scored && selectedScoreText(selectedPlayer)" class="stat-row">
+                <span class="stat-name">{{ objectiveCopy.scoreName }}</span>
                 <span class="stat-track">
                   <span
                     class="stat-fill gold"
-                    :style="{ width: `${barPercent(selectedScoreUnits(selectedPlayer) ?? 0, 10000)}%` }"
+                    :style="{ width: `${barPercent(selectedScoreUnits(selectedPlayer) ?? 0, scoreBarMax)}%` }"
                   />
                 </span>
                 <span class="stat-val mono">{{ selectedScoreText(selectedPlayer) }}</span>
@@ -504,7 +519,7 @@ function versionText(v: Record<string, string>): string {
               </div>
               <div>
                 <dt>배치 · 클럽</dt>
-                <dd>{{ selectedPlayer.placement_type === 'base' ? '기본 포지션' : selectedPlayer.placement_type }} · {{ final.conditions.team_color }}</dd>
+                <dd>{{ placementLabel(selectedPlayer.placement_type, '기본 포지션') }} · {{ final.conditions.team_color }}</dd>
               </div>
               <template v-if="activeCard">
                 <div>
@@ -608,7 +623,8 @@ function versionText(v: Record<string, string>): string {
       <SquadTable
         v-if="showSquad && final.squad"
         :squad="final.squad"
-        :scores="multi"
+        :scores="scored"
+        :score-label="multi ? 'SCORE (EXP)' : 'STAT SCORE (EXP)'"
         :selected-slot="selectedSlot"
         @select="selectPlayer"
       />

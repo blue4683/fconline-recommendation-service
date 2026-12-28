@@ -3,12 +3,13 @@ import { computed } from 'vue';
 import { FORMATION_SLOTS, type SquadRow } from '../contracts/webAgentV1';
 import type { SquadRowV2 } from '../contracts/webAgentV2';
 import { groupDigits, koreanUnits } from '../utils/format';
+import { placementLabel } from '../utils/objective';
 
 const props = defineProps<{
   formation: string;
   rows: (SquadRow | SquadRowV2)[];
   selectedSlot?: string | null;
-  multiFactor?: boolean;
+  showScore?: boolean;
   emptyMode?: boolean;
   cardSeasons?: Readonly<Record<string, string | null>>;
 }>();
@@ -52,7 +53,7 @@ function compactBp(price: string): string {
 }
 
 function rowScore(row: SquadRow | SquadRowV2): string | null {
-  return props.multiFactor && 'score' in row && typeof row.score === 'string' ? row.score : null;
+  return props.showScore && 'score' in row && typeof row.score === 'string' ? row.score : null;
 }
 
 const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_SLOTS['4-2-3-1']!);
@@ -127,6 +128,7 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
               <span v-if="seasonLabel(row)" class="season-tag mono" data-testid="pitch-season">{{ seasonLabel(row) }}</span>
               <span class="name" :title="row.name">{{ row.name }}</span>
               <span v-if="rowScore(row)" class="sub-score mono">{{ rowScore(row) }}점</span>
+              <span v-if="row.placement_type === 'off_position'" class="off-tag" data-testid="pitch-off-position">{{ placementLabel(row.placement_type) }}</span>
             </span>
           </button>
           <span class="price-pill mono" :title="`${groupDigits(row.price)} BP`">{{ compactBp(row.price) }}</span>
@@ -338,6 +340,12 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.off-tag {
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: var(--text-muted, #cbd5e1);
 }
 
 .sub-score {

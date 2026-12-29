@@ -18,6 +18,8 @@ from pydantic import (
 
 from FRS.core.request_normalization import SupportedConditions
 from FRS.core.request_normalization.conditions import GAME_REQUIRED_FIELDS
+from FRS.core.squad_recommend.player_conditions import GROUP_SLOTS
+from FRS.schema.models import Position
 from FRS.schema.scope import FORMATION_SLOTS, PRIORITY_CLUBS
 
 WEB_CONTRACT = "web-agent.v1"
@@ -62,6 +64,27 @@ class WebConditions(WireModel):
         ):
             raise ValueError("지원하는 정확한 조건이 필요합니다.")
         return self
+
+
+class WebPlayerRule(WireModel):
+    group: Literal["attackers", "attackers_and_second_line"]
+    attribute: Literal["weak_foot"]
+    min: Annotated[int, Field(ge=1, le=5)]
+
+
+class WebFocus(WireModel):
+    group: Literal["attackers", "attackers_and_second_line"]
+
+
+class WebConditionsV2(WebConditions):
+    player_rules: Annotated[list[WebPlayerRule], Field(min_length=1, max_length=1)] | (
+        None
+    ) = None
+    focus: WebFocus | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent(self, handler):
+        return _without_absent(handler(self), ("player_rules", "focus"))
 
 
 class WebIssue(WireModel):
@@ -247,10 +270,15 @@ class WebRowV2(WebRow):
     score: ScoreText | None
     team_color_bonus: Annotated[int, Field(ge=0, le=40)] | None = None
     team_color_ovr: Annotated[int, Field(ge=0, le=240)] | None = None
+    # 약발 조건이 있는 응답만 싣는다. 관측이 없으면 null이므로 생략과 구분한다.
+    weak_foot: Annotated[int, Field(ge=1, le=5)] | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent(self, handler):
-        return _without_absent(handler(self), ("team_color_bonus", "team_color_ovr"))
+        data = _without_absent(handler(self), ("team_color_bonus", "team_color_ovr"))
+        if "weak_foot" not in self.model_fields_set:
+            data.pop("weak_foot", None)
+        return data
 
     @model_validator(mode="after")
     def exact_score(self):
@@ -352,6 +380,7 @@ class WebObjective(WireModel):
 
 
 class WebFinalV2(WebFinal):
+    conditions: WebConditionsV2 | None
     squad: WebSquadV2 | None
     objective: WebObjective
 
@@ -363,6 +392,11 @@ class WebFinalV2(WebFinal):
         WebFinal.model_validate(
             {
                 **self.model_dump(mode="json", exclude={"objective"}),
+                "conditions": None
+                if self.conditions is None
+                else self.conditions.model_dump(
+                    mode="json", exclude={"player_rules", "focus"}
+                ),
                 "squad": None
                 if self.squad is None
                 else self.squad.model_dump(
@@ -379,6 +413,7 @@ class WebFinalV2(WebFinal):
                                 "score",
                                 "team_color_bonus",
                                 "team_color_ovr",
+                                "weak_foot",
                             }
                         },
                     },
@@ -392,6 +427,7 @@ class WebFinalV2(WebFinal):
             and self.squad.team_color.club.name != self.conditions.team_color
         ):
             raise ValueError("팀컬러 클럽이 요청과 다릅니다.")
+        self._player_conditions()
         success = self.status in ("optimal", "feasible")
         scored = self.objective.id != "ovr"
         multi_factor = self.objective.id == "gk_priority_multi_factor"
@@ -421,3 +457,21 @@ class WebFinalV2(WebFinal):
             # 웹 파서와 같게 세 단계를 엔진 순서대로 한 번씩만 받는다.
             raise ValueError("다요소 성공 결과에는 세 단계 요약이 순서대로 필요합니다.")
         return self
+
+    def _player_conditions(self):
+        conditions = self.conditions
+        rules = None if conditions is None else conditions.player_rules
+        if (
+            conditions is not None
+            and conditions.focus is not None
+            and self.objective.id != "stat_score"
+        ):
+            raise ValueError("공격 투자는 능력치 점수 방식에만 있습니다.")
+        for row in () if self.squad is None else self.squad.rows:
+            if ("weak_foot" in row.model_fields_set) != (rules is not None):
+                raise ValueError("약발 조건과 행의 약발 유무가 일치하지 않습니다.")
+            for rule in rules or ():
+                if Position(row.slot) in GROUP_SLOTS[rule.group] and (
+                    row.weak_foot is None or row.weak_foot < rule.min
+                ):
+                    raise ValueError("약발 조건을 채우지 못한 선수가 있습니다.")

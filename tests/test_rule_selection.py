@@ -12,6 +12,7 @@ from test_synthetic_agent_api import parsed
 from FRS.agent.candidate_selection import decode_selection
 from FRS.agent.candidates import canonical_request, prepare_candidates
 from FRS.agent.ollama_selection import OllamaIDSelector
+from FRS.agent.rule_phrasing import decide
 from FRS.agent.rule_selection import RuleIDSelector
 from FRS.api.agent_app import create_agent_app
 from FRS.api.agent_runtime import (
@@ -47,6 +48,13 @@ def sentence(separator=", ", tail="", **changes):
 
 def interpret(message):
     preparation = prepare_candidates(message, fixed_salary_cap=315)
+    decision = decide(message, preparation, data_mode=None)
+    if decision is not None and decision.kind == "run":
+        # 정형 경로가 읽지 못한 문장은 모델 없는 규칙 경로가 읽는다(계약 §6).
+        result = normalize_conditions(
+            decision.request, decision.evidence, fixed_salary_cap=315
+        )
+        return result.conditions, result.issues
     if preparation.issues:
         return None, preparation.issues
     request, evidence = canonical_request(preparation.registry)
@@ -81,6 +89,11 @@ def interpret(message):
         (sentence(price_cap="예산은 1조"), {}),
         (sentence(price_cap="1조 이하"), {}),
         (sentence(price_cap="예산 1조 이하"), {}),
+        # 2026-12-29 계약 §6부터 받는 표현이다. 이전에는 되물었다.
+        (sentence(price_cap="1조"), {}),
+        (sentence(price_cap="예산을 1조"), {}),
+        (sentence(tail=" 짜줘"), {}),
+        (sentence(tail=" 부탁해"), {}),
         (sentence(tail="로 짜줘"), {}),
         (sentence(tail="으로 짜줘."), {}),
         (sentence(tail=" 스쿼드 추천해줘"), {}),
@@ -143,17 +156,13 @@ def test_accepted_expressions_appear_as_canonical_conditions(message, changes):
         (sentence(allowed_reinforcements="8강 정도"), "unrecognized_context", "정도"),
         (sentence(allowed_reinforcements="8 이상"), "unrecognized_context", "8 이상"),
         # 예산
-        (sentence(price_cap="1조"), "unrecognized_context", "1조"),
         (sentence(price_cap="1조 이상"), "unrecognized_context", "1조 이상"),
         (sentence(price_cap="300 이하"), "unrecognized_context", "300 이하"),
         (sentence(price_cap="예산은 약 1조"), "ambiguous_amount", None),
         (sentence(price_cap="예산 1조 내외"), "ambiguous_amount", None),
         (sentence(" ", price_cap="예산 1조 내외"), "unrecognized_context", "내외"),
         (sentence(" ", price_cap="예산 1조 5000"), "unrecognized_context", "5000"),
-        (sentence(price_cap="예산을 1조"), "unrecognized_context", "예산을 1조"),
         # 어미
-        (sentence(tail=" 짜줘"), "unrecognized_context", "8강 짜줘"),
-        (sentence(tail=" 부탁해"), "unrecognized_context", "8강 부탁해"),
         (sentence(tail="로 짜줘 빨리"), "unrecognized_context", "빨리"),
         (sentence(tail=", 로 짜줘"), "unrecognized_context", "로 짜줘"),
         ("스쿼드 추천해줘", "unrecognized_context", "스쿼드 추천해줘"),

@@ -30,6 +30,7 @@ from FRS.agent.quote_extraction import (
     needs_free_text,
     quote_spec,
 )
+from FRS.agent.rule_phrasing import decide, rule_phrasing_spec
 from FRS.core.request_normalization import ExtractedConditions
 
 
@@ -47,6 +48,8 @@ def candidate_agent_spec(*, fixed_salary_cap=None):
         builtin_model_transport=False,
         free_text="quotes_only_for_unreadable_input_with_explicit_extractor",
         quote_version=quote_spec()["quote_version"],
+        rule_phrasing="explicit_opt_in_for_unreadable_input_before_quote_extractor",
+        rule_version=rule_phrasing_spec()["rule_version"],
         tracing="disabled_around_selector_and_graph",
     )
     return {**spec, "adapter_version": hashlib.sha256(canonical(spec)).hexdigest()}
@@ -57,6 +60,7 @@ class CandidateRunResult:
     adapter_version: str
     outcome: Literal[
         "input_issues",
+        "rule_issues",
         "free_text_unavailable",
         "quote_issues",
         "provider_error",
@@ -67,6 +71,7 @@ class CandidateRunResult:
     error: str | None = None
     stages: tuple[str, ...] = ()
     quoted: str | None = None  # 모델의 인용 응답. 투영이 원문과 다시 대조한다.
+    ruled: bool = False  # 규칙 경로의 결과. 투영이 원문에서 다시 계산한다.
 
 
 @dataclass(frozen=True)
@@ -91,12 +96,16 @@ class CandidateSquadAgent:
         fixed_salary_cap=None,
         objective=None,
         quote_extractor: QuoteExtractor | None = None,
+        free_rules: bool = False,
+        player_data_mode: str | None = None,
     ):
         if quote_extractor is not None and not callable(
             getattr(quote_extractor, "extract_quotes", None)
         ):
             raise TypeError("인용 추출기 계약이 필요합니다.")
         self._quote_extractor = quote_extractor
+        self._free_rules = free_rules
+        self._player_data_mode = player_data_mode
         if not callable(getattr(selector, "select", None)):
             raise TypeError("후보 ID selector를 명시해야 합니다.")
         self._selector, self._material = selector, material
@@ -115,6 +124,37 @@ class CandidateSquadAgent:
         preparation = prepare_candidates(
             original, fixed_salary_cap=self._fixed_salary_cap
         )
+        decision = (
+            decide(
+                original,
+                preparation,
+                data_mode=self._player_data_mode,
+                objective=self._objective,
+            )
+            if self._free_rules
+            else None
+        )
+        if decision is not None:
+            if decision.kind == "run":
+                result = self._graph(
+                    decision.request, decision.evidence, t0, decision.player
+                )
+                return CandidateRunResult(
+                    version,
+                    "agent_result",
+                    preparation,
+                    agent_result=result,
+                    stages=("prepare", "rule") + result.stages,
+                    ruled=True,
+                )
+            if decision.kind == "ask" or self._quote_extractor is None:
+                return CandidateRunResult(
+                    version,
+                    "rule_issues",
+                    preparation,
+                    stages=("prepare", "rule"),
+                    ruled=True,
+                )
         if self._quote_extractor is not None and needs_free_text(preparation):
             return self._run_free_text(original, version, preparation, t0)
         if preparation.issues:
@@ -182,7 +222,7 @@ class CandidateSquadAgent:
             quoted=raw,
         )
 
-    def _graph(self, request, extracted, t0):
+    def _graph(self, request, extracted, t0, player=None):
         graph = SquadAgent(
             AgentDependencies(
                 _FixedExtractor(request, extracted),
@@ -191,6 +231,7 @@ class CandidateSquadAgent:
                 self._clock,
                 self._fixed_salary_cap,
                 self._objective,
+                player,
             )
         )
         return graph.run(request, t0=t0)

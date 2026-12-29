@@ -22,6 +22,7 @@ from FRS.api.agent_cards import (
     card_team_color,
     season_labels,
 )
+from FRS.api.agent_contract import WEB_CONTRACT_V2
 from FRS.api.agent_events import (
     ALLOWED_ORIGINS,
     MAX_BODY_BYTES,
@@ -229,6 +230,10 @@ def execute(service, body, lease, clock, t0):
             fixed_salary_cap=service.fixed_salary_cap,
             objective=objective,
             quote_extractor=extractor,
+            free_rules=True,
+            player_data_mode=service.data_mode
+            if body.contract_version == WEB_CONTRACT_V2
+            else None,
         ).run(body.message, t0=t0)
         lease.check()
         if result.outcome == "free_text_unavailable":
@@ -251,6 +256,7 @@ def execute(service, body, lease, clock, t0):
             fixed_salary_cap=service.fixed_salary_cap,
             contract=body.contract_version,
             objective=objective,
+            free_rules=True,
         )
     except RunStopped:
         return error_outcome("request_deadline")

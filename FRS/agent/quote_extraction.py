@@ -167,23 +167,23 @@ def _locate(original, quotes):
     return found
 
 
-def _leftovers(original, located):
-    """인용·이름표·조사·요청 말을 뺀 나머지를 이어진 구절로 돌려준다."""
+def leftover_spans(original, located, *, suffixes, labels, general):
+    """인용·이름표·조사·요청 말을 뺀 나머지 구절의 (시작, 끝)."""
     result, position, previous = [], 0, None
     ends = [*located, (len(original), None, "")]
     for start, field, quote in ends:
         low, high = position, start
         if previous is not None:
-            match = _SUFFIX_PATTERNS[previous].match(original[:high], low)
+            match = suffixes[previous].match(original[:high], low)
             if match is not None:
                 low = match.end()
-        if field is not None:
-            match = _LABEL_PATTERNS[field].search(original[:high], low)
+        if field in labels:
+            match = labels[field].search(original[:high], low)
             if match is not None:
                 high = match.start()
         phrase = None
         for word in _WORD.finditer(original, low, high):
-            if _GENERAL.fullmatch(word[0]):
+            if general.fullmatch(word[0]):
                 phrase = None
             elif phrase is None:
                 phrase = len(result)
@@ -191,7 +191,18 @@ def _leftovers(original, located):
             else:
                 result[phrase][1] = word.end()
         position, previous = start + len(quote), field
-    return [original[first:last] for first, last in result]
+    return [(first, last) for first, last in result]
+
+
+def _leftovers(original, located):
+    spans = leftover_spans(
+        original,
+        located,
+        suffixes=_SUFFIX_PATTERNS,
+        labels=_LABEL_PATTERNS,
+        general=_GENERAL,
+    )
+    return [original[first:last] for first, last in spans]
 
 
 def _value_span(field, start, quote):

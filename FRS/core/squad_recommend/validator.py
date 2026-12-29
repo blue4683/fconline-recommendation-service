@@ -14,6 +14,10 @@ from FRS.core.squad_recommend.objective import (
 )
 from FRS.core.squad_recommend.performance import PerformanceQuery, score_performance
 from FRS.core.squad_recommend.placement import PlacementQuery, placement
+from FRS.core.squad_recommend.player_conditions import (
+    player_conditions_spec,
+    rule_exclusion,
+)
 from FRS.core.squad_recommend.snapshot import (
     RequestSnapshot,
     SnapshotQuery,
@@ -207,6 +211,8 @@ def _read(snapshot, when):
         SnapshotCandidate.model_validate(row) for row in data["candidates"]
     )
     stat_mode = isinstance(objective, StatScoreObjective)
+    if query.player and query.player.focus and not stat_mode:
+        raise SnapshotError("player_focus_without_stat_score")
     keys, used, identities = set(), {}, {}
     for candidate in candidates:
         key = _key(candidate)
@@ -257,6 +263,8 @@ def _read(snapshot, when):
             raise SnapshotError("invalid_candidate_cost")
         if color.type != "club" or color.name != query.team_color:
             raise SnapshotError("club_mismatch")
+        if rule_exclusion(query.player, card, candidate.slot) is not None:
+            raise SnapshotError("player_rule_mismatch")
         pair = dict(
             spid=candidate.spid,
             slot=candidate.slot,
@@ -316,6 +324,8 @@ def _read(snapshot, when):
     )
     if objective is not None:
         expected["objective"] = data["metadata"]["objective"]
+    if query.player is not None:
+        expected["player_conditions"] = player_conditions_spec()
     if data["metadata"] != expected:
         raise SnapshotError("snapshot_metadata_mismatch")
     if deadlines and when >= min(deadlines):

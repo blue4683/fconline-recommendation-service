@@ -14,6 +14,7 @@ from FRS.core.request_normalization import (
     normalize_conditions,
 )
 from FRS.core.squad_recommend.objective import MultiFactorObjective
+from FRS.core.squad_recommend.player_conditions import PlayerConditions
 from FRS.core.squad_recommend.snapshot import (
     RequestSnapshot,
     SnapshotQuery,
@@ -85,6 +86,7 @@ def build_squad_request(
     team_colors: Iterable[TeamColor],
     fixed_salary_cap=None,
     objective: MultiFactorObjective | StatScoreObjective | None = None,
+    player: PlayerConditions | None = None,
 ) -> SquadBuildResult:
     """objective는 내부 명시 호출 전용이다. 생략하면 기존 OVR 목적을 쓴다."""
     normalized = normalize_conditions(
@@ -103,6 +105,7 @@ def build_squad_request(
         **normalized.conditions.model_dump(),
         batches=BatchSelection.model_validate(batches.model_dump()),
         t0=t0,
+        player=player,
     )
     snapshot = build_snapshot(
         query,

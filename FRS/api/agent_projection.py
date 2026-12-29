@@ -18,6 +18,7 @@ from FRS.agent.candidates import (
 from FRS.agent.graph import agent_spec
 from FRS.agent.presentation import (
     multi_factor_presentation_spec,
+    player_presentation_spec,
     present_agent_result,
     presentation_spec,
     stat_score_policy,
@@ -30,6 +31,7 @@ from FRS.agent.quote_extraction import (
     needs_free_text,
     quote_spec,
 )
+from FRS.agent.rule_phrasing import decide
 from FRS.api.agent_contract import WEB_CONTRACT, WEB_CONTRACT_V2, WebFinal, WebFinalV2
 from FRS.core.request_normalization import (
     SupportedConditions,
@@ -90,6 +92,14 @@ _PREPARATION_KINDS = {
     "ambiguous_amount": "ambiguous",
     "fixed_salary_cap": "unsupported",
 }
+_RULE_KINDS = {
+    "leftover": "unsupported",
+    "weak_foot_form": "ambiguous",
+    "repeated_condition": "ambiguous",
+    "player_conditions_unsupported": "unsupported",
+    "weak_foot_synthetic": "unsupported",
+    "focus_requires_stat_score": "unsupported",
+}
 _QUOTE_KINDS = {
     "quote_not_found": "invalid",
     "unsupported": "unsupported",
@@ -130,6 +140,8 @@ def projection_v2_spec():
         stat_score_presentation=stat_score_presentation_spec()["presentation_version"],
         objective_source="service_pinned_policy_cross_checked_with_snapshot",
         team_color_rules=rules_version(),
+        player_presentation=player_presentation_spec()["presentation_version"],
+        rule_kinds=dict(_RULE_KINDS),
         expiry="data_expired_drops_squad_and_stage_summary",
     )
     return {**spec, "projection_version": hashlib.sha256(canonical(spec)).hexdigest()}
@@ -219,6 +231,7 @@ def project_result(
     fixed_salary_cap=None,
     contract=WEB_CONTRACT,
     objective=None,
+    free_rules=False,
 ):
     """복구/모델 호출 없이 원문-준비-도메인 결과의 결합을 검사한다.
 
@@ -243,6 +256,7 @@ def project_result(
             fixed_salary_cap=fixed_salary_cap,
             contract=contract,
             objective=objective,
+            free_rules=free_rules,
         )
     except (ValueError, TypeError, KeyError, ValidationError):
         return error_outcome()
@@ -327,6 +341,7 @@ def _project(
     fixed_salary_cap,
     contract,
     objective,
+    free_rules,
 ):
     if (
         type(result) is not CandidateRunResult
@@ -354,6 +369,26 @@ def _project(
     )
     if provenance is not None and type(provenance) is not SelectionProvenance:
         raise ValueError("실행 출처가 올바르지 않습니다.")
+
+    def _clarification(issues, versions):
+        body = dict(
+            status="needs_clarification",
+            conditions=None,
+            issues=issues,
+            supported=SupportedConditions(
+                required_fields=conditions_spec(fixed_salary_cap=fixed_salary_cap)[
+                    "required_fields"
+                ]
+            ).model_dump(mode="json"),
+            squad=None,
+            snapshot=None,
+            versions=versions,
+            answer=CLARIFY,
+            narration_source="template",
+            data_mode=data_mode,
+        )
+        return _final(body, None, contract=contract, objective=objective)
+
     decoded = None
     if result.quoted is not None or result.outcome == "free_text_unavailable":
         if not needs_free_text(preparation):
@@ -367,6 +402,39 @@ def _project(
             model_digest=provenance.digest,
             selector=provenance.selector_version,
         )
+    # 규칙 경로는 원문에서 다시 계산한다. 선수 조건은 v2 요청만 받는다.
+    decision = (
+        decide(
+            original,
+            preparation,
+            data_mode=data_mode if contract == WEB_CONTRACT_V2 else None,
+            objective=objective,
+        )
+        if free_rules
+        else None
+    )
+    ruled = decision is not None and (
+        decision.kind != "fail" or result.outcome == "rule_issues"
+    )
+    if result.ruled != ruled or (ruled and result.quoted is not None):
+        raise ValueError("규칙 경로의 실행 상태가 일치하지 않습니다.")
+    if result.outcome == "rule_issues":
+        if (
+            not ruled
+            or decision.kind == "run"
+            or result.agent_result is not None
+            or result.error is not None
+        ):
+            raise ValueError("규칙 문제의 실행 상태가 일치하지 않습니다.")
+        issues = [
+            _issue(
+                prefix,
+                issue,
+                (_RULE_KINDS if prefix == "rule" else _PREPARATION_KINDS)[issue.code],
+            )
+            for prefix, issue in decision.issues
+        ]
+        return _clarification(issues, versions)
     if result.outcome in ("input_issues", "free_text_unavailable", "quote_issues"):
         if (
             not preparation.issues
@@ -392,24 +460,11 @@ def _project(
             ]
             if result.outcome == "free_text_unavailable":
                 issues.append(_issue(MODEL_ISSUE_PREFIX, fallback_issue(), "invalid"))
-        body = dict(
-            status="needs_clarification",
-            conditions=None,
-            issues=issues,
-            supported=SupportedConditions(
-                required_fields=conditions_spec(fixed_salary_cap=fixed_salary_cap)[
-                    "required_fields"
-                ]
-            ).model_dump(mode="json"),
-            squad=None,
-            snapshot=None,
-            versions=versions,
-            answer=CLARIFY,
-            narration_source="template",
-            data_mode=data_mode,
-        )
-        return _final(body, None, contract=contract, objective=objective)
-    if preparation.issues and (decoded is None or decoded.issues):
+        return _clarification(issues, versions)
+    if ruled:
+        if decision.kind != "run":
+            raise ValueError("되물어야 하는 규칙 결과가 실행됐습니다.")
+    elif preparation.issues and (decoded is None or decoded.issues):
         raise ValueError("준비 차단 결과의 실행이 일치하지 않습니다.")
     if result.outcome == "provider_error":
         if result.agent_result is not None or result.error not in ERROR_MESSAGES:
@@ -428,7 +483,9 @@ def _project(
         or agent.normalization is None
     ):
         raise ValueError("그래프 출처가 일치하지 않습니다.")
-    if decoded is None:
+    if ruled:
+        request, evidence = decision.request, decision.evidence
+    elif decoded is None:
         request, evidence = canonical_request(preparation.registry)
     else:
         request, evidence = decoded.request, decoded.evidence
@@ -437,6 +494,11 @@ def _project(
         request, evidence, fixed_salary_cap=fixed_salary_cap
     ):
         raise ValueError("요청의 전체 출현 근거가 일치하지 않습니다.")
+    player = decision.player if ruled else None
+    if agent.build is not None and agent.build.snapshot is not None:
+        expected = None if player is None else player.model_dump(mode="json")
+        if agent.build.snapshot.to_dict()["query"].get("player") != expected:
+            raise ValueError("원문의 선수 조건과 스냅샷이 다릅니다.")
     presented = present_agent_result(
         agent,
         clock=clock,
@@ -445,14 +507,15 @@ def _project(
     ).to_dict()
     versions.update(
         selection="unused"
-        if decoded is not None
+        if ruled or decoded is not None
         else selection_spec()["selection_version"],
         graph=agent.graph_version,
         normalizer=presented["normalizer_version"] or "unused",
         engine=presented["engine_version"] or "unused",
         presentation=presented["presentation_version"],
     )
-    if provenance is not None:
+    # 규칙 경로는 모델을 부르지 않으므로 model·selector는 unused로 남는다.
+    if provenance is not None and not ruled:
         versions.update(versions_from_model)
     snapshot = None
     if agent.build is not None:

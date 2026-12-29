@@ -12,6 +12,7 @@ from datetime import datetime
 from FRS.agent.graph import AgentRunResult
 from FRS.core.request_normalization import ConditionNormalizationResult
 from FRS.core.squad_recommend.objective import GK_PRIORITY
+from FRS.core.squad_recommend.player_conditions import weak_foot
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.solver import EngineResult
 from FRS.core.squad_recommend.stat_score import STAT_SCORE, stat_score_spec
@@ -73,6 +74,27 @@ _STAT_SUCCESS = {
 _STAT_PRICE_INCOMPLETE = (
     " 같은 필드·GK 점수 안의 최대 예산 활용은 시간 내 확인하지 못했습니다."
 )
+
+
+# 선수 조건이 있는 요청에만 덧붙인다. 조건이 없으면 문구와 사양 해시가 그대로다.
+_RULE_NOTE = " 대상 자리는 약발(양발 중 낮은 값) 조건을 확인했습니다."
+_FOCUS_NOTE = (
+    " 공격 점수를 우선해 필드 점수는 최댓값보다 최대 15점 낮을 수 있으며, 공격 급여·"
+    "비용이 늘어난다고 보장하지 않습니다."
+)
+
+
+def player_presentation_spec():
+    spec = dict(
+        base=presentation_spec()["presentation_version"],
+        conditions="player_rules_and_focus_from_snapshot_query",
+        rows="weak_foot_on_every_row_when_rules_exist",
+        notes=dict(rules=_RULE_NOTE, focus=_FOCUS_NOTE),
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
 
 
 def stat_score_policy():
@@ -192,6 +214,7 @@ def present_agent_result(
     source, messages = _MODES[data_mode]
     price_status = None
     policy_id = None
+    player = {}
     payload = dict(
         kind="code_presentation",
         data_mode=data_mode,
@@ -228,6 +251,11 @@ def present_agent_result(
                 answer += _STAT_PRICE_INCOMPLETE
         elif status == "optimal" and price_status == "incomplete":
             answer += _PRICE_INCOMPLETE
+        if status in ("optimal", "feasible"):
+            if player.get("rules"):
+                answer += _RULE_NOTE
+            if player.get("focus"):
+                answer += _FOCUS_NOTE
         body = {**payload, "status": status, "code": code, "answer": answer}
         if status not in ("optimal", "feasible"):
             body["squad"] = None
@@ -278,9 +306,18 @@ def present_agent_result(
             or engine.status == "greedy_failed"
         ):
             raise ValueError
+        contents = snapshot.to_dict()
+        player = contents["query"].get("player") or {}
+        if player:
+            payload["presentation_version"] = player_presentation_spec()[
+                "presentation_version"
+            ]
+        if player.get("rules"):
+            payload["conditions"]["player_rules"] = player["rules"]
+        if player.get("focus"):
+            payload["conditions"]["focus"] = player["focus"]
         if engine.status in ("internal_error", "data_expired"):
             return finish(engine.status)
-        contents = snapshot.to_dict()
         if multi_factor:
             pinned = contents["metadata"]["objective"]
             policy_id = pinned["policy"]["policy_id"]
@@ -367,6 +404,13 @@ def present_agent_result(
                 total_ovr=report.total_ovr,
                 performance=report.performance,
             )
+            if player.get("rules"):
+                feet = {
+                    (c.slot, c.spid): weak_foot(c.observations.player_card)
+                    for c in prepared.candidates
+                }
+                for row in payload["squad"]["rows"]:
+                    row["weak_foot"] = feet[(row["slot"], int(row["spid"]))]
             if multi_factor or stat_mode:
                 for row in payload["squad"]["rows"]:
                     row["score"] = score_text(row["score_units"])

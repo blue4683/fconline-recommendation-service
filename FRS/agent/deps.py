@@ -8,6 +8,7 @@ from FRS.agent.extraction import ConditionExtractor
 from FRS.agent.material import MaterialProvider
 from FRS.core.candidate_search.search import BatchSelection
 from FRS.core.squad_recommend.objective import MultiFactorObjective
+from FRS.core.squad_recommend.player_conditions import PlayerConditions
 from FRS.core.squad_recommend.stat_score import StatScoreObjective
 
 
@@ -20,3 +21,5 @@ class AgentDependencies:
     fixed_salary_cap: int | None = None
     # 웹 v2가 명시한 점수 목적. None이면 기존 OVR 목적이다.
     objective: MultiFactorObjective | StatScoreObjective | None = None
+    # 규칙 경로가 원문에서 읽은 선수 조건. 모델 응답에서는 받지 않는다.
+    player: PlayerConditions | None = None

@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { CARD_STAT_LABELS, CARD_STAT_SPECS, type CardDetail, type StatGroup } from '../contracts/agentCard';
-import type { Conditions, FinalStatus, SquadRow } from '../contracts/webAgentV1';
+import type { FinalStatus, SquadRow } from '../contracts/webAgentV1';
 import {
+  groupSlots,
   isFinalV2,
   MULTI_FACTOR,
   SCORE_LIMITS,
   scoreText,
   STAT_SCORE,
+  type ConditionsV2,
   type FinalResultV2,
+  type PlayerGroup,
   type ObjectiveStage,
   type SquadRowV2,
   type StageName,
@@ -17,7 +20,7 @@ import {
 import type { AnyFinalResult, Outcome } from '../services/agentSession';
 import type { CardFetcher, TeamColorFetcher } from '../services/cards';
 import { BONUS_STAT_LABELS, type TeamColorCard } from '../contracts/teamColor';
-import { formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
+import { bigIntRatioPercent, formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
 import { OBJECTIVE_COPY, placementLabel } from '../utils/objective';
 import FormationPitch from './FormationPitch.vue';
 import SquadTable from './SquadTable.vue';
@@ -42,6 +45,8 @@ const FIELD_LABELS: Record<string, string> = {
   formation: '포메이션',
   allowed_reinforcements: '허용 강화',
   unsupported: '미지원 조건',
+  player_rules: '선수 조건',
+  focus: '공격 우선 조건',
   original: '원문',
 };
 
@@ -110,6 +115,11 @@ const MULTI_NOTE: Partial<Record<FinalStatus, string>> = {
 const STAT_NOTE: Partial<Record<FinalStatus, string>> = {
   optimal: '실험 능력치 점수로 필드를 먼저 채우고 남은 급여로 골키퍼를 고른 조합입니다. 실험 점수이며 실제 경기 성능을 보장하지 않습니다.',
   feasible: '조건은 모두 지켰지만 필드 우선·골키퍼 순서의 최적성은 제한 시간 안에 확인하지 못했습니다.',
+};
+
+const FOCUS_NOTE: Partial<Record<FinalStatus, string>> = {
+  optimal: '필드 점수를 먼저 구한 뒤 5점까지 양보해 공격수 점수를 우선하고, 골키퍼를 고른 조합입니다. 실험 점수이며 실제 경기 성능을 보장하지 않습니다.',
+  feasible: '조건은 모두 지켰지만 필드·공격·골키퍼 순서의 최적성은 제한 시간 안에 확인하지 못했습니다.',
 };
 
 const STAGE_LABELS: Record<StageName, string> = {
@@ -454,7 +464,8 @@ const header = computed<{ title: string; note: string | null; tone: Tone; detail
         return { ...copy, note: MULTI_NOTE[o.result.status]! };
       }
       if (isFinalV2(o.result) && o.result.objective.id === STAT_SCORE && STAT_NOTE[o.result.status]) {
-        return { ...copy, note: STAT_NOTE[o.result.status]! };
+        const notes = o.result.conditions?.focus ? FOCUS_NOTE : STAT_NOTE;
+        return { ...copy, note: notes[o.result.status]! };
       }
       if (o.result.data_mode === 'observed' && o.result.status === 'optimal') {
         return { ...copy, note: '관측 자료와 조건에서 OVR 합이 가장 높은 조합입니다. 실제 경기 성능을 보장하지 않습니다.' };
@@ -489,13 +500,49 @@ const header = computed<{ title: string; note: string | null; tone: Tone; detail
   return { title: '', note: null, tone: 'info' };
 });
 
-function conditionLines(c: Conditions) {
+function groupLabel(formation: string, group: PlayerGroup): string {
+  const name = group === 'attackers' ? '공격수' : '공격수·2선';
+  return `${name}(${groupSlots(formation, group).join('·')})`;
+}
+
+/** 공격 우선 대상 자리의 급여·비용 합과 전체 대비 비율. 행의 값만 BigInt로 더한다. */
+const focusSummary = computed(() => {
+  const result = v2.value;
+  const focus = result?.conditions?.focus;
+  if (!result?.squad || !result.conditions || !focus || !showSquad.value) return null;
+  const slots = groupSlots(result.conditions.formation, focus.group);
+  const rows = result.squad.rows.filter((r) => slots.includes(r.slot));
+  const sum = (key: 'salary' | 'price') => rows.reduce((total, r) => total + BigInt(r[key]), 0n).toString();
+  const salary = sum('salary');
+  const price = sum('price');
+  return {
+    label: groupLabel(result.conditions.formation, focus.group),
+    salary: groupDigits(salary),
+    totalSalary: groupDigits(result.squad.total_salary),
+    salaryPercent: bigIntRatioPercent(salary, result.squad.total_salary),
+    price: koreanUnits(price),
+    priceExact: groupDigits(price),
+    totalPrice: koreanUnits(result.squad.total_price),
+    pricePercent: bigIntRatioPercent(price, result.squad.total_price),
+  };
+});
+
+function conditionLines(c: ConditionsV2) {
+  const extra = [
+    ...(c.player_rules ?? []).map((rule) => ({
+      label: '선수 조건',
+      value: `${groupLabel(c.formation, rule.group)} 약발 ${rule.min} 이상`,
+      exact: null,
+    })),
+    ...(c.focus ? [{ label: '우선 조건', value: `${groupLabel(c.formation, c.focus.group)} 점수 우선`, exact: null }] : []),
+  ];
   return [
     { label: '예산', value: `${koreanUnits(c.price_cap)} BP`, exact: `${groupDigits(c.price_cap)} BP` },
     { label: '급여 상한', value: groupDigits(c.salary_cap), exact: null },
     { label: '클럽', value: c.team_color, exact: null },
     { label: '포메이션', value: c.formation, exact: null },
     { label: '허용 강화', value: c.allowed_reinforcements.map((l) => `${l}강`).join(', '), exact: null },
+    ...extra,
   ];
 }
 
@@ -532,6 +579,13 @@ function versionText(v: Record<string, string>): string {
           {{ objectiveCopy.policyName }} {{ v2.objective.policy.policy_id }} ({{ v2.objective.policy.version.slice(0, 12) }})
         </span>
       </div>
+
+      <p v-if="focusSummary" class="focus-summary" data-testid="focus-summary">
+        <strong>{{ focusSummary.label }}</strong>
+        <span class="mono">급여 {{ focusSummary.salary }} / {{ focusSummary.totalSalary }} ({{ focusSummary.salaryPercent }}%)</span>
+        <span class="mono" :title="`${focusSummary.priceExact} BP`">비용 {{ focusSummary.price }} / {{ focusSummary.totalPrice }} BP ({{ focusSummary.pricePercent }}%)</span>
+        <span>급여·비용이 늘어나는 것은 보장하지 않습니다.</span>
+      </p>
 
       <ul v-if="final.issues.length" class="issues" data-testid="issues">
         <li v-for="(issue, i) in final.issues" :key="i">
@@ -817,6 +871,14 @@ function versionText(v: Record<string, string>): string {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 1rem;
+  font-size: 0.8125rem;
+  color: var(--ink-primary);
+}
+
+.focus-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
   font-size: 0.8125rem;
   color: var(--ink-primary);
 }

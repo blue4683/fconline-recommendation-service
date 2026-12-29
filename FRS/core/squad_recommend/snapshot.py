@@ -6,7 +6,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Annotated, Iterable
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+)
 
 from FRS.core.candidate_search.search import (
     BatchSelection,
@@ -26,6 +33,11 @@ from FRS.core.squad_recommend.placement import (
     PlacementQuery,
     placement,
     placement_spec,
+)
+from FRS.core.squad_recommend.player_conditions import (
+    PlayerConditions,
+    player_conditions_spec,
+    rule_exclusion,
 )
 from FRS.core.squad_recommend.stat_score import (
     GK_SLOT,
@@ -62,6 +74,15 @@ class SnapshotQuery(BaseModel):
     ]
     batches: BatchSelection
     t0: AwareDatetime
+    player: PlayerConditions | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_player(self, handler):
+        # 선수 조건이 없는 스냅샷의 bytes를 조건 도입 전과 같게 유지한다.
+        data = handler(self)
+        if self.player is None:
+            data.pop("player", None)
+        return data
 
     @field_validator("formation")
     @classmethod
@@ -270,6 +291,8 @@ def build_snapshot(
             raise TypeError("지원하는 목적 객체로 목적을 명시해야 합니다.")
         objective = kind.model_validate(objective.model_dump())
     stat_mode = isinstance(objective, StatScoreObjective)
+    if query.player and query.player.focus and not stat_mode:
+        raise ValueError("공격 점수 우선은 능력치 점수 목적에서만 지원합니다.")
     field_positions = tuple(p for p in Position if p != GK_SLOT)
     if query.team_color not in supported_clubs:
         raise ValueError("지원하지 않는 클럽입니다.")
@@ -353,6 +376,19 @@ def build_snapshot(
                             reason=allowed.exclusion
                             if not placeable
                             else score.exclusion,
+                        )
+                    )
+                    continue
+                # 지배 후보 제외보다 먼저 빼야 조건 밖 카드가 맞는 카드를 밀어내지 않는다.
+                unmet = rule_exclusion(query.player, candidate.card, slot)
+                if unmet is not None:
+                    exclusions.append(
+                        dict(
+                            spid=spid,
+                            reinforce_level=level,
+                            slot=slot,
+                            resource="player_rule",
+                            reason=unmet,
                         )
                     )
                     continue
@@ -440,6 +476,8 @@ def build_snapshot(
         metadata["objective"] = (
             stat_score_spec() if stat_mode else objective_spec(objective)
         )
+    if query.player is not None:
+        metadata["player_conditions"] = player_conditions_spec()
     content = dict(
         query=query.model_dump(mode="json"),
         metadata=metadata,

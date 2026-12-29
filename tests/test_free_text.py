@@ -24,7 +24,8 @@ from FRS.api.agent_app import create_agent_app
 from FRS.api.agent_runtime import AgentSettings, ModelVerification, build_service
 from FRS.core.request_normalization import normalize_conditions
 
-FREE = "리버풀로 4231 짜줘, 예산은 6조 안에서 8강 이상"
+# 규칙 경로는 단독 '까지'를 받지 않으므로 모델 인용 경로로 간다.
+FREE = "리버풀로 4231 짜줘, 예산은 6조까지 8강 이상"
 QUOTES = dict(
     team_color=["리버풀"],
     formation=["4231"],

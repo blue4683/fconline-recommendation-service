@@ -143,3 +143,7 @@
 ## 11. 팀컬러 표시 항목 (2026-12-28)
 
 v2 `squad`에 선택 항목 `team_color`와 행의 `team_color_bonus`·`team_color_ovr`을 더한다. 형식·규칙·선수 상세 경로·화면은 [계약](gk-concession-team-color.md#2-팀컬러-표시)에 있다. 같은 결정으로 `stat_score`의 선택 순서가 바뀐다([계약](gk-concession-team-color.md#1-골키퍼-필드를-먼저-채우고-남은-급여로-고른다-stat_score-사양-version-3)).
+
+## 12. 선수 조건 선택 항목 (2026-12-29)
+
+v2 `conditions`에 선택 항목 `player_rules`·`focus`를, `player_rules`가 있을 때 `squad.rows[].weak_foot`을 더한다. 형식·계산·되묻는 경우는 [계약](player-conditions-contract.md)에 있다.

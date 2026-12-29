@@ -14,7 +14,9 @@ import {
   oneOf,
   parseEnvelopeAs,
   parseFinal,
+  FORMATION_SLOTS,
   str,
+  type Conditions,
   type EnvelopeOf,
   type FinalResult,
   type Obj,
@@ -42,6 +44,32 @@ export const SCORE_LIMITS = {
   stat_score: { row: 20300, total: 223300 },
 } as const;
 
+/** 선수 조건의 대상 (docs/player-conditions-contract.md). 2선은 "2선 포함"일 때만 더한다. */
+export const PLAYER_GROUPS = ['attackers', 'attackers_and_second_line'] as const;
+export type PlayerGroup = (typeof PLAYER_GROUPS)[number];
+const ATTACKER_SLOTS = ['ST', 'LS', 'RS', 'LW', 'RW'] as const;
+export const GROUP_SLOTS: Record<PlayerGroup, readonly string[]> = {
+  attackers: ATTACKER_SLOTS,
+  attackers_and_second_line: [...ATTACKER_SLOTS, 'CAM', 'LAM', 'RAM', 'LM', 'RM'],
+};
+
+/** 요청 포메이션에 실제로 있는 대상 자리. 같은 이름의 자리는 한 번만 적는다. */
+export function groupSlots(formation: string, group: PlayerGroup): string[] {
+  const present = new Set(FORMATION_SLOTS[formation] ?? []);
+  return GROUP_SLOTS[group].filter((slot) => present.has(slot));
+}
+
+export interface PlayerRule {
+  group: PlayerGroup;
+  attribute: 'weak_foot';
+  min: number;
+}
+
+export interface ConditionsV2 extends Conditions {
+  player_rules?: PlayerRule[];
+  focus?: { group: PlayerGroup };
+}
+
 export interface StreamRequestV2 {
   contract_version: typeof CONTRACT_VERSION_V2;
   request_id: string;
@@ -55,6 +83,8 @@ export interface SquadRowV2 extends SquadRow {
   /** squad.team_color가 있을 때만 있다. */
   team_color_bonus?: number;
   team_color_ovr?: number;
+  /** conditions.player_rules가 있을 때만 있다. null은 양발 관측 없음이다. */
+  weak_foot?: number | null;
 }
 
 export interface SquadV2 extends Squad {
@@ -84,7 +114,8 @@ export interface ObjectiveResult {
   stages: ObjectiveStage[];
 }
 
-export interface FinalResultV2 extends Omit<FinalResult, 'squad'> {
+export interface FinalResultV2 extends Omit<FinalResult, 'squad' | 'conditions'> {
+  conditions: ConditionsV2 | null;
   squad: SquadV2 | null;
   objective: ObjectiveResult;
 }
@@ -152,6 +183,49 @@ function parseObjective(value: unknown, path: string): ObjectiveResult {
   return { id, policy, stages };
 }
 
+const has = (o: Obj, key: string) => Object.prototype.hasOwnProperty.call(o, key);
+
+function parsePlayerRule(value: unknown, path: string): PlayerRule {
+  const o = obj(value, path);
+  exactKeys(o, path, ['group', 'attribute', 'min']);
+  return {
+    group: oneOf(o.group, PLAYER_GROUPS, `${path}.group`),
+    attribute: oneOf(o.attribute, ['weak_foot'] as const, `${path}.attribute`),
+    min: int(o.min, `${path}.min`, 1, 5),
+  };
+}
+
+/** 선택 항목을 떼어 검사한다. 항목이 있으면 비거나 null일 수 없다. */
+function splitConditions(value: unknown, path: string): { rest: unknown; extra: Pick<ConditionsV2, 'player_rules' | 'focus'> } {
+  if (value === null || value === undefined) return { rest: value, extra: {} };
+  const rest: Obj = { ...obj(value, path) };
+  const extra: Pick<ConditionsV2, 'player_rules' | 'focus'> = {};
+  if (has(rest, 'player_rules')) {
+    const rules = arr(rest.player_rules, `${path}.player_rules`);
+    if (rules.length !== 1) fail(`${path}.player_rules`, '조건 1개가 필요합니다');
+    extra.player_rules = [parsePlayerRule(rules[0], `${path}.player_rules[0]`)];
+    delete rest.player_rules;
+  }
+  if (has(rest, 'focus')) {
+    const focus = obj(rest.focus, `${path}.focus`);
+    exactKeys(focus, `${path}.focus`, ['group']);
+    extra.focus = { group: oneOf(focus.group, PLAYER_GROUPS, `${path}.focus.group`) };
+    delete rest.focus;
+  }
+  return { rest, extra };
+}
+
+/** 약발 값이 조건 대상 자리에서 하한을 지키는지 대조한다. */
+function weakFoot(value: unknown, row: SquadRow, conditions: ConditionsV2, path: string): number | null {
+  const weak = value === null ? null : int(value, path, 1, 5);
+  for (const rule of conditions.player_rules ?? []) {
+    if (groupSlots(conditions.formation, rule.group).includes(row.slot) && (weak === null || weak < rule.min)) {
+      fail(path, '약발 조건에 맞지 않습니다');
+    }
+  }
+  return weak;
+}
+
 /** v2 전용 키가 모두 있는지 확인하고, v1 검사에 넘길 사본에서 뺀다. */
 function split(o: Obj, path: string, keys: readonly string[]): { rest: Obj; extra: Obj } {
   const rest: Obj = { ...o };
@@ -208,7 +282,13 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
   let squadExtra: Obj | null = null;
   let rowExtras: Obj[] = [];
   let teamColor: unknown;
-  const v1Body: Obj = { ...top.rest, versions: { ...versions, web_contract: CONTRACT_VERSION } };
+  const { rest: conditionsBody, extra: playerConditions } = splitConditions(o.conditions, `${path}.conditions`);
+  const hasRules = playerConditions.player_rules !== undefined;
+  const v1Body: Obj = {
+    ...top.rest,
+    conditions: conditionsBody,
+    versions: { ...versions, web_contract: CONTRACT_VERSION },
+  };
   if (o.squad !== null && o.squad !== undefined) {
     const squadPath = `${path}.squad`;
     const body: Obj = { ...obj(o.squad, squadPath) };
@@ -221,13 +301,14 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
       split(
         obj(r, `${squadPath}.rows[${i}]`),
         `${squadPath}.rows[${i}]`,
-        hasTeamColor ? [...ROW_V2, ...ROW_TEAM_COLOR] : ROW_V2,
+        [...ROW_V2, ...(hasTeamColor ? ROW_TEAM_COLOR : []), ...(hasRules ? ['weak_foot'] : [])],
       ),
     );
     rowExtras = rows.map((r) => r.extra);
     v1Body.squad = { ...squad.rest, rows: rows.map((r) => r.rest) };
   }
   const base = parseFinal(v1Body);
+  const conditions: ConditionsV2 | null = base.conditions === null ? null : { ...base.conditions, ...playerConditions };
   const objective = parseObjective(top.extra.objective, `${path}.objective`);
   // OVR 방식은 점수가 없어야 하며, 있으면 아래 방식 대조에서 거부한다.
   const limits = SCORE_LIMITS[objective.id === STAT_SCORE ? 'stat_score' : 'gk_priority_multi_factor'];
@@ -241,7 +322,9 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
       const score = scoreString(rowExtras[i]!.score, `${rp}.score`);
       if ((units === null) !== (score === null)) fail(rp, '점수와 정수 점수는 함께 있거나 함께 없어야 합니다');
       if (units !== null && score !== scoreText(units)) fail(`${rp}.score`, '정수 점수의 정확한 두 자리 표기가 아닙니다');
-      return { ...row, score_units: units, score };
+      const scoredRow: SquadRowV2 = { ...row, score_units: units, score };
+      if (!hasRules) return scoredRow;
+      return { ...scoredRow, weak_foot: weakFoot(rowExtras[i]!.weak_foot, row, conditions!, `${rp}.weak_foot`) };
     });
     const outfield_ovr = int(squadExtra.outfield_ovr, `${sp}.outfield_ovr`, 0, 2000);
     const gk_ovr = int(squadExtra.gk_ovr, `${sp}.gk_ovr`, 0, 200);
@@ -280,7 +363,11 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
     if (names !== STAGE_NAMES.join()) fail(`${path}.objective.stages`, '필드 OVR·GK OVR·다요소 세 단계가 순서대로 필요합니다');
   }
 
-  return { ...base, versions: { ...base.versions, web_contract: CONTRACT_VERSION_V2 }, squad, objective };
+  if (conditions?.focus && objective.id !== STAT_SCORE) {
+    fail(`${path}.conditions.focus`, '공격 점수 우선은 능력치 점수 방식에만 있습니다');
+  }
+
+  return { ...base, conditions, versions: { ...base.versions, web_contract: CONTRACT_VERSION_V2 }, squad, objective };
 }
 
 /** v2 SSE 한 이벤트. envelope의 contract_version도 web-agent.v2여야 한다. */

@@ -22,6 +22,10 @@ from FRS.core.squad_recommend.objective import (
     PROBING_LEVEL,
     STAGES,
 )
+from FRS.core.squad_recommend.player_conditions import (
+    ATTACK_CONCESSION_UNITS,
+    GROUP_SLOTS,
+)
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.stat_score import (
     DOMINATING_PEOPLE,
@@ -129,6 +133,21 @@ def stat_score_engine_spec():
     return {**spec, "engine_version": hashlib.sha256(encoded).hexdigest()}
 
 
+def stat_score_focus_engine_spec():
+    """공격 점수 우선을 켠 능력치 점수 탐색의 별도 사양."""
+    base = stat_score_engine_spec()
+    spec = dict(
+        {k: v for k, v in base.items() if k != "engine_version"},
+        secondary_objective="outfield_concession_attack_then_goalkeeper_then_price",
+        attack_concession_units=ATTACK_CONCESSION_UNITS,
+        attack_stage="max_attack_score_then_outfield_within_outfield_concession",
+        gk_stage="max_gk_score_within_gk_concession_keeping_attack",
+        optimal_status="outfield_attack_and_gk_stages_proven_price_status_separate",
+    )
+    encoded = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
+    return {**spec, "engine_version": hashlib.sha256(encoded).hexdigest()}
+
+
 class ObjectiveStage(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     name: Literal["outfield_ovr", "gk_ovr", "multi_factor"]
@@ -176,7 +195,7 @@ def _utc_now():
     return datetime.now(timezone.utc)
 
 
-def _label(objective):
+def _label(objective, focus=False):
     """목적 객체 또는 스냅샷 메타데이터의 목적 사양을 받는다."""
     if objective is None:
         return {}
@@ -186,14 +205,16 @@ def _label(objective):
         else getattr(objective, "name", GK_PRIORITY)
     )
     if name == STAT_SCORE:
-        return dict(
-            objective=STAT_SCORE,
-            engine_version=stat_score_engine_spec()["engine_version"],
-        )
+        spec = stat_score_focus_engine_spec if focus else stat_score_engine_spec
+        return dict(objective=STAT_SCORE, engine_version=spec()["engine_version"])
     return dict(
         objective=GK_PRIORITY,
         engine_version=gk_priority_engine_spec()["engine_version"],
     )
+
+
+def _focus(query):
+    return query.player.focus if query.player else None
 
 
 def _initial(snapshot, method, when):
@@ -201,12 +222,14 @@ def _initial(snapshot, method, when):
         prepared = prepare_snapshot(snapshot, when=when)
     except SnapshotExpired:
         # 만료 판정은 메타데이터 검증을 마친 뒤이므로 목적 표시를 그대로 읽는다.
-        objective = snapshot.to_dict()["metadata"].get("objective")
+        content = snapshot.to_dict()
+        objective = content["metadata"].get("objective")
+        focus = bool((content["query"].get("player") or {}).get("focus"))
         return None, EngineResult(
             method=method,
             status="data_expired",
             snapshot_id=snapshot.snapshot_id,
-            **_label(objective),
+            **_label(objective, focus),
         )
     except SnapshotError as error:
         return None, EngineResult(
@@ -279,7 +302,7 @@ def _finish(
         if bound is not None
         else None,
         objective_stages=tuple(stages) if report else (),
-        **_label(prepared.objective),
+        **_label(prepared.objective, _focus(prepared.query) is not None),
     )
 
 
@@ -615,10 +638,17 @@ def _solve_gk_priority(snapshot, prepared, *, config, clock):
 
 
 def _solve_stat_score(snapshot, prepared, *, config, clock):
-    """필드 점수 합 → 양보 폭 안 GK 점수 → 두 값을 고정한 사용액 순으로 푼다."""
+    """필드 점수 합 → 양보 폭 안 GK 점수 → 두 값을 고정한 사용액 순으로 푼다.
+
+    공격 점수 우선이면 필드 합 다음에 양보 폭 안 공격 점수 합을 먼저 높이고,
+    뒤 단계는 그 공격 점수를 지킨다.
+    """
     candidates = prepared.candidates
     outfield = [0 if c.slot == GK_SLOT else c.score_units for c in candidates]
     goalkeeper = [c.score_units if c.slot == GK_SLOT else 0 for c in candidates]
+    focus = _focus(prepared.query)
+    targets = GROUP_SLOTS[focus.group] if focus else ()
+    attack = [c.score_units if c.slot in targets else 0 for c in candidates]
 
     def total(weights, values):
         return sum(w * x for w, x in zip(weights, values, strict=True))
@@ -660,22 +690,47 @@ def _solve_stat_score(snapshot, prepared, *, config, clock):
         if raw != cp_model.OPTIMAL:
             return finish("feasible", chosen=chosen, raw=name, price_status="not_run")
 
+        def improve(bounds, major, scale, chosen):
+            """하한 제약 안에서 'scale×major + 필드'를 높이고 증명 여부를 돌려준다."""
+            weights = [scale * m + f for m, f in zip(major, outfield, strict=True)]
+            model, variables, _ = _base_model(prepared)
+            for fixed, floor in bounds:
+                model.add(
+                    sum(w * x for w, x in zip(fixed, variables, strict=True)) >= floor
+                )
+            model.maximize(sum(w * x for w, x in zip(weights, variables, strict=True)))
+            raw, values = _solve_stage(model, variables, chosen, config, deadline)
+            if raw not in (
+                None,
+                cp_model.OPTIMAL,
+                cp_model.FEASIBLE,
+                cp_model.UNKNOWN,
+            ):
+                raise RuntimeError("단계 탐색이 이미 확인한 유효해와 모순됩니다.")
+            if values is not None and total(weights, values) >= total(weights, chosen):
+                chosen = values
+            return raw == cp_model.OPTIMAL, chosen
+
+        kept = []
+        if focus:
+            # 필드 변동폭이 양보 폭 이하라 계수 '폭+1'이면 공격 우선 순서가 정확하다.
+            floor = total(outfield, chosen) - ATTACK_CONCESSION_UNITS
+            proven, chosen = improve(
+                [(outfield, floor)], attack, ATTACK_CONCESSION_UNITS + 1, chosen
+            )
+            if not proven:
+                return finish(
+                    "feasible", chosen=chosen, raw=name, price_status="not_run"
+                )
+            kept = [(attack, total(attack, chosen))]
+
         # 필드를 GK_CONCESSION_UNITS까지 양보해 GK를 최대화하고, 같은 GK면 필드를
         # 최대화한다. 필드 변동폭이 양보 폭 이하라 계수 '폭+1'이면 순서가 정확하다.
         floor = total(outfield, chosen) - GK_CONCESSION_UNITS
-        weights = [
-            (GK_CONCESSION_UNITS + 1) * g + f
-            for g, f in zip(goalkeeper, outfield, strict=True)
-        ]
-        model, variables, _ = _base_model(prepared)
-        model.add(sum(w * x for w, x in zip(outfield, variables, strict=True)) >= floor)
-        model.maximize(sum(w * x for w, x in zip(weights, variables, strict=True)))
-        raw, values = _solve_stage(model, variables, chosen, config, deadline)
-        if raw not in (None, cp_model.OPTIMAL, cp_model.FEASIBLE, cp_model.UNKNOWN):
-            raise RuntimeError("GK 탐색이 이미 확인한 유효해와 모순됩니다.")
-        if values is not None and total(weights, values) >= total(weights, chosen):
-            chosen = values
-        if raw != cp_model.OPTIMAL:
+        proven, chosen = improve(
+            [(outfield, floor), *kept], goalkeeper, GK_CONCESSION_UNITS + 1, chosen
+        )
+        if not proven:
             return finish("feasible", chosen=chosen, raw=name, price_status="not_run")
 
         model, variables, digits = _base_model(prepared)
@@ -683,6 +738,10 @@ def _solve_stat_score(snapshot, prepared, *, config, clock):
             model.add(
                 sum(w * x for w, x in zip(fixed, variables, strict=True))
                 == total(fixed, chosen)
+            )
+        for fixed, floor in kept:
+            model.add(
+                sum(w * x for w, x in zip(fixed, variables, strict=True)) >= floor
             )
         chosen, price_status = _maximize_price(
             model,

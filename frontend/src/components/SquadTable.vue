@@ -11,6 +11,7 @@ const props = defineProps<{
   scoreLabel?: string;
   teamColor?: boolean;
   selectedSlot?: string | null;
+  pinnedSlots?: readonly string[];
 }>();
 
 const emit = defineEmits<{ select: [slot: string] }>();
@@ -69,6 +70,7 @@ function totalOvr(): number {
             <th scope="row" class="slot-cell display-num">{{ row.slot }}</th>
             <td class="name">
               {{ row.name }}
+              <span v-if="pinnedSlots?.includes(row.slot)" class="owned-tag" data-testid="row-pinned">고정</span>
               <span v-if="isOwned(row)" class="owned-tag" data-testid="row-owned">보유</span>
               <span class="id mono">spid {{ row.spid }}</span>
             </td>

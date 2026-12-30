@@ -23,6 +23,8 @@ import {
 import type { CardFetchResult } from '../services/cards';
 import {
   CONTRACT_VERSION_V2,
+  isScored,
+  OVR_VALUE,
   MULTI_FACTOR,
   scoreText,
   STAT_SCORE,
@@ -458,7 +460,7 @@ function mockStatScoreUnits(index: number): number {
 }
 
 function squadV2(squad: NonNullable<FinalResult['squad']>, objective: ObjectiveId): SquadV2 {
-  const scored = objective !== 'ovr';
+  const scored = isScored(objective);
   const rows = squad.rows.map((row, i) => {
     const units = !scored ? null : objective === STAT_SCORE ? mockStatScoreUnits(i) : mockScoreUnits(i);
     // 능력치 점수 모의 결과는 첫 필드 선수를 타 포지션으로 표시한다.
@@ -526,6 +528,8 @@ export function withObjective(v1: FinalResult, objective: ObjectiveId): FinalRes
       id: objective,
       policy: multi ? { ...MOCK_POLICY } : objective === STAT_SCORE ? { ...MOCK_STAT_POLICY } : null,
       stages: multi && success && squad ? stagesFor(v1.status, squad) : [],
+      // 가성비 모의 결과는 최댓값보다 3 낮게 골랐다고 표시한다.
+      ...(objective === OVR_VALUE && success && squad ? { value: { max_ovr: squad.total_ovr + 3, concession: 3 } } : {}),
     },
   };
 }

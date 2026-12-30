@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import type { Squad, SquadRow } from '../contracts/webAgentV1';
 import type { SquadV2 } from '../contracts/webAgentV2';
 import { formatScore, groupDigits } from '../utils/format';
@@ -22,6 +23,12 @@ function totalScore(): string {
   const s = props.squad;
   return 'total_score' in s && typeof s.total_score === 'string' ? s.total_score : '';
 }
+function isOwned(row: SquadRow): boolean {
+  return 'owned' in row && row.owned === true;
+}
+
+const purchase = computed(() => ('purchase_price' in props.squad ? (props.squad.purchase_price ?? null) : null));
+
 function totalOvr(): number {
   const s = props.squad;
   return props.teamColor && 'team_color' in s && s.team_color ? s.team_color.total_ovr : s.total_ovr;
@@ -62,6 +69,7 @@ function totalOvr(): number {
             <th scope="row" class="slot-cell display-num">{{ row.slot }}</th>
             <td class="name">
               {{ row.name }}
+              <span v-if="isOwned(row)" class="owned-tag" data-testid="row-owned">보유</span>
               <span class="id mono">spid {{ row.spid }}</span>
             </td>
             <td class="num">
@@ -91,10 +99,29 @@ function totalOvr(): number {
         </tfoot>
       </table>
     </div>
+    <p v-if="purchase !== null" class="purchase mono" data-testid="purchase-price">
+      구매 비용 {{ groupDigits(purchase) }} BP · 스쿼드 가치 {{ groupDigits(squad.total_price) }} BP
+    </p>
   </div>
 </template>
 
 <style scoped>
+.owned-tag {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  color: var(--status-verified);
+}
+
+.purchase {
+  padding: 0.5rem 1rem;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
 .gain {
   font-size: 0.6875rem;
   color: var(--status-verified);

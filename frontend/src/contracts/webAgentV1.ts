@@ -302,7 +302,7 @@ function parseRow(value: unknown, path: string): SquadRow {
   };
 }
 
-function parseSquad(value: unknown, path: string, conditions: Conditions): Squad {
+function parseSquad(value: unknown, path: string, conditions: Conditions, checkBudget: boolean): Squad {
   const o = obj(value, path);
   exactKeys(o, path, ['rows', 'total_price', 'total_salary', 'total_ovr', 'performance']);
   const rows = arr(o.rows, `${path}.rows`).map((r, i) => parseRow(r, `${path}.rows[${i}]`));
@@ -332,7 +332,7 @@ function parseSquad(value: unknown, path: string, conditions: Conditions): Squad
   if (sumPrice.toString() !== squad.total_price) fail(`${path}.total_price`, '행 합계와 일치하지 않습니다');
   if (sumSalary.toString() !== squad.total_salary) fail(`${path}.total_salary`, '행 합계와 일치하지 않습니다');
   if (sumOvr !== squad.total_ovr) fail(`${path}.total_ovr`, '행 합계와 일치하지 않습니다');
-  if (sumPrice > BigInt(conditions.price_cap)) fail(`${path}.total_price`, '예산 상한을 초과합니다');
+  if (checkBudget && sumPrice > BigInt(conditions.price_cap)) fail(`${path}.total_price`, '예산 상한을 초과합니다');
   if (sumSalary > BigInt(conditions.salary_cap)) fail(`${path}.total_salary`, '급여 상한을 초과합니다');
   return squad;
 }
@@ -358,7 +358,8 @@ function parseVersions(value: unknown, path: string): Record<string, string> {
 const SUCCESS: readonly FinalStatus[] = ['optimal', 'feasible'];
 
 /** final payload 검사. 상태와 결과 구조의 불변 조건이 맞지 않으면 성공 표시를 거부한다. */
-export function parseFinal(value: unknown): FinalResult {
+/** checkBudget=false는 v2의 보유 카드가 있는 결과 전용이다. 그때는 v2가 구매 비용으로 예산을 검사한다. */
+export function parseFinal(value: unknown, { checkBudget = true } = {}): FinalResult {
   const path = 'final';
   const o = obj(value, path);
   exactKeys(o, path, [
@@ -401,7 +402,7 @@ export function parseFinal(value: unknown): FinalResult {
     conditions,
     issues,
     supported: parseSupported(o.supported, `${path}.supported`),
-    squad: o.squad === null ? null : parseSquad(o.squad, `${path}.squad`, conditions!),
+    squad: o.squad === null ? null : parseSquad(o.squad, `${path}.squad`, conditions!, checkBudget),
     snapshot,
     versions: parseVersions(o.versions, `${path}.versions`),
     answer,

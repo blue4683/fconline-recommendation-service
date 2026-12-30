@@ -4,11 +4,11 @@
  * 모르는 필드·사유·스키마 버전은 거부한다.
  */
 import { arr, exactKeys, fail, int, obj, oneOf, type Obj } from './webAgentV1';
-import { DEFAULT_OBJECTIVE, MULTI_FACTOR, OBJECTIVE_IDS, STAT_SCORE, parsePolicy, type ObjectiveId, type ObjectivePolicy } from './webAgentV2';
+import { DEFAULT_OBJECTIVE, MULTI_FACTOR, OBJECTIVE_IDS, OVR_VALUE, STAT_SCORE, parsePolicy, type ObjectiveId, type ObjectivePolicy } from './webAgentV2';
 
 export const OBJECTIVES_SCHEMA = 'agent-objectives.v1';
 
-export const OBJECTIVE_REASONS = ['not_configured', 'policy_mismatch', 'synthetic_material', 'agent_unavailable'] as const;
+export const OBJECTIVE_REASONS = ['not_configured', 'policy_mismatch', 'synthetic_material', 'agent_unavailable', 'missing_abilities'] as const;
 export type ObjectiveReason = (typeof OBJECTIVE_REASONS)[number];
 
 /** 다요소 방식의 고정 탐색 설정. 표시용이며 브라우저가 요청에 싣지 않는다. */
@@ -58,7 +58,7 @@ function parseOption(value: unknown, path: string): ObjectiveOption {
   const parameters = o.parameters === null ? null : parseParameters(o.parameters, `${path}.parameters`);
 
   if (o.available !== (reason === null)) fail(`${path}.reason`, '사용 불가일 때만 사유가 있어야 합니다');
-  if (id === 'ovr') {
+  if (id === 'ovr' || id === OVR_VALUE) {
     if (policy !== null || parameters !== null) fail(path, 'OVR 방식에는 정책·설정이 없어야 합니다');
     if (reason !== null && reason !== 'agent_unavailable') fail(`${path}.reason`, 'OVR 방식은 서버 준비 실패로만 막힙니다');
   } else {
@@ -77,7 +77,7 @@ function parseOption(value: unknown, path: string): ObjectiveOption {
 
 /**
  * HTTP 상태와 본문을 함께 검사한다. 정상은 200, 서버 준비 실패(agent_unavailable)는 503이다.
- * OVR과 다요소는 정확히 한 번씩 있어야 하고 능력치 점수는 있으면 한 번이다. 기본 방식은 OVR이다.
+ * OVR과 다요소는 정확히 한 번씩 있어야 하고 능력치 점수와 가성비는 있으면 한 번이다. 기본 방식은 OVR이다.
  */
 export function parseObjectives(value: unknown, httpStatus: number): ObjectiveListing {
   const path = 'objectives';

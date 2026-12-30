@@ -7,6 +7,8 @@
 import {
   CONTRACT_VERSION,
   arr,
+  decimalString,
+  MAX_BP_DIGITS,
   exactKeys,
   fail,
   int,
@@ -27,11 +29,35 @@ import { parseTeamColor, type TeamColor } from './teamColor';
 
 export const CONTRACT_VERSION_V2 = 'web-agent.v2';
 
-export const OBJECTIVE_IDS = ['ovr', 'gk_priority_multi_factor', 'stat_score'] as const;
+export const OBJECTIVE_IDS = ['ovr', 'gk_priority_multi_factor', 'stat_score', 'ovr_value'] as const;
 export type ObjectiveId = (typeof OBJECTIVE_IDS)[number];
 export const DEFAULT_OBJECTIVE: ObjectiveId = 'ovr';
 export const MULTI_FACTOR: ObjectiveId = 'gk_priority_multi_factor';
 export const STAT_SCORE: ObjectiveId = 'stat_score';
+export const OVR_VALUE: ObjectiveId = 'ovr_value';
+/** 선수 점수와 정책 출처가 있는 방식. 그 밖의 방식은 OVR만 쓴다. */
+export const isScored = (id: ObjectiveId): boolean => id === MULTI_FACTOR || id === STAT_SCORE;
+
+/** 선수 지정 상한 (docs/squad-options-contract.md §2). */
+export const ADJUSTMENT_LIMITS = { exclude: 50, pin: 11, owned: 30 } as const;
+export const EXCLUDE_SCOPES = ['person', 'card'] as const;
+
+export interface ExcludeItem {
+  scope: (typeof EXCLUDE_SCOPES)[number];
+  id: string;
+}
+export interface OwnedItem {
+  spid: string;
+  reinforce_level: number;
+}
+export interface PinItem extends OwnedItem {
+  slot: string;
+}
+export interface Adjustments {
+  exclude?: ExcludeItem[];
+  pin?: PinItem[];
+  owned?: OwnedItem[];
+}
 
 export const STAGE_NAMES = ['outfield_ovr', 'gk_ovr', 'multi_factor'] as const;
 export type StageName = (typeof STAGE_NAMES)[number];
@@ -68,6 +94,7 @@ export interface PlayerRule {
 export interface ConditionsV2 extends Conditions {
   player_rules?: PlayerRule[];
   focus?: { group: PlayerGroup };
+  adjustments?: Adjustments;
 }
 
 export interface StreamRequestV2 {
@@ -75,6 +102,7 @@ export interface StreamRequestV2 {
   request_id: string;
   message: string;
   objective: ObjectiveId;
+  adjustments?: Adjustments;
 }
 
 export interface SquadRowV2 extends SquadRow {
@@ -85,6 +113,8 @@ export interface SquadRowV2 extends SquadRow {
   team_color_ovr?: number;
   /** conditions.player_rules가 있을 때만 있다. null은 양발 관측 없음이다. */
   weak_foot?: number | null;
+  /** 보유 카드에만 있다. 가격은 참고가격 그대로다. */
+  owned?: true;
 }
 
 export interface SquadV2 extends Squad {
@@ -94,6 +124,8 @@ export interface SquadV2 extends Squad {
   total_score_units: number | null;
   total_score: string | null;
   team_color?: TeamColor;
+  /** 보유 지정이 있을 때만 있다. 보유 카드를 뺀 구매 비용이다. */
+  purchase_price?: string;
 }
 
 export interface ObjectivePolicy {
@@ -112,6 +144,10 @@ export interface ObjectiveResult {
   id: ObjectiveId;
   policy: ObjectivePolicy | null;
   stages: ObjectiveStage[];
+  /** 가성비 성공 결과에만 있다. */
+  value?: { max_ovr: number; concession: number };
+  /** 팀컬러 적용 OVR로 골랐을 때만 있다. */
+  ovr_basis?: 'team_color';
 }
 
 export interface FinalResultV2 extends Omit<FinalResult, 'squad' | 'conditions'> {
@@ -173,14 +209,71 @@ function parseStage(value: unknown, path: string): ObjectiveStage {
 
 function parseObjective(value: unknown, path: string): ObjectiveResult {
   const o = obj(value, path);
-  exactKeys(o, path, ['id', 'policy', 'stages']);
+  exactKeys(o, path, ['id', 'policy', 'stages'], ['value', 'ovr_basis']);
   const id = oneOf(o.id, OBJECTIVE_IDS, `${path}.id`);
   const policy = o.policy === null ? null : parsePolicy(o.policy, `${path}.policy`);
   const stages = arr(o.stages, `${path}.stages`).map((s, i) => parseStage(s, `${path}.stages[${i}]`));
-  if (id === 'ovr' && (policy !== null || stages.length > 0)) fail(path, 'OVR 방식에는 정책·단계가 없어야 합니다');
-  if (id !== 'ovr' && policy === null) fail(`${path}.policy`, '점수 방식에는 정책 출처가 필요합니다');
+  if (!isScored(id) && (policy !== null || stages.length > 0)) fail(path, 'OVR 방식에는 정책·단계가 없어야 합니다');
+  if (isScored(id) && policy === null) fail(`${path}.policy`, '점수 방식에는 정책 출처가 필요합니다');
   if (id === STAT_SCORE && stages.length > 0) fail(`${path}.stages`, '능력치 점수 방식에는 단계 요약이 없어야 합니다');
-  return { id, policy, stages };
+  const result: ObjectiveResult = { id, policy, stages };
+  if (has(o, 'value')) {
+    if (id !== OVR_VALUE) fail(`${path}.value`, '가성비 방식에만 있습니다');
+    const value = obj(o.value, `${path}.value`);
+    exactKeys(value, `${path}.value`, ['max_ovr', 'concession']);
+    result.value = {
+      max_ovr: int(value.max_ovr, `${path}.value.max_ovr`, 0, 2640),
+      concession: int(value.concession, `${path}.value.concession`, 0, 2640),
+    };
+  }
+  if (has(o, 'ovr_basis')) {
+    if (isScored(id)) fail(`${path}.ovr_basis`, 'OVR 방식에만 있습니다');
+    result.ovr_basis = oneOf(o.ovr_basis, ['team_color'] as const, `${path}.ovr_basis`);
+  }
+  return result;
+}
+
+function parseOwned(value: unknown, path: string, extraKeys: readonly string[] = []): OwnedItem {
+  const o = obj(value, path);
+  exactKeys(o, path, [...extraKeys, 'spid', 'reinforce_level']);
+  return {
+    spid: decimalString(o.spid, `${path}.spid`, 30),
+    reinforce_level: int(o.reinforce_level, `${path}.reinforce_level`, 5, 11),
+  };
+}
+
+/** 적용한 제외·고정·보유. 빈 목록과 빈 객체는 서버가 싣지 않으므로 거부한다. */
+export function parseAdjustments(value: unknown, path: string): Adjustments {
+  const o = obj(value, path);
+  exactKeys(o, path, [], ['exclude', 'pin', 'owned']);
+  const list = <T>(key: keyof typeof ADJUSTMENT_LIMITS, parse: (v: unknown, p: string) => T, id: (v: T) => string): T[] => {
+    const items = arr(o[key], `${path}.${key}`).map((v, i) => parse(v, `${path}.${key}[${i}]`));
+    if (items.length === 0 || items.length > ADJUSTMENT_LIMITS[key]) fail(`${path}.${key}`, '항목 수가 범위를 벗어났습니다');
+    if (new Set(items.map(id)).size !== items.length) fail(`${path}.${key}`, '중복 항목이 있습니다');
+    return items;
+  };
+  const out: Adjustments = {};
+  if (has(o, 'exclude')) {
+    out.exclude = list(
+      'exclude',
+      (v, p) => {
+        const item = obj(v, p);
+        exactKeys(item, p, ['scope', 'id']);
+        return { scope: oneOf(item.scope, EXCLUDE_SCOPES, `${p}.scope`), id: decimalString(item.id, `${p}.id`, 30) };
+      },
+      (v) => `${v.scope}:${v.id}`,
+    );
+  }
+  if (has(o, 'pin')) {
+    out.pin = list(
+      'pin',
+      (v, p) => ({ ...parseOwned(v, p, ['slot']), slot: str(obj(v, p).slot, `${p}.slot`, { nonEmpty: true }) }),
+      (v) => v.slot,
+    );
+  }
+  if (has(o, 'owned')) out.owned = list('owned', parseOwned, (v) => `${v.spid}:${v.reinforce_level}`);
+  if (Object.keys(out).length === 0) fail(path, '비어 있을 수 없습니다');
+  return out;
 }
 
 const has = (o: Obj, key: string) => Object.prototype.hasOwnProperty.call(o, key);
@@ -196,10 +289,12 @@ function parsePlayerRule(value: unknown, path: string): PlayerRule {
 }
 
 /** 선택 항목을 떼어 검사한다. 항목이 있으면 비거나 null일 수 없다. */
-function splitConditions(value: unknown, path: string): { rest: unknown; extra: Pick<ConditionsV2, 'player_rules' | 'focus'> } {
+type ConditionExtras = Pick<ConditionsV2, 'player_rules' | 'focus' | 'adjustments'>;
+
+function splitConditions(value: unknown, path: string): { rest: unknown; extra: ConditionExtras } {
   if (value === null || value === undefined) return { rest: value, extra: {} };
   const rest: Obj = { ...obj(value, path) };
-  const extra: Pick<ConditionsV2, 'player_rules' | 'focus'> = {};
+  const extra: ConditionExtras = {};
   if (has(rest, 'player_rules')) {
     const rules = arr(rest.player_rules, `${path}.player_rules`);
     if (rules.length !== 1) fail(`${path}.player_rules`, '조건 1개가 필요합니다');
@@ -212,7 +307,41 @@ function splitConditions(value: unknown, path: string): { rest: unknown; extra: 
     extra.focus = { group: oneOf(focus.group, PLAYER_GROUPS, `${path}.focus.group`) };
     delete rest.focus;
   }
+  if (has(rest, 'adjustments')) {
+    extra.adjustments = parseAdjustments(rest.adjustments, `${path}.adjustments`);
+    delete rest.adjustments;
+  }
   return { rest, extra };
+}
+
+/** 지정(제외·고정·보유)과 결과 행을 대조하고 보유 표시와 구매 비용을 확인한다. */
+function withAdjustments(squad: SquadV2, rawRows: Obj[], rawPurchase: unknown, conditions: ConditionsV2, path: string): SquadV2 {
+  const { exclude = [], pin = [], owned = [] } = conditions.adjustments ?? {};
+  const same = (row: SquadRow, item: OwnedItem) => row.spid === item.spid && row.reinforce_level === item.reinforce_level;
+  for (const [i, row] of squad.rows.entries()) {
+    if (exclude.some((x) => x.id === (x.scope === 'person' ? row.person_id : row.spid))) {
+      fail(`${path}.rows[${i}]`, '제외한 선수가 있습니다');
+    }
+  }
+  for (const item of pin) {
+    const row = squad.rows.find((r) => r.slot === item.slot);
+    if (!row || !same(row, item)) fail(`${path}.rows`, '고정한 선수가 그 자리에 없습니다');
+  }
+  const rows = squad.rows.map((row, i) => {
+    const isOwned = owned.some((item) => same(row, item));
+    const flag = rawRows[i]!.owned;
+    if (flag !== (isOwned ? true : undefined)) fail(`${path}.rows[${i}].owned`, '보유 지정과 다릅니다');
+    return isOwned ? { ...row, owned: true as const } : row;
+  });
+  if ((rawPurchase === undefined) !== (owned.length === 0)) {
+    fail(`${path}.purchase_price`, '보유 지정이 있을 때만 있어야 합니다');
+  }
+  const paid = rows.reduce((total, r) => total + (r.owned ? 0n : BigInt(r.price)), 0n);
+  if (paid > BigInt(conditions.price_cap)) fail(`${path}.purchase_price`, '예산 상한을 초과합니다');
+  if (rawPurchase === undefined) return { ...squad, rows };
+  const purchase = decimalString(rawPurchase, `${path}.purchase_price`, MAX_BP_DIGITS + 2);
+  if (purchase !== paid.toString()) fail(`${path}.purchase_price`, '보유 카드를 뺀 합계와 일치하지 않습니다');
+  return { ...squad, rows, purchase_price: purchase };
 }
 
 /** 약발 값이 조건 대상 자리에서 하한을 지키는지 대조한다. */
@@ -282,6 +411,8 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
   let squadExtra: Obj | null = null;
   let rowExtras: Obj[] = [];
   let teamColor: unknown;
+  let purchase: unknown;
+  let rawRows: Obj[] = [];
   const { rest: conditionsBody, extra: playerConditions } = splitConditions(o.conditions, `${path}.conditions`);
   const hasRules = playerConditions.player_rules !== undefined;
   const v1Body: Obj = {
@@ -295,6 +426,14 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
     const hasTeamColor = Object.prototype.hasOwnProperty.call(body, 'team_color');
     teamColor = hasTeamColor ? body.team_color : undefined;
     delete body.team_color;
+    purchase = has(body, 'purchase_price') ? body.purchase_price : undefined;
+    delete body.purchase_price;
+    rawRows = arr(body.rows, `${squadPath}.rows`).map((r, i) => obj(r, `${squadPath}.rows[${i}]`));
+    body.rows = rawRows.map((r) => {
+      const row = { ...r };
+      delete row.owned;
+      return row;
+    });
     const squad = split(body, squadPath, SQUAD_V2);
     squadExtra = squad.extra;
     const rows = arr(squad.rest.rows, `${squadPath}.rows`).map((r, i) =>
@@ -307,7 +446,8 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
     rowExtras = rows.map((r) => r.extra);
     v1Body.squad = { ...squad.rest, rows: rows.map((r) => r.rest) };
   }
-  const base = parseFinal(v1Body);
+  // 보유 카드가 있으면 예산은 총액이 아니라 구매 비용으로 검사한다.
+  const base = parseFinal(v1Body, { checkBudget: playerConditions.adjustments?.owned === undefined });
   const conditions: ConditionsV2 | null = base.conditions === null ? null : { ...base.conditions, ...playerConditions };
   const objective = parseObjective(top.extra.objective, `${path}.objective`);
   // OVR 방식은 점수가 없어야 하며, 있으면 아래 방식 대조에서 거부한다.
@@ -346,10 +486,11 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
     }
     squad = { ...base.squad, rows, outfield_ovr, gk_ovr, total_score_units, total_score };
     if (teamColor !== undefined) squad = withTeamColor(squad, teamColor, rowExtras, base.conditions?.team_color, sp);
+    squad = withAdjustments(squad, rawRows, purchase, conditions!, sp);
   }
 
   const success = base.status === 'optimal' || base.status === 'feasible';
-  const hasScore = objective.id !== 'ovr';
+  const hasScore = isScored(objective.id);
   const multiFactor = objective.id === MULTI_FACTOR;
   if (squad !== null && hasScore !== (squad.total_score_units !== null)) {
     fail(`${path}.squad`, '방식과 점수 유무가 일치하지 않습니다');
@@ -361,6 +502,18 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
     // 서버는 세 단계를 실행 순서(필드 OVR → GK OVR → 다요소)로 보낸다. 웹은 이 순서만 받는다.
     const names = objective.stages.map((s) => s.name).join();
     if (names !== STAGE_NAMES.join()) fail(`${path}.objective.stages`, '필드 OVR·GK OVR·다요소 세 단계가 순서대로 필요합니다');
+  }
+
+  if (objective.ovr_basis && squad !== null && !squad.team_color) {
+    fail(`${path}.squad.team_color`, '팀컬러 적용 OVR로 고른 결과에는 팀컬러가 필요합니다');
+  }
+  if ((objective.value !== undefined) !== (success && objective.id === OVR_VALUE)) {
+    fail(`${path}.objective.value`, '가성비 성공 결과에만 있어야 합니다');
+  }
+  if (objective.value && squad) {
+    const reached = objective.ovr_basis ? squad.team_color!.total_ovr : squad.total_ovr;
+    const { max_ovr, concession } = objective.value;
+    if (reached > max_ovr || reached < max_ovr - concession) fail(`${path}.objective.value`, 'OVR 합이 양보 범위를 벗어났습니다');
   }
 
   if (conditions?.focus && objective.id !== STAT_SCORE) {

@@ -13,10 +13,14 @@ from FRS.core.team_color import (
     rules_version,
 )
 from FRS.schema.models import DataStatus
+from FRS.schema.scope import PRIORITY_CLUBS
 
 CARD_SCHEMA = "agent-card.v1"
 TEAM_COLOR_SCHEMA = "agent-card-team-color.v1"
 CARD_LEVELS = range(5, 12)
+SEARCH_SCHEMA = "agent-card-search.v1"
+SEARCH_LIMIT = 20
+SEARCH_QUERY_LENGTH = 30
 SEASON_LABEL_FILE = "season_label.json"
 
 
@@ -136,4 +140,102 @@ def card_team_color(records, spid, level, club_name, members8, members11, now):
         club=club,
         enhancement=enhancement,
         missing_stats=[name for name in club["stats"] if name not in detail["stats"]],
+    )
+
+
+def _squash(text):
+    return "".join(text.split()).casefold()
+
+
+def _usable(row, now):
+    return (
+        row.status == DataStatus.OK
+        and row.valid_until is not None
+        and now < row.valid_until
+    )
+
+
+def search_cards(records, club_name, query, level, labels, now: datetime):
+    """결과에 없는 카드를 지정할 수 있게 요청 클럽 카드를 이름으로 찾는다."""
+    if level not in CARD_LEVELS:
+        raise CardUnavailable("unsupported_level", 422)
+    if club_name not in PRIORITY_CLUBS:
+        raise CardUnavailable("unsupported_club", 422)
+    needle = _squash(query)
+    if not needle or len(query) > SEARCH_QUERY_LENGTH:
+        raise CardUnavailable("invalid_query", 422)
+    memberships = [
+        row
+        for row in records["team_colors"]
+        if row.type == "club" and row.name == club_name and row.status == DataStatus.OK
+    ]
+    if not memberships:
+        raise CardUnavailable("club_not_observed", 404)
+    members = {row.spid for row in memberships if _usable(row, now)}
+    if not members:
+        raise CardUnavailable("data_expired", 409)
+    named = [
+        card
+        for card in records["cards"]
+        if card.spid in members
+        and card.status == DataStatus.OK
+        and needle in _squash(card.name)
+    ]
+    cards = [card for card in named if _usable(card, now)]
+    if named and not cards:
+        raise CardUnavailable("data_expired", 409)
+    wanted = {card.spid for card in cards}
+
+    def graded(resource):
+        return {
+            row.spid: row
+            for row in records[resource]
+            if row.spid in wanted and row.reinforce_level == level
+        }
+
+    deltas = graded("reinforcements")
+    salaries, prices = graded("salaries"), graded("prices")
+    found = []
+    for card in cards:
+        position_ovr = card.position_ovr
+        if level != card.base_reinforce_level:
+            delta = deltas.get(card.spid)
+            if (
+                delta is None
+                or delta.status != DataStatus.OK
+                or delta.baseline_card_version != card.version
+            ):
+                continue
+            position_ovr = delta.position_ovr
+        position_ovr = {
+            str(p): position_ovr[p] for p in card.positions if p in position_ovr
+        }
+        if not position_ovr:
+            continue
+        salary, price = salaries.get(card.spid), prices.get(card.spid)
+        found.append(
+            dict(
+                spid=str(card.spid),
+                person_id=str(card.person_id),
+                name=card.name,
+                season_id=card.season_id,
+                season=labels.get(card.season_id),
+                reinforce_level=level,
+                positions=list(position_ovr),
+                position_ovr=position_ovr,
+                salary=None
+                if salary is None or not _usable(salary, now)
+                else str(salary.salary),
+                price=None
+                if price is None or not _usable(price, now)
+                else str(price.price),
+            )
+        )
+    found.sort(
+        key=lambda item: (-max(item["position_ovr"].values()), int(item["spid"]))
+    )
+    return dict(
+        schema_version=SEARCH_SCHEMA,
+        items=found[:SEARCH_LIMIT],
+        truncated=len(found) > SEARCH_LIMIT,
     )

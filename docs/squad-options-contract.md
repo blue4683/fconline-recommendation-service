@@ -148,7 +148,7 @@ R은 OVR 합, P는 총비용이다. 세 단계가 90초를 공유한다.
 `GET /cards/search?club=리버풀&q=살라&level=8`, 응답 스키마 `agent-card-search.v1`.
 
 - 항목: `spid`, `person_id`, 이름, 시즌, 강화, 등록 포지션과 그 OVR, 급여, 참고가격. OVR이 높은 순, 같으면 `spid` 순으로 최대 20건이며 더 있으면 `truncated: true`다.
-- 이름은 공백을 무시한 부분 일치다. `q`는 1~30자다. 만료된 자료와 지원하지 않는 클럽·강화는 기존 카드 API와 같은 오류로 답한다.
+- 이름은 공백을 무시한 부분 일치다. `q`는 1~30자다. `level`을 생략하면 5다. 그 강화 값이 관측되지 않은 카드는 빼고, 급여·참고가격이 없거나 만료됐으면 `null`이다. 지원하지 않는 값은 `unsupported_club`·`unsupported_level`·`invalid_query`(422), 만료는 `data_expired`(409)다. 항목의 포지션은 `positions`(목록)와 `position_ovr`(포지션별 값)다. 만료된 자료와 지원하지 않는 클럽·강화는 기존 카드 API와 같은 오류로 답한다.
 
 ## 8. 제외 문장 입력
 

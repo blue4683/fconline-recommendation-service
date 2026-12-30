@@ -20,6 +20,7 @@ from FRS.api.agent_cards import (
     CardUnavailable,
     card_detail,
     card_team_color,
+    search_cards,
     season_labels,
 )
 from FRS.api.agent_contract import WEB_CONTRACT_V2
@@ -388,6 +389,15 @@ def create_agent_app(
         except (ValueError, OSError) as exc:
             log_failure("card_failed", exc, app="agent")
             return JSONResponse({"detail": {"code": "internal_error"}}, status_code=500)
+
+    # /cards/{spid}보다 먼저 등록해야 "search"를 카드 번호로 읽지 않는다.
+    @app.get("/cards/search")
+    async def card_search(club: str, q: str, level: int = 5):
+        return read_card(
+            lambda service, records: search_cards(
+                records, club, q, level, season_labels(service.material), clock()
+            )
+        )
 
     @app.get("/cards/{spid}")
     async def card(spid: int, level: int = 5):

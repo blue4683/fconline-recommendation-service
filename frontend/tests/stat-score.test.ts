@@ -24,6 +24,7 @@ const listing = (id: Parameters<typeof objectivesResponse>[0] = 'available') =>
 describe('방식 목록', () => {
   it('2개 목록과 stat_score가 있는 3개 목록을 모두 받는다', () => {
     const three = listing();
+    three.objectives.splice(3);
     expect(parseObjectives(clone(three), 200).objectives.map((o) => o.id)).toEqual(['ovr', 'gk_priority_multi_factor', 'stat_score']);
     three.objectives.pop();
     expect(parseObjectives(three, 200).objectives.map((o) => o.id)).toEqual(['ovr', 'gk_priority_multi_factor']);

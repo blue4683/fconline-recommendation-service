@@ -444,6 +444,8 @@ export function objectivesResponse(id: ObjectiveListingId): { status: number; bo
           policy: id === 'synthetic_material' ? null : { ...MOCK_STAT_POLICY },
           parameters: null,
         },
+        // 가성비는 OVR만 쓰므로 서버가 준비되면 항상 고를 수 있다.
+        { id: 'ovr_value', available: true, reason: null, policy: null, parameters: null },
       ],
     },
   };

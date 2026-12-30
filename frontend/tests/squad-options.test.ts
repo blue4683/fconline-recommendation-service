@@ -61,7 +61,6 @@ describe('방식 목록', () => {
     const raw = objectivesResponse('available');
     const body = clone(raw.body) as { objectives: Record<string, unknown>[] };
     body.objectives[1] = { ...body.objectives[1], available: false, reason: 'missing_abilities', policy: null };
-    body.objectives.push({ id: 'ovr_value', available: true, reason: null, policy: null, parameters: null });
     const listing = parseObjectives(body, 200);
     expect(listing.objectives.map((o) => o.id)).toContain('ovr_value');
 
@@ -73,8 +72,9 @@ describe('방식 목록', () => {
     expect(w.get('[data-testid="objective-reason"]').text()).toContain('능력치가 없어');
   });
 
-  it('지금 서버의 세 항목 목록도 읽는다', () => {
+  it('가성비가 없는 세 항목 목록도 읽는다', () => {
     const body = clone(objectivesResponse('available').body) as { objectives: unknown[] };
+    body.objectives.pop();
     expect(parseObjectives(body, 200).objectives).toHaveLength(3);
   });
 });

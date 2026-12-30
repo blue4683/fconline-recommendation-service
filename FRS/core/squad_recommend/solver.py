@@ -1024,7 +1024,13 @@ def _solve_team_color(snapshot, prepared, *, config, clock, value):
         )
 
     def build(needed, weights, floor, cost_cap=None):
-        model, variables, digits = _base_model(searched)
+        # 조합이 달라도 공통 제약은 같으므로 한 번 만든 모델을 복제한다.
+        base, base_variables, base_digits = shared
+        model = base.clone()
+        variables = [
+            model.get_bool_var_from_proto_index(v.index) for v in base_variables
+        ]
+        digits = tuple(model.get_int_var_from_proto_index(d.index) for d in base_digits)
         for minimum, size in needed:
             model.add(term([level >= minimum for level in levels], variables) >= size)
         model.add(term(weights, variables) >= floor)
@@ -1070,17 +1076,32 @@ def _solve_team_color(snapshot, prepared, *, config, clock, value):
     def not_run():
         return {} if value else dict(price_optimization_status="not_run")
 
+    def satisfies(values, needed, weights, floor):
+        return total(weights, values) >= floor and all(
+            total([level >= minimum for level in levels], values) >= size
+            for minimum, size in needed
+        )
+
     deadline = monotonic() + config.max_time_seconds
     try:
+        shared = _base_model(searched)
         # 1. 적용 합 최대. 뒤 조합은 지금까지의 최댓값보다 높은 해만 찾는다.
         chosen, best, proven = None, -1, True
+        # 조합별로 확인한 계산 합의 상한. 뒤 단계에서 해가 없는 조합을 다시 풀지 않는다.
+        ceilings = []
         for needed, bonus in cases:
             weights = weights_of(bonus)
-            if reachable(weights) <= best:
+            ceiling = reachable(weights)
+            ceilings.append(ceiling)
+            if ceiling <= best:
                 continue
             model, variables, _ = build(needed, weights, best + 1)
             model.maximize(term(weights, variables))
             raw, values = attempt(model, variables, None)
+            if raw == cp_model.OPTIMAL:
+                ceilings[-1] = total(weights, values)
+            elif raw == cp_model.INFEASIBLE:
+                ceilings[-1] = best
             if values is not None and applied(values) > best:
                 chosen, best = values, applied(values)
             proven &= raw in (cp_model.OPTIMAL, cp_model.INFEASIBLE)
@@ -1096,15 +1117,18 @@ def _solve_team_color(snapshot, prepared, *, config, clock, value):
         if not value:
             # 2. 최대 적용 합을 지키며 사용액을 최대화한다.
             spent, price_status = total(prices, chosen), "optimal"
-            for needed, bonus in cases:
+            for (needed, bonus), ceiling in zip(cases, ceilings, strict=True):
                 weights = weights_of(bonus)
-                if spent >= query.price_cap or reachable(weights) < best:
+                if spent >= query.price_cap or ceiling < best:
                     continue
                 model, variables, digits = build(needed, weights, best)
-                hint = chosen if applied(chosen) == best else None
-                raw, values = attempt(model, variables, hint)
-                if raw == cp_model.INFEASIBLE:
-                    continue
+                if satisfies(chosen, needed, weights, best):
+                    # 이미 가진 해가 이 조합의 제약을 지키면 시작 해를 다시 찾지 않는다.
+                    values = chosen
+                else:
+                    raw, values = attempt(model, variables, None)
+                    if raw == cp_model.INFEASIBLE:
+                        continue
                 if values is None:
                     price_status = "incomplete"
                     continue
@@ -1133,9 +1157,9 @@ def _solve_team_color(snapshot, prepared, *, config, clock, value):
         # 2. 양보 폭 안에서 비용 최소.
         floor = best - OVR_CONCESSION
         cost = total(prices, chosen)
-        for needed, bonus in cases:
+        for (needed, bonus), ceiling in zip(cases, ceilings, strict=True):
             weights = weights_of(bonus)
-            if reachable(weights) < floor:
+            if ceiling < floor:
                 continue
             model, variables, digits = build(needed, weights, floor, cost)
             raw, values = attempt(model, variables, None)
@@ -1162,9 +1186,9 @@ def _solve_team_color(snapshot, prepared, *, config, clock, value):
 
         # 3. 같은 비용에서 적용 합 최대.
         reached = applied(chosen)
-        for needed, bonus in cases:
+        for (needed, bonus), ceiling in zip(cases, ceilings, strict=True):
             weights = weights_of(bonus)
-            if reachable(weights) <= reached:
+            if ceiling <= reached:
                 continue
             model, variables, _ = build(needed, weights, reached + 1, cost)
             model.maximize(term(weights, variables))

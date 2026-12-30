@@ -215,8 +215,7 @@ def _scored(objective):
 
 
 def _read(snapshot, when):
-    if not isinstance(snapshot, RequestSnapshot):
-        raise SnapshotError("invalid_snapshot")
+    """스냅샷 bytes의 내용을 검증한다. 만료는 호출자가 매번 확인한다."""
     data = snapshot.to_dict()
     query = SnapshotQuery.model_validate(data["query"])
     if when < query.t0:
@@ -386,8 +385,6 @@ def _read(snapshot, when):
         expected["team_color_basis"] = basis_spec()
     if data["metadata"] != expected:
         raise SnapshotError("snapshot_metadata_mismatch")
-    if deadlines and when >= min(deadlines):
-        raise SnapshotExpired("data_expired")
     return PreparedSnapshot(
         query,
         snapshot.snapshot_id,
@@ -399,14 +396,28 @@ def _read(snapshot, when):
 
 
 def prepare_snapshot(snapshot, *, when):
-    """모든 유효 후보의 관측/계약/메타를 재검증한다. 원본 저장소를 조회하지 않는다."""
+    """모든 유효 후보의 관측/계약/메타를 재검증한다. 원본 저장소를 조회하지 않는다.
+
+    bytes가 바뀌지 않는 같은 스냅샷 객체는 내용 검증을 한 번만 하고, 시각 조건은
+    호출할 때마다 확인한다. 검증에 실패한 결과는 남기지 않는다.
+    """
     when = _aware(when)
-    try:
-        return _read(snapshot, when)
-    except SnapshotError:
-        raise
-    except (ValueError, TypeError, KeyError, AttributeError) as error:
-        raise SnapshotError("invalid_snapshot") from error
+    if not isinstance(snapshot, RequestSnapshot):
+        raise SnapshotError("invalid_snapshot")
+    prepared = snapshot._verified
+    if prepared is None:
+        try:
+            prepared = _read(snapshot, when)
+        except SnapshotError:
+            raise
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
+            raise SnapshotError("invalid_snapshot") from error
+        object.__setattr__(snapshot, "_verified", prepared)
+    elif when < prepared.query.t0:
+        raise SnapshotError("time_before_snapshot")
+    if prepared.valid_until is not None and when >= prepared.valid_until:
+        raise SnapshotExpired("data_expired")
+    return prepared
 
 
 def validate_squad(snapshot, selection: SquadSelection, *, when):

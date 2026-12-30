@@ -11,7 +11,11 @@ from datetime import datetime
 
 from FRS.agent.graph import AgentRunResult
 from FRS.core.request_normalization import ConditionNormalizationResult
-from FRS.core.squad_recommend.objective import GK_PRIORITY
+from FRS.core.squad_recommend.objective import (
+    GK_PRIORITY,
+    OVR_CONCESSION,
+    OVR_VALUE,
+)
 from FRS.core.squad_recommend.player_conditions import weak_foot
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.solver import EngineResult
@@ -74,6 +78,15 @@ _STAT_SUCCESS = {
 _STAT_PRICE_INCOMPLETE = (
     " 같은 필드·GK 점수 안의 최대 예산 활용은 시간 내 확인하지 못했습니다."
 )
+
+
+# 가성비(web-agent.v2). 점수가 없고 OVR 합을 양보 폭 안에서 비용과 바꾼다.
+_VALUE_SUCCESS = {
+    "optimal": "{basis} OVR 합을 최댓값보다 3점까지 양보해 총비용을 최소로 한 11명을 "
+    "검증했고 단계별 최적성을 확인했습니다.",
+    "feasible": "{basis} OVR 합을 양보 폭 안에서 비용과 바꾼 11명을 검증했습니다. "
+    "OVR 최댓값이나 최소 비용의 일부는 확인하지 못했습니다.",
+}
 
 
 # 선수 조건이 있는 요청에만 덧붙인다. 조건이 없으면 문구와 사양 해시가 그대로다.
@@ -164,6 +177,24 @@ def multi_factor_presentation_spec():
     }
 
 
+def ovr_value_presentation_spec():
+    """가성비 출력 사양. 다른 목적의 출력 사양 해시는 바꾸지 않는다."""
+    spec = dict(
+        base=presentation_spec()["presentation_version"],
+        objective=OVR_VALUE,
+        rows="ovr_rows_only",
+        concession=OVR_CONCESSION,
+        value="max_ovr_and_concession_on_success_only",
+        basis=dict(_MF_BASIS),
+        success=dict(_VALUE_SUCCESS),
+        observed_price_note=_OBSERVED_PRICE_NOTE,
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
 def score_text(units):
     return f"{units // 100}.{units % 100:02d}"
 
@@ -223,11 +254,13 @@ def present_agent_result(
         "ovr": presentation_spec,
         GK_PRIORITY: multi_factor_presentation_spec,
         STAT_SCORE: stat_score_presentation_spec,
+        OVR_VALUE: ovr_value_presentation_spec,
     }
     if objective not in specs:
         raise ValueError("지원하는 추천 방식이 필요합니다.")
     multi_factor = objective == GK_PRIORITY
     stat_mode = objective == STAT_SCORE
+    value_mode = objective == OVR_VALUE
     source, messages = _MODES[data_mode]
     price_status = None
     policy_id = None
@@ -267,6 +300,10 @@ def present_agent_result(
             # 점수가 가능해에 그치면 사용액 단계도 실행하지 않는다.
             if price_status != "optimal":
                 answer += _STAT_PRICE_INCOMPLETE
+        elif value_mode and status in _VALUE_SUCCESS:
+            answer = _VALUE_SUCCESS[status].format(basis=_MF_BASIS[data_mode])
+            if data_mode == "observed":
+                answer += _OBSERVED_PRICE_NOTE
         elif status == "optimal" and price_status == "incomplete":
             answer += _PRICE_INCOMPLETE
         if missing_data and status == "infeasible":
@@ -447,6 +484,16 @@ def present_agent_result(
                 payload["squad"].update(
                     total_score_units=report.total_score_units,
                     total_score=score_text(report.total_score_units),
+                )
+            if value_mode:
+                top = engine.max_ovr
+                if top is None or not top - OVR_CONCESSION <= report.total_ovr <= top:
+                    raise ValueError
+                payload["objective"] = dict(
+                    id=OVR_VALUE,
+                    policy=None,
+                    stages=[],
+                    value=dict(max_ovr=top, concession=OVR_CONCESSION),
                 )
             if multi_factor:
                 payload["objective"]["stages"] = [

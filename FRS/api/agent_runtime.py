@@ -40,7 +40,9 @@ from FRS.core.squad_recommend.objective import (
     GK_PRIORITY,
     GK_TOLERANCE,
     OUTFIELD_TOLERANCE,
+    OVR_VALUE,
     MultiFactorObjective,
+    OvrValueObjective,
 )
 from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
 from FRS.schema.models import DataStatus
@@ -159,6 +161,14 @@ def objectives_listing(objective, reason, data_mode=None):
                 available=stat is not None,
                 reason=stat_reason,
                 policy=None if stat is None else stat_score_policy(),
+                parameters=None,
+            ),
+            # OVR만 쓰므로 자료 모드와 무관하게 서버 준비 실패일 때만 막는다.
+            dict(
+                id=OVR_VALUE,
+                available=ovr_reason is None,
+                reason=ovr_reason,
+                policy=None,
                 parameters=None,
             ),
         ],
@@ -397,6 +407,8 @@ class AgentService:
 
     def objective_for(self, name):
         """요청한 방식의 (목적, 사용 불가 사유). OVR은 둘 다 None이다."""
+        if name == OVR_VALUE:
+            return OvrValueObjective(), None
         if name == GK_PRIORITY:
             return self.objective, self.objective_reason
         if name == STAT_SCORE:

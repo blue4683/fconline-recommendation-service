@@ -22,7 +22,9 @@ from FRS.core.candidate_search.search import (
 )
 from FRS.core.squad_recommend.objective import (
     MultiFactorObjective,
+    OvrValueObjective,
     objective_spec,
+    ovr_value_spec,
 )
 from FRS.core.squad_recommend.performance import (
     PerformanceQuery,
@@ -276,7 +278,10 @@ def build_snapshot(
     reinforcements: Iterable[ReinforceStats],
     team_colors: Iterable[TeamColor],
     supported_clubs=PRIORITY_CLUBS,
-    objective: MultiFactorObjective | StatScoreObjective | None = None,
+    objective: MultiFactorObjective
+    | StatScoreObjective
+    | OvrValueObjective
+    | None = None,
 ):
     """전달 자료만 사용한다. DB 일관 읽기·팀 합계 제약·11인 탐색은 수행하지 않는다.
 
@@ -287,10 +292,13 @@ def build_snapshot(
     query = SnapshotQuery.model_validate(query.model_dump())
     if objective is not None:
         kind = type(objective)
-        if kind not in (MultiFactorObjective, StatScoreObjective):
+        if kind not in (MultiFactorObjective, StatScoreObjective, OvrValueObjective):
             raise TypeError("지원하는 목적 객체로 목적을 명시해야 합니다.")
         objective = kind.model_validate(objective.model_dump())
     stat_mode = isinstance(objective, StatScoreObjective)
+    # 가성비는 OVR만 쓰므로 후보와 점수 필드가 기본 OVR 스냅샷과 같다.
+    value_mode = isinstance(objective, OvrValueObjective)
+    scored_mode = objective is not None and not value_mode
     if query.player and query.player.focus and not stat_mode:
         raise ValueError("공격 점수 우선은 능력치 점수 목적에서만 지원합니다.")
     field_positions = tuple(p for p in Position if p != GK_SLOT)
@@ -393,7 +401,7 @@ def build_snapshot(
                     )
                     continue
                 extra = {}
-                if objective is not None:
+                if scored_mode:
                     # 점수 목적은 축소 뒤에 남은 후보만 해시하므로 점수만 먼저 구한다.
                     evaluate = objective.units if stat_mode else objective.score
                     scored = evaluate(
@@ -473,9 +481,12 @@ def build_snapshot(
         **policy,
     )
     if objective is not None:
-        metadata["objective"] = (
-            stat_score_spec() if stat_mode else objective_spec(objective)
-        )
+        if value_mode:
+            metadata["objective"] = ovr_value_spec()
+        else:
+            metadata["objective"] = (
+                stat_score_spec() if stat_mode else objective_spec(objective)
+            )
     if query.player is not None:
         metadata["player_conditions"] = player_conditions_spec()
     content = dict(

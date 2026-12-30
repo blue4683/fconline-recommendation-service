@@ -19,6 +19,8 @@ from FRS.core.squad_recommend.objective import (
     GK_SLOT,
     GK_TOLERANCE,
     OUTFIELD_TOLERANCE,
+    OVR_CONCESSION,
+    OVR_VALUE,
     PROBING_LEVEL,
     STAGES,
 )
@@ -148,6 +150,27 @@ def stat_score_focus_engine_spec():
     return {**spec, "engine_version": hashlib.sha256(encoded).hexdigest()}
 
 
+def ovr_value_engine_spec():
+    """명시 가성비 목적의 엔진 사양. 후보 축소는 기본 OVR과 같다."""
+    base = _objective_base_spec()
+    spec = dict(
+        base,
+        objective=OVR_VALUE,
+        secondary_objective="minimum_total_price_within_ovr_concession_then_ovr",
+        ovr_concession=OVR_CONCESSION,
+        ovr_candidate_pruning=engine_spec()["ovr_candidate_pruning"],
+        default_time_seconds=DEFAULT_SECONDS,
+        cp_model_probing_level=PROBING_LEVEL,
+        search_time_budget="shared_across_all_stages",
+        optimal_status="ovr_price_and_ovr_tiebreak_stages_all_proven",
+        unfinished_stage="keep_best_valid_solution_later_stages_not_run",
+        bound="not_reported",
+        greedy_order="unchanged_ovr_or_cost_baseline",
+    )
+    encoded = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
+    return {**spec, "engine_version": hashlib.sha256(encoded).hexdigest()}
+
+
 class ObjectiveStage(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     name: Literal["outfield_ovr", "gk_ovr", "multi_factor"]
@@ -178,8 +201,12 @@ class EngineResult(BaseModel):
     reasons: tuple[str, ...] = ()
     best_bound: float | None = None
     absolute_gap: float | None = None
-    objective: Literal["ovr", "gk_priority_multi_factor", "stat_score"] = "ovr"
+    objective: Literal["ovr", "gk_priority_multi_factor", "stat_score", "ovr_value"] = (
+        "ovr"
+    )
     objective_stages: tuple[ObjectiveStage, ...] = ()
+    # 가성비에서만 싣는 1단계 OVR 합. 양보 폭의 기준이다.
+    max_ovr: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_default_objective(self, handler):
@@ -188,6 +215,8 @@ class EngineResult(BaseModel):
         if self.objective == "ovr" and not self.objective_stages:
             data.pop("objective", None)
             data.pop("objective_stages", None)
+        if self.max_ovr is None:
+            data.pop("max_ovr", None)
         return data
 
 
@@ -207,6 +236,11 @@ def _label(objective, focus=False):
     if name == STAT_SCORE:
         spec = stat_score_focus_engine_spec if focus else stat_score_engine_spec
         return dict(objective=STAT_SCORE, engine_version=spec()["engine_version"])
+    if name == OVR_VALUE:
+        return dict(
+            objective=OVR_VALUE,
+            engine_version=ovr_value_engine_spec()["engine_version"],
+        )
     return dict(
         objective=GK_PRIORITY,
         engine_version=gk_priority_engine_spec()["engine_version"],
@@ -262,6 +296,7 @@ def _finish(
     config=None,
     price_optimization_status=None,
     stages=(),
+    max_ovr=None,
 ):
     report = None
     if status in ("optimal", "feasible"):
@@ -302,6 +337,7 @@ def _finish(
         if bound is not None
         else None,
         objective_stages=tuple(stages) if report else (),
+        max_ovr=max_ovr if report else None,
         **_label(prepared.objective, _focus(prepared.query) is not None),
     )
 
@@ -767,6 +803,133 @@ def _solve_stat_score(snapshot, prepared, *, config, clock):
     return finish("optimal", chosen=chosen, raw=name, price_status=price_status)
 
 
+def _minimize_price(
+    model, variables, prices, slack_digits, price_cap, chosen, config, deadline
+):
+    """모델 제약 안에서 총비용을 최소화하고 (해, 증명 여부)를 돌려준다.
+
+    큰 BP는 잔액의 높은 자리부터 키운다. 비용 최소는 예산 잔액 최대와 같다.
+    """
+
+    def total(values):
+        return sum(p * x for p, x in zip(prices, values, strict=True))
+
+    best = tuple(chosen)
+    small = sum(prices) <= 2**53 - 1
+    for digit in (None,) if small else reversed(slack_digits):
+        if digit is None:
+            model.minimize(sum(p * x for p, x in zip(prices, variables, strict=True)))
+        else:
+            model.maximize(digit)
+        raw, values = _solve_stage(model, variables, best, config, deadline)
+        if raw not in (None, cp_model.OPTIMAL, cp_model.FEASIBLE, cp_model.UNKNOWN):
+            raise RuntimeError("비용 단계가 이미 확인한 유효해와 모순됩니다.")
+        if values is not None and total(values) <= total(best):
+            best = values
+        if raw != cp_model.OPTIMAL:
+            return best, False
+        if digit is not None:
+            # 증명한 자리를 고정하고 다음 자리를 비교한다.
+            index = slack_digits.index(digit)
+            slack = price_cap - total(best)
+            model.add(digit == slack // 1_000_000**index % 1_000_000)
+    return best, True
+
+
+def _solve_ovr_value(snapshot, prepared, *, config, clock):
+    """OVR 합 최대 → 양보 폭 안 총비용 최소 → 같은 비용의 OVR 합 최대."""
+    searched = _without_dominated(prepared)
+    candidates = searched.candidates
+    ovr = [c.raw_ovr for c in candidates]
+    prices = [c.observations.card_price.price for c in candidates]
+
+    def total(weights, values):
+        return sum(w * x for w, x in zip(weights, values, strict=True))
+
+    def term(weights, variables):
+        return sum(w * x for w, x in zip(weights, variables, strict=True))
+
+    def finish(status, *, chosen=(), raw=None, reasons=(), max_ovr=None):
+        picks = tuple(
+            SquadPick(spid=c.spid, slot=c.slot, reinforce_level=c.reinforce_level)
+            for c, x in zip(candidates if chosen else (), chosen, strict=True)
+            if x
+        )
+        return _finish(
+            snapshot,
+            prepared,
+            config=config,
+            method="cp_sat",
+            status=status,
+            clock=clock,
+            picks=picks,
+            solver_status=raw,
+            reasons=reasons,
+            max_ovr=max_ovr,
+        )
+
+    deadline = monotonic() + config.max_time_seconds
+    try:
+        model, variables, _ = _base_model(searched)
+        model.maximize(term(ovr, variables))
+        if model.validate():
+            return finish(
+                "internal_error", raw="MODEL_INVALID", reasons=("model_invalid",)
+            )
+        raw, chosen = _solve_stage(model, variables, None, config, deadline)
+        name = "UNKNOWN" if raw is None else cp_model.CpSolver().status_name(raw)
+        if chosen is None:
+            status = "infeasible" if raw == cp_model.INFEASIBLE else "unknown"
+            if raw not in (None, cp_model.INFEASIBLE, cp_model.UNKNOWN):
+                status = "internal_error"
+            return finish(status, raw=name)
+        best = total(ovr, chosen)
+        if raw != cp_model.OPTIMAL:
+            return finish("feasible", chosen=chosen, raw=name, max_ovr=best)
+
+        model, variables, digits = _base_model(searched)
+        model.add(term(ovr, variables) >= best - OVR_CONCESSION)
+        chosen, proven = _minimize_price(
+            model,
+            variables,
+            prices,
+            digits,
+            prepared.query.price_cap,
+            chosen,
+            config,
+            deadline,
+        )
+        if not proven:
+            return finish("feasible", chosen=chosen, raw=name, max_ovr=best)
+
+        cost = total(prices, chosen)
+        model, variables, _ = _base_model(searched)
+        model.add(term(ovr, variables) >= best - OVR_CONCESSION)
+        # 잔액 자리 계산은 상한보다 비싼 카드의 윗자리를 보지 못하므로 먼저 뺀다.
+        for price, variable in zip(prices, variables, strict=True):
+            if price > cost:
+                model.add(variable == 0)
+        _add_exact_cap(model, variables, prices, cost, "value_price")
+        model.maximize(term(ovr, variables))
+        final, values = _solve_stage(model, variables, chosen, config, deadline)
+        if final not in (None, cp_model.OPTIMAL, cp_model.FEASIBLE, cp_model.UNKNOWN):
+            raise RuntimeError("단계 탐색이 이미 확인한 유효해와 모순됩니다.")
+        if values is not None and total(ovr, values) >= total(ovr, chosen):
+            chosen = values
+    except (ValueError, RuntimeError, OverflowError):
+        return _finish(
+            snapshot,
+            prepared,
+            config=config,
+            method="cp_sat",
+            status="internal_error",
+            clock=clock,
+            reasons=("solver_failure",),
+        )
+    status = "optimal" if final == cp_model.OPTIMAL else "feasible"
+    return finish(status, chosen=chosen, raw=name, max_ovr=best)
+
+
 def solve_squad(
     snapshot: RequestSnapshot,
     *,
@@ -797,11 +960,10 @@ def solve_squad(
             clock=clock,
             reasons=tuple(f"empty_slot:{slot}" for slot in missing),
         )
-    stat_mode = (
-        prepared.objective is not None
-        and _label(prepared.objective)["objective"] == STAT_SCORE
-    )
-    if stat_mode:
+    named = _label(prepared.objective).get("objective")
+    if named == OVR_VALUE:
+        return _solve_ovr_value(snapshot, prepared, config=config, clock=clock)
+    if named == STAT_SCORE:
         # 점수 목적은 스냅샷에서 이미 축소했다.
         return _solve_stat_score(snapshot, prepared, config=config, clock=clock)
     if prepared.objective is not None:

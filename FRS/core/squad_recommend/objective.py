@@ -1,6 +1,6 @@
-"""명시 선택 시에만 쓰는 필드 우선·GK 단계·다요소 보조 목적의 계약."""
+"""명시 선택 시에만 쓰는 목적의 계약(필드 우선·GK·다요소 보조, 가성비)."""
 
-from typing import Annotated
+from typing import Annotated, ClassVar
 
 from pydantic import Field, model_validator
 
@@ -22,6 +22,9 @@ DEFAULT_SECONDS = 90.0
 # 단계별 CP-SAT presolve의 probing 수준. 이 모드에만 적용한다.
 PROBING_LEVEL = 0
 STAGES = ("outfield_ovr", "gk_ovr", "multi_factor", "price")
+OVR_VALUE = "ovr_value"
+# 가성비가 11명 OVR 합의 최댓값에서 양보할 수 있는 폭. 선수당 폭이 아니다.
+OVR_CONCESSION = 3
 
 Hash = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")]
 
@@ -82,3 +85,23 @@ def objective_from_spec(spec):
     if objective_spec(objective) != spec:
         raise ValueError("objective_mismatch")
     return objective
+
+
+class OvrValueObjective(Frozen):
+    """OVR 합을 조금 양보하고 총비용을 최소로 한다. 점수 정책이 없다."""
+
+    name: ClassVar[str] = OVR_VALUE
+
+
+def ovr_value_spec():
+    spec = dict(
+        version=1,
+        objective=OVR_VALUE,
+        stages=[
+            "maximum_total_ovr",
+            "minimum_total_price_within_ovr_concession",
+            "maximum_total_ovr_at_minimum_price",
+        ],
+        ovr_concession=OVR_CONCESSION,
+    )
+    return {**spec, "objective_version": content_hash(spec)}

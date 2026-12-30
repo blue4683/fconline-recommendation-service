@@ -218,7 +218,9 @@ class WebFinal(WireModel):
 
 # web-agent.v2: 요청마다 고른 추천 방식과 다요소 점수를 더한다. v1 모델은 바꾸지 않는다.
 WEB_CONTRACT_V2 = "web-agent.v2"
-Objective = Literal["ovr", "gk_priority_multi_factor", "stat_score"]
+Objective = Literal["ovr", "gk_priority_multi_factor", "stat_score", "ovr_value"]
+# 점수 정책으로 고르는 방식. 나머지는 OVR만 쓴다.
+SCORED_OBJECTIVES = ("gk_priority_multi_factor", "stat_score")
 # 방식별 (선수당, 11명 합) 점수 상한. 웹과 같은 값이며 넘으면 자르지 않고 거부한다.
 SCORE_LIMITS = {
     "gk_priority_multi_factor": (10000, 110000),
@@ -363,16 +365,29 @@ class WebStage(WireModel):
     value: Annotated[int, Field(ge=0, le=110000)] | None
 
 
+class WebValue(WireModel):
+    max_ovr: Annotated[int, Field(ge=0, le=2200)]
+    concession: Literal[3]
+
+
 class WebObjective(WireModel):
     id: Objective
     policy: WebPolicy | None
     stages: list[WebStage]
+    value: WebValue | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent(self, handler):
+        return _without_absent(handler(self), ("value",))
 
     @model_validator(mode="after")
     def by_objective(self):
-        if self.id == "ovr" and (self.policy is not None or self.stages):
+        scored = self.id in SCORED_OBJECTIVES
+        if not scored and (self.policy is not None or self.stages):
             raise ValueError("OVR 방식에는 정책·단계가 없어야 합니다.")
-        if self.id != "ovr" and self.policy is None:
+        if self.id != "ovr_value" and self.value is not None:
+            raise ValueError("가성비가 아닌 방식에 OVR 양보 요약이 있습니다.")
+        if scored and self.policy is None:
             raise ValueError("점수 방식에는 정책 출처가 필요합니다.")
         if self.id == "stat_score" and self.stages:
             raise ValueError("능력치 점수 방식에는 단계가 없어야 합니다.")
@@ -429,7 +444,17 @@ class WebFinalV2(WebFinal):
             raise ValueError("팀컬러 클럽이 요청과 다릅니다.")
         self._player_conditions()
         success = self.status in ("optimal", "feasible")
-        scored = self.objective.id != "ovr"
+        scored = self.objective.id in SCORED_OBJECTIVES
+        value = self.objective.value
+        if self.objective.id == "ovr_value" and (value is not None) != success:
+            raise ValueError("가성비 성공 결과에만 OVR 양보 요약이 있어야 합니다.")
+        if value is not None and self.squad is not None:
+            if (
+                not value.max_ovr - value.concession
+                <= self.squad.total_ovr
+                <= (value.max_ovr)
+            ):
+                raise ValueError("OVR 합이 양보 폭을 벗어났습니다.")
         multi_factor = self.objective.id == "gk_priority_multi_factor"
         if self.squad is not None and scored != (
             self.squad.total_score_units is not None

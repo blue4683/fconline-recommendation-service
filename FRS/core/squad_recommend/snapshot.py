@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Annotated, Iterable
 
@@ -158,6 +158,8 @@ class RequestSnapshot:
     """변경 가능한 사전 대신 bytes를 보관하고 읽을 때 독립 복사본을 반환한다."""
 
     _payload: bytes
+    # 독립 검증기가 이 객체의 bytes를 검증한 결과. 같은 요청 안의 재검증을 줄인다.
+    _verified: object = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if type(self._payload) is not bytes:

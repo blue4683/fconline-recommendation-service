@@ -2,6 +2,7 @@
 
 import itertools
 import random
+from datetime import timedelta
 
 import pytest
 from test_candidate_search import BATCHES, CLUBS
@@ -14,9 +15,18 @@ from test_web_agent_v2 import service as service  # noqa: F401
 
 from FRS.core import team_color
 from FRS.core.squad_recommend import solver as engine
+from FRS.core.squad_recommend import validator
 from FRS.core.squad_recommend.objective import OvrValueObjective
-from FRS.core.squad_recommend.snapshot import SnapshotQuery, build_snapshot
-from FRS.core.squad_recommend.validator import SnapshotError, prepare_snapshot
+from FRS.core.squad_recommend.snapshot import (
+    RequestSnapshot,
+    SnapshotQuery,
+    build_snapshot,
+)
+from FRS.core.squad_recommend.validator import (
+    SnapshotError,
+    SnapshotExpired,
+    prepare_snapshot,
+)
 from FRS.schema.models import ReinforceStats
 
 CLUB = "리버풀"
@@ -256,3 +266,35 @@ def test_api_applies_team_colour_only_to_v2_with_several_levels(service):
     assert "팀컬러" not in single["answer"] + v1["answer"]
     assert several["versions"]["engine"] != single["versions"]["engine"]
     assert single["versions"]["engine"] == v1["versions"]["engine"]
+
+
+def test_one_snapshot_object_is_verified_once(monkeypatch):
+    """같은 객체의 재검증은 시각 조건만 다시 본다. 새 객체는 다시 검증한다."""
+    snap = problem(0)
+    calls = []
+    original = validator._read
+    monkeypatch.setattr(
+        validator, "_read", lambda *args: calls.append(args) or original(*args)
+    )
+
+    first = prepare_snapshot(snap, when=OBSERVED)
+
+    assert prepare_snapshot(snap, when=OBSERVED) is first
+    assert solve(snap).validation.valid
+    assert len(calls) == 1
+    with pytest.raises(SnapshotError, match="time_before_snapshot"):
+        prepare_snapshot(snap, when=OBSERVED - timedelta(seconds=1))
+    with pytest.raises(SnapshotExpired):
+        prepare_snapshot(snap, when=first.valid_until)
+    prepare_snapshot(RequestSnapshot(snap._payload), when=OBSERVED)
+    assert len(calls) == 2
+
+
+def test_rejected_snapshot_is_not_remembered():
+    forged = forge(
+        problem(0), lambda c: c["metadata"]["team_color_basis"].update(version=0)
+    )
+
+    for _ in range(2):
+        with pytest.raises(SnapshotError):
+            prepare_snapshot(forged, when=OBSERVED)

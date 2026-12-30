@@ -34,7 +34,11 @@ from FRS.agent.quote_extraction import (
     needs_free_text,
     quote_spec,
 )
-from FRS.agent.rule_phrasing import VALUE_OBJECTIVE_MESSAGE, decide
+from FRS.agent.rule_phrasing import (
+    VALUE_OBJECTIVE_MESSAGE,
+    decide,
+    exclude_phrasing_spec,
+)
 from FRS.api.agent_contract import WEB_CONTRACT, WEB_CONTRACT_V2, WebFinal, WebFinalV2
 from FRS.core.request_normalization import (
     SupportedConditions,
@@ -109,6 +113,10 @@ _RULE_KINDS = {
     "weak_foot_synthetic": "unsupported",
     "focus_requires_stat_score": "unsupported",
     "value_objective": "unsupported",
+    "ambiguous_player": "ambiguous",
+    "pin_button": "unsupported",
+    "owned_button": "unsupported",
+    "too_many_exclusions": "invalid",
 }
 _QUOTE_KINDS = {
     "quote_not_found": "invalid",
@@ -146,6 +154,7 @@ def projection_v2_spec():
         objectives=["ovr", GK_PRIORITY, STAT_SCORE, OVR_VALUE],
         ovr_value_presentation=ovr_value_presentation_spec()["presentation_version"],
         value_objective_guide=VALUE_OBJECTIVE_MESSAGE,
+        exclude_phrasing=exclude_phrasing_spec()["phrasing_version"],
         adjustments=adjustments_spec(),
         adjustments_presentation=adjustments_presentation_spec(
             presentation_spec()["presentation_version"]
@@ -254,6 +263,7 @@ def project_result(
     objective=None,
     free_rules=False,
     adjustments=None,
+    names=None,
 ):
     """복구/모델 호출 없이 원문-준비-도메인 결과의 결합을 검사한다.
 
@@ -281,6 +291,7 @@ def project_result(
             objective=objective,
             free_rules=free_rules,
             adjustments=adjustments,
+            names=names,
         )
     except (ValueError, TypeError, KeyError, ValidationError):
         return error_outcome()
@@ -369,6 +380,7 @@ def _project(
     objective,
     free_rules,
     adjustments,
+    names,
 ):
     if (
         type(result) is not CandidateRunResult
@@ -436,6 +448,8 @@ def _project(
             preparation,
             data_mode=data_mode if contract == WEB_CONTRACT_V2 else None,
             objective=objective,
+            names=names,
+            adjustments=adjustments,
         )
         if free_rules
         else None
@@ -522,6 +536,8 @@ def _project(
     ):
         raise ValueError("요청의 전체 출현 근거가 일치하지 않습니다.")
     player = decision.player if ruled else None
+    if ruled:
+        adjustments = decision.adjustments
     if agent.build is not None and agent.build.snapshot is not None:
         expected = None if player is None else player.model_dump(mode="json")
         if agent.build.snapshot.to_dict()["query"].get("player") != expected:

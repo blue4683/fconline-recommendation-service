@@ -157,6 +157,8 @@ R은 OVR 합, P는 총비용이다. 세 단계가 90초를 공유한다.
 - 해석 함수는 I/O 없는 순수 함수다. 이름표를 인수로 넘기고 투영에서 재계산할 때도 같은 이름표를 쓴다.
 - 문장의 제외와 `adjustments.exclude`를 합친다. 고정과 모순되면 `adjust.conflict`다.
 - v1과 MCP는 계속 되묻는다.
+- 이름 뒤의 `꼭 넣어줘`·`고정`, `있어`·`보유`는 실행하지 않고 해당 버튼을 안내한다(`rule.pin_button`, `rule.owned_button`). 동명이면 `rule.ambiguous_player`, 문장과 요청의 제외 합이 상한을 넘으면 `rule.too_many_exclusions`다.
+- 이름표는 이런 표현이 있는 v2 문장에서만 자료를 읽어 만든다. 사양은 v2 투영 버전에만 넣어 v1 응답 bytes는 같다.
 
 ## 9. 팀컬러 반영
 

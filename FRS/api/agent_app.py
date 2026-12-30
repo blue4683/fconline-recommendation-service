@@ -15,7 +15,9 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, StreamingResponse
 
 from FRS.agent.candidate_graph import CandidateSquadAgent
+from FRS.agent.candidates import prepare_candidates
 from FRS.agent.extraction import ExtractionError
+from FRS.agent.rule_phrasing import club_names, needs_names
 from FRS.api.agent_cards import (
     CardUnavailable,
     card_detail,
@@ -223,6 +225,19 @@ def requested_adjustments(body):
     return None if found is None else found.to_core()
 
 
+def requested_names(service, body, material):
+    """제외 문장을 읽을 클럽 카드 이름표. v2의 해당 문장에만 자료를 읽는다."""
+    if body.contract_version != WEB_CONTRACT_V2:
+        return None
+    preparation = prepare_candidates(
+        body.message, fixed_salary_cap=service.fixed_salary_cap
+    )
+    if not needs_names(body.message, preparation):
+        return None
+    records = material.load(service.batches)
+    return club_names(records["cards"], records["team_colors"], service.batches)
+
+
 def execute(service, body, lease, clock, t0):
     objective = requested_objective(service, body)
     adjustments = requested_adjustments(body)
@@ -236,9 +251,11 @@ def execute(service, body, lease, clock, t0):
         extractor = None
         if service.quote_extractor is not None:
             extractor = GuardedExtractor(service.quote_extractor, lease)
+        material = GuardedMaterial(service.material, lease)
+        names = requested_names(service, body, material)
         result = CandidateSquadAgent(
             GuardedSelector(service.selector, lease),
-            material=GuardedMaterial(service.material, lease),
+            material=material,
             batches=service.batches,
             clock=guarded_clock,
             fixed_salary_cap=service.fixed_salary_cap,
@@ -249,6 +266,7 @@ def execute(service, body, lease, clock, t0):
             if body.contract_version == WEB_CONTRACT_V2
             else None,
             adjustments=adjustments,
+            names=names,
         ).run(body.message, t0=t0)
         lease.check()
         if result.outcome == "free_text_unavailable":
@@ -273,6 +291,7 @@ def execute(service, body, lease, clock, t0):
             objective=objective,
             free_rules=True,
             adjustments=adjustments,
+            names=names,
         )
     except RunStopped:
         return error_outcome("request_deadline")

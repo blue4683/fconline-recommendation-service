@@ -29,7 +29,7 @@ from FRS.api.agent_runtime import (
     load_objective,
 )
 from FRS.core.squad_recommend.multi_factor_policy import ScoringPolicy
-from FRS.core.squad_recommend.objective import GK_PRIORITY
+from FRS.core.squad_recommend.objective import GK_PRIORITY, OvrValueObjective
 from FRS.schema.abilities import STAT_NAMES
 
 POLICY_PATH = "docs/examples/multi-factor-core-policy.json"
@@ -121,7 +121,10 @@ def test_objectives_listing_reports_the_pinned_policy(service, plain):
         listing = client.get("/objectives").json()
     assert listing["schema_version"] == "agent-objectives.v1"
     assert listing["default"] == "ovr"
-    ovr, multi, _ = listing["objectives"]
+    ovr, multi, _, value = listing["objectives"]
+    assert value == dict(
+        id="ovr_value", available=True, reason=None, policy=None, parameters=None
+    )
     assert (ovr["id"], ovr["available"], ovr["reason"]) == ("ovr", True, None)
     assert (multi["id"], multi["available"], multi["reason"]) == (
         GK_PRIORITY,
@@ -436,3 +439,43 @@ def test_empty_slots_from_missing_abilities_are_not_reported_as_no_squad(
     assert (
         payload["answer"] == "능력치 자료가 부족해 이 방식으로는 확인하지 못했습니다."
     )
+
+
+def test_value_objective_reports_the_concession_without_scores(service):
+    _, shown = final(post(service, body("ovr_value")))
+    assert shown["status"] == "optimal", shown
+    value = shown["objective"].pop("value")
+    assert shown["objective"] == dict(id="ovr_value", policy=None, stages=[])
+    assert value["concession"] == 3
+    squad = shown["squad"]
+    assert value["max_ovr"] - 3 <= squad["total_ovr"] <= value["max_ovr"]
+    assert squad["total_score_units"] is None and squad["total_score"] is None
+    assert all(r["score_units"] is None for r in squad["rows"])
+    assert "3점까지 양보" in shown["answer"]
+    _, ovr = final(post(service, body("ovr")))
+    assert value["max_ovr"] == ovr["squad"]["total_ovr"]
+    assert int(squad["total_price"]) <= int(ovr["squad"]["total_price"])
+    assert "value" not in ovr["objective"]
+
+
+def test_expired_value_result_drops_the_concession_summary(service):
+    outcome = run_projection(service, OvrValueObjective())
+    assert "value" in outcome.to_dict(clock=lambda: OBSERVED)["objective"]
+    shown = outcome.to_dict(clock=lambda: OBSERVED + timedelta(hours=24))
+    assert shown["status"] == "data_expired"
+    assert "value" not in shown["objective"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda data: data["objective"].pop("value"),
+        lambda data: data["objective"]["value"].update(max_ovr=0),
+        lambda data: data["objective"].update(id="ovr"),
+    ],
+)
+def test_value_response_requires_a_consistent_summary(service, change):
+    data = run_projection(service, OvrValueObjective()).to_dict(clock=lambda: OBSERVED)
+    change(data)
+    with pytest.raises(ValidationError):
+        WebFinalV2.model_validate(data)

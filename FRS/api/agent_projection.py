@@ -19,6 +19,7 @@ from FRS.agent.graph import agent_spec
 from FRS.agent.presentation import (
     missing_data_presentation_spec,
     multi_factor_presentation_spec,
+    ovr_value_presentation_spec,
     player_presentation_spec,
     present_agent_result,
     presentation_spec,
@@ -32,14 +33,19 @@ from FRS.agent.quote_extraction import (
     needs_free_text,
     quote_spec,
 )
-from FRS.agent.rule_phrasing import decide
+from FRS.agent.rule_phrasing import VALUE_OBJECTIVE_MESSAGE, decide
 from FRS.api.agent_contract import WEB_CONTRACT, WEB_CONTRACT_V2, WebFinal, WebFinalV2
 from FRS.core.request_normalization import (
     SupportedConditions,
     conditions_spec,
     normalize_conditions,
 )
-from FRS.core.squad_recommend.objective import GK_PRIORITY, MultiFactorObjective
+from FRS.core.squad_recommend.objective import (
+    GK_PRIORITY,
+    OVR_VALUE,
+    MultiFactorObjective,
+    OvrValueObjective,
+)
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
 from FRS.core.team_color import rules_version, squad_team_color
@@ -100,6 +106,7 @@ _RULE_KINDS = {
     "player_conditions_unsupported": "unsupported",
     "weak_foot_synthetic": "unsupported",
     "focus_requires_stat_score": "unsupported",
+    "value_objective": "unsupported",
 }
 _QUOTE_KINDS = {
     "quote_not_found": "invalid",
@@ -134,7 +141,9 @@ def projection_v2_spec():
         base=projection_spec()["projection_version"],
         web_contract=WEB_CONTRACT_V2,
         output=WebFinalV2.model_json_schema(),
-        objectives=["ovr", GK_PRIORITY, STAT_SCORE],
+        objectives=["ovr", GK_PRIORITY, STAT_SCORE, OVR_VALUE],
+        ovr_value_presentation=ovr_value_presentation_spec()["presentation_version"],
+        value_objective_guide=VALUE_OBJECTIVE_MESSAGE,
         multi_factor_presentation=multi_factor_presentation_spec()[
             "presentation_version"
         ],
@@ -155,6 +164,7 @@ _OBJECTIVE_IDS = {
     type(None): "ovr",
     MultiFactorObjective: GK_PRIORITY,
     StatScoreObjective: STAT_SCORE,
+    OvrValueObjective: OVR_VALUE,
 }
 _FINAL = {WEB_CONTRACT: WebFinal, WEB_CONTRACT_V2: WebFinalV2}
 
@@ -209,6 +219,7 @@ class WebOutcome:
                 body.update(status="data_expired", squad=None, answer=EXPIRED)
                 if self.contract == WEB_CONTRACT_V2:
                     body["objective"]["stages"] = []
+                    body["objective"].pop("value", None)
                 return canonical(final.model_validate(body).model_dump(mode="json"))
         elif body["status"] in ("optimal", "feasible"):
             raise ValueError("성공 결과의 원래 스냅샷이 없습니다.")
@@ -292,7 +303,7 @@ def _final(body, snapshot, *, contract, objective, presented=None):
             version=objective.policy.version,
             status=objective.policy.status,
         )
-    if policy is None and pinned is not None:
+    if objective_id == "ovr" and pinned is not None:
         raise ValueError("OVR 요청에 점수 방식 결과가 섞였습니다.")
     # 스냅샷에 고정된 정책이 서비스 정책과 다르면 결과를 쓰지 않는다.
     if pinned is not None and (pinned["id"], pinned["policy"]) != (
@@ -310,6 +321,8 @@ def _final(body, snapshot, *, contract, objective, presented=None):
         policy=policy,
         stages=[] if pinned is None else pinned["stages"],
     )
+    if pinned is not None and "value" in pinned:
+        body["objective"]["value"] = pinned["value"]
     squad = body["squad"]
     if squad is not None:
         for row in squad["rows"]:

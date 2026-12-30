@@ -306,3 +306,15 @@ def test_projection_rejects_results_that_do_not_match_the_sentence(observed):
         replace(good, outcome="rule_issues", agent_result=None),
     ):
         assert project(observed, SQUAD, forged, objective).kind == "error"
+
+
+@pytest.mark.parametrize("message", [BASE + ", 가성비", BASE + " 가성비로 짜줘"])
+def test_value_word_asks_to_choose_the_objective_on_screen(message):
+    found = decision(message, objective=None)
+    assert found.kind == "ask"
+    ((_, issue),) = found.issues
+    assert issue.code == "value_objective"
+    assert "추천 방식에서 가성비를 골라" in issue.message
+    # v1은 규칙 사양과 사유를 그대로 둔다.
+    old = decision(message, data_mode=None, objective=None)
+    assert all(i.code != "value_objective" for _, i in old.issues)

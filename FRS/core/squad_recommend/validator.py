@@ -9,8 +9,11 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from FRS.core.squad_recommend.objective import (
+    OVR_VALUE,
     MultiFactorObjective,
+    OvrValueObjective,
     objective_from_spec,
+    ovr_value_spec,
 )
 from FRS.core.squad_recommend.performance import PerformanceQuery, score_performance
 from FRS.core.squad_recommend.placement import PlacementQuery, placement
@@ -188,6 +191,11 @@ def _salary_provenance_valid(card, salary, reinforcement):
     )
 
 
+def _scored(objective):
+    """후보에 점수가 있는 목적인지 본다. 가성비는 OVR만 쓴다."""
+    return objective is not None and not isinstance(objective, OvrValueObjective)
+
+
 def _read(snapshot, when):
     if not isinstance(snapshot, RequestSnapshot):
         raise SnapshotError("invalid_snapshot")
@@ -203,6 +211,10 @@ def _read(snapshot, when):
                 if spec != stat_score_spec():
                     raise ValueError("objective_mismatch")
                 objective = StatScoreObjective()
+            elif spec.get("objective") == OVR_VALUE:
+                if spec != ovr_value_spec():
+                    raise ValueError("objective_mismatch")
+                objective = OvrValueObjective()
             else:
                 objective = objective_from_spec(spec)
         except (ValueError, TypeError, KeyError, AttributeError) as error:
@@ -211,6 +223,7 @@ def _read(snapshot, when):
         SnapshotCandidate.model_validate(row) for row in data["candidates"]
     )
     stat_mode = isinstance(objective, StatScoreObjective)
+    scored_mode = _scored(objective)
     if query.player and query.player.focus and not stat_mode:
         raise SnapshotError("player_focus_without_stat_score")
     keys, used, identities = set(), {}, {}
@@ -291,7 +304,7 @@ def _read(snapshot, when):
             or candidate.ovr_position != score.ovr_position
         ):
             raise SnapshotError("performance_mismatch")
-        if objective is None:
+        if not scored_mode:
             if (candidate.score_units, candidate.score_input_version) != (None, None):
                 raise SnapshotError("multi_factor_mismatch")
         else:
@@ -424,7 +437,7 @@ def validate_squad(snapshot, selection: SquadSelection, *, when):
         total_salary=total_salary,
         total_ovr=total_ovr,
         performance=total_ovr / 2,
-        total_score_units=None
-        if prepared.objective is None
-        else sum(p.score_units for p in ordered),
+        total_score_units=sum(p.score_units for p in ordered)
+        if _scored(prepared.objective)
+        else None,
     )

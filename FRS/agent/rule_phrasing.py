@@ -113,6 +113,15 @@ _MESSAGES = dict(
 )
 
 
+# 가성비는 화면에서 고르는 방식이라 문장으로는 받지 않는다. v2에만 안내하며,
+# v1 응답에 실리는 규칙 사양(rule_version)에는 넣지 않는다.
+_VALUE_WORD = "가성비"
+VALUE_OBJECTIVE_MESSAGE = (
+    "문장에서는 추천 방식을 고르지 않습니다. '가성비' 표현을 빼고 추천 방식에서 "
+    "가성비를 골라 주세요."
+)
+
+
 @dataclass(frozen=True)
 class RuleReading:
     request: str
@@ -298,6 +307,11 @@ def decide(original, preparation, *, data_mode, objective=None):
     if not needs_free_text(preparation):
         return None
     reading = read_rules(original)
+    if data_mode is not None and any(
+        _VALUE_WORD in original[first:last] for first, last in reading.leftovers
+    ):
+        issue = _issue("value_objective", "original", VALUE_OBJECTIVE_MESSAGE)
+        return RuleDecision("ask", ((RULE_ISSUE_PREFIX, issue),))
     if reading.readable:
         issues = _gate(reading.player, data_mode, objective)
         if issues:

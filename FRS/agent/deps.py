@@ -31,3 +31,5 @@ class AgentDependencies:
     player: PlayerConditions | None = None
     # 웹 v2 요청이 명시한 제외·고정·보유. 원문이나 모델에서 받지 않는다.
     adjustments: Adjustments | None = None
+    # 웹 v2만 켠다. 조건에 해당하면 팀컬러를 적용한 OVR로 고른다.
+    team_color_basis: bool = False

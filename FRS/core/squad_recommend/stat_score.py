@@ -144,6 +144,8 @@ class Contender(NamedTuple):
     price: int
     salary: int
     person_id: int
+    # 0이 아니면 이 값이 같거나 높은 후보만 지배한다(강화 팀컬러 탐색).
+    level: int = 0
 
 
 def _removable(row, kept):
@@ -152,7 +154,11 @@ def _removable(row, kept):
     for other in kept:
         if other.score_units <= row.score_units:
             return False
-        if other.price <= row.price and other.salary <= row.salary:
+        if (
+            other.price <= row.price
+            and other.salary <= row.salary
+            and other.level >= row.level
+        ):
             if other.person_id == row.person_id:
                 return True
             people.add(other.person_id)

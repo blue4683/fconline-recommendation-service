@@ -276,4 +276,6 @@ def test_stat_score_is_not_selected_from_the_request_text(service):
         side_effect=lambda registry: json.dumps(selection(registry))
     )
     shown = final(post(service, body("ovr", message=SOURCE)))
-    assert shown["objective"] == dict(id="ovr", policy=None, stages=[])
+    assert shown["objective"] == dict(
+        id="ovr", policy=None, stages=[], ovr_basis="team_color"
+    )

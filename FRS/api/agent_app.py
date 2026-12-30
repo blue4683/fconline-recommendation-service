@@ -267,6 +267,7 @@ def execute(service, body, lease, clock, t0):
             else None,
             adjustments=adjustments,
             names=names,
+            team_color_basis=body.contract_version == WEB_CONTRACT_V2,
         ).run(body.message, t0=t0)
         lease.check()
         if result.outcome == "free_text_unavailable":

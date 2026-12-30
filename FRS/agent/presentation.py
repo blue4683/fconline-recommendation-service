@@ -214,6 +214,22 @@ def adjustments_presentation_spec(base):
     }
 
 
+_TEAM_COLOR_NOTE = " 강화 팀컬러의 전체 능력치 보너스를 더한 OVR 합으로 골랐습니다."
+
+
+def team_color_presentation_spec(base):
+    """팀컬러를 적용한 OVR로 고른 요청의 출력 사양."""
+    spec = dict(
+        base=base,
+        basis="team_color_applied_ovr_from_independent_revalidation",
+        note=_TEAM_COLOR_NOTE,
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
 def score_text(units):
     return f"{units // 100}.{units % 100:02d}"
 
@@ -286,6 +302,7 @@ def present_agent_result(
     player = {}
     adjusted = False
     missing_data = False
+    team_color = False
     payload = dict(
         kind="code_presentation",
         data_mode=data_mode,
@@ -333,6 +350,8 @@ def present_agent_result(
                 answer += _RULE_NOTE
             if player.get("focus"):
                 answer += _FOCUS_NOTE
+            if team_color:
+                answer += _TEAM_COLOR_NOTE
         body = {**payload, "status": status, "code": code, "answer": answer}
         if status == "infeasible" and adjusted:
             body["answer"] += _ADJUSTMENT_NOTE
@@ -400,6 +419,11 @@ def present_agent_result(
             adjusted = True
             payload["conditions"]["adjustments"] = text_form(adjustments)
             payload["presentation_version"] = adjustments_presentation_spec(
+                payload["presentation_version"]
+            )["presentation_version"]
+        team_color = "team_color_basis" in contents["metadata"]
+        if team_color:
+            payload["presentation_version"] = team_color_presentation_spec(
                 payload["presentation_version"]
             )["presentation_version"]
         if engine.status in ("internal_error", "data_expired"):
@@ -516,9 +540,13 @@ def present_agent_result(
                     total_score_units=report.total_score_units,
                     total_score=score_text(report.total_score_units),
                 )
+            reached = report.total_ovr
+            if team_color:
+                reached = report.team_color_ovr
+                payload["ovr_basis"] = "team_color"
             if value_mode:
                 top = engine.max_ovr
-                if top is None or not top - OVR_CONCESSION <= report.total_ovr <= top:
+                if top is None or not top - OVR_CONCESSION <= reached <= top:
                     raise ValueError
                 payload["objective"] = dict(
                     id=OVR_VALUE,

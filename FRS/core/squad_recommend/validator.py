@@ -38,6 +38,7 @@ from FRS.core.squad_recommend.stat_score import (
     off_position_allowed,
     stat_score_spec,
 )
+from FRS.core.team_color import basis_applies, basis_spec, squad_team_color
 from FRS.schema.models import (
     CardId,
     CardPrice,
@@ -121,6 +122,8 @@ class ValidationReport(BaseModel):
     total_score_units: int | None = None
     # 보유 지정이 있을 때만 싣는 실제 구매 비용. total_price는 참고가격 합이다.
     purchase_price: int | None = None
+    # 팀컬러를 적용한 OVR로 고른 결과에만 싣는다.
+    team_color_ovr: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unused_score(self, handler):
@@ -129,6 +132,8 @@ class ValidationReport(BaseModel):
             data.pop("total_score_units", None)
         if self.purchase_price is None:
             data.pop("purchase_price", None)
+        if self.team_color_ovr is None:
+            data.pop("team_color_ovr", None)
         return data
 
 
@@ -147,6 +152,7 @@ class PreparedSnapshot:
     candidates: tuple[SnapshotCandidate, ...]
     valid_until: datetime | None
     objective: MultiFactorObjective | StatScoreObjective | None = None
+    team_color: bool = False
 
 
 def _key(candidate):
@@ -371,6 +377,13 @@ def _read(snapshot, when):
         expected["player_conditions"] = player_conditions_spec()
     if query.adjustments is not None:
         expected["adjustments"] = adjustments_spec()
+    team_color = "team_color_basis" in data["metadata"]
+    if team_color:
+        if _scored(objective) or not basis_applies(
+            query.team_color, query.allowed_reinforcements
+        ):
+            raise SnapshotError("snapshot_metadata_mismatch")
+        expected["team_color_basis"] = basis_spec()
     if data["metadata"] != expected:
         raise SnapshotError("snapshot_metadata_mismatch")
     if deadlines and when >= min(deadlines):
@@ -381,6 +394,7 @@ def _read(snapshot, when):
         candidates,
         min(deadlines) if deadlines else None,
         objective,
+        team_color,
     )
 
 
@@ -481,6 +495,12 @@ def validate_squad(snapshot, selection: SquadSelection, *, when):
         performance=total_ovr / 2,
         purchase_price=purchase
         if adjustments is not None and adjustments.owned
+        else None,
+        team_color_ovr=squad_team_color(
+            prepared.query.team_color,
+            [(p.reinforce_level, p.raw_ovr) for p in ordered],
+        )[0]["total_ovr"]
+        if prepared.team_color
         else None,
         total_score_units=sum(p.score_units for p in ordered)
         if _scored(prepared.objective)

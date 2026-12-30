@@ -100,6 +100,7 @@ class CandidateSquadAgent:
         player_data_mode: str | None = None,
         adjustments=None,
         names=None,
+        team_color_basis: bool = False,
     ):
         if quote_extractor is not None and not callable(
             getattr(quote_extractor, "extract_quotes", None)
@@ -110,6 +111,7 @@ class CandidateSquadAgent:
         self._player_data_mode = player_data_mode
         self._adjustments = adjustments
         self._names = names
+        self._team_color_basis = team_color_basis
         if not callable(getattr(selector, "select", None)):
             raise TypeError("후보 ID selector를 명시해야 합니다.")
         self._selector, self._material = selector, material
@@ -245,6 +247,7 @@ class CandidateSquadAgent:
                 self._objective,
                 player,
                 adjustments,
+                self._team_color_basis,
             )
         )
         return graph.run(request, t0=t0)

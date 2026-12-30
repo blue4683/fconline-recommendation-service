@@ -479,3 +479,104 @@ def test_value_response_requires_a_consistent_summary(service, change):
     change(data)
     with pytest.raises(ValidationError):
         WebFinalV2.model_validate(data)
+
+
+def adjusted(service, adjustments, objective="ovr"):
+    data = body(objective)
+    data["adjustments"] = adjustments
+    return post(service, data)
+
+
+def rows_by_slot(shown):
+    return {row["slot"]: row for row in shown["squad"]["rows"]}
+
+
+def as_item(row, **extra):
+    return dict(spid=row["spid"], reinforce_level=row["reinforce_level"], **extra)
+
+
+@pytest.mark.parametrize("objective", ["ovr", "ovr_value", GK_PRIORITY])
+def test_adjustments_are_applied_and_echoed(service, objective):
+    before = rows_by_slot(final(post(service, body(objective)))[1])
+    slot, kept = next(iter(before.items()))
+    dropped = list(before.values())[-1]
+    adjustments = dict(
+        exclude=[dict(scope="person", id=dropped["person_id"])],
+        pin=[as_item(kept, slot=slot)],
+        owned=[as_item(kept)],
+    )
+    _, shown = final(adjusted(service, adjustments, objective))
+    assert shown["status"] in ("optimal", "feasible"), shown
+    assert shown["conditions"]["adjustments"] == adjustments
+    after = rows_by_slot(shown)
+    assert after[slot]["spid"] == kept["spid"] and after[slot]["owned"] is True
+    assert dropped["person_id"] not in {r["person_id"] for r in after.values()}
+    assert [s for s, r in after.items() if "owned" in r] == [slot]
+    squad = shown["squad"]
+    assert int(squad["purchase_price"]) == int(squad["total_price"]) - int(
+        after[slot]["price"]
+    )
+
+
+def test_empty_adjustments_are_the_same_request(service, results):
+    _, shown = final(adjusted(service, dict(exclude=[], pin=[])))
+    assert shown == results["ovr"][1]
+    assert "adjustments" not in shown["conditions"]
+    assert "purchase_price" not in shown["squad"]
+
+
+def test_unusable_adjustment_asks_back_without_running_the_engine(service, monkeypatch):
+    built = Mock(side_effect=AssertionError("engine"))
+    monkeypatch.setattr("FRS.core.squad_recommend.build.build_snapshot", built)
+    adjustments = dict(exclude=[dict(scope="card", id="999999999")])
+    _, shown = final(adjusted(service, adjustments))
+    assert shown["status"] == "needs_clarification"
+    assert [(i["field"], i["code"]) for i in shown["issues"]] == [
+        ("adjustments", "adjust.not_found")
+    ]
+    assert shown["squad"] is None and shown["conditions"] is None
+    built.assert_not_called()
+
+
+def test_infeasible_adjusted_request_suggests_loosening(service):
+    before = final(post(service, body("ovr")))[1]
+    exclude = [
+        dict(scope="person", id=row["person_id"]) for row in before["squad"]["rows"]
+    ]
+    for _ in range(4):
+        _, shown = final(adjusted(service, dict(exclude=exclude[:50])))
+        if shown["status"] != "optimal":
+            break
+        exclude += [
+            dict(scope="person", id=row["person_id"]) for row in shown["squad"]["rows"]
+        ]
+    assert shown["status"] == "infeasible", shown
+    assert shown["answer"].endswith("고정·제외를 줄이거나 예산을 늘려 보세요.")
+
+
+@pytest.mark.parametrize(
+    "adjustments",
+    [
+        dict(exclude=[dict(scope="card", id="1")] * 2),
+        dict(exclude=[dict(scope="club", id="1")]),
+        dict(exclude=[dict(scope="card", id=1)]),
+        dict(owned=[dict(spid=str(i), reinforce_level=5) for i in range(31)]),
+        dict(pin=[dict(spid="1", reinforce_level=5)]),
+        dict(unknown=[]),
+    ],
+)
+def test_malformed_adjustments_are_rejected(service, adjustments):
+    assert adjusted(service, adjustments).status_code == 422
+
+
+def test_v1_request_does_not_accept_adjustments(service):
+    data = body(contract="web-agent.v1")
+    data["adjustments"] = {}
+    assert post(service, data).status_code == 422
+
+
+def test_request_log_counts_adjustments_without_card_ids(service, capsys):
+    adjusted(service, dict(exclude=[dict(scope="card", id="999999999")]))
+    logged = capsys.readouterr().err
+    assert '"adjustments":{"exclude":1,"pin":0,"owned":0}' in logged
+    assert "999999999" not in logged

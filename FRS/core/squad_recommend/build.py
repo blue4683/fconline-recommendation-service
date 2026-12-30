@@ -13,6 +13,7 @@ from FRS.core.request_normalization import (
     conditions_spec,
     normalize_conditions,
 )
+from FRS.core.squad_recommend.adjustments import Adjustments, check_adjustments
 from FRS.core.squad_recommend.objective import (
     MultiFactorObjective,
     OvrValueObjective,
@@ -46,6 +47,8 @@ class SquadBuildResult:
     build_policy_version: str
     snapshot: RequestSnapshot | None = None
     engine: EngineResult | None = None
+    # (코드, 안내). 있으면 스냅샷과 엔진 없이 되묻는다.
+    adjustment_issues: tuple[tuple[str, str], ...] = ()
 
 
 def build_spec(*, fixed_salary_cap=None):
@@ -93,6 +96,7 @@ def build_squad_request(
     | OvrValueObjective
     | None = None,
     player: PlayerConditions | None = None,
+    adjustments: Adjustments | None = None,
 ) -> SquadBuildResult:
     """objective는 내부 명시 호출 전용이다. 생략하면 기존 OVR 목적을 쓴다."""
     normalized = normalize_conditions(
@@ -112,7 +116,25 @@ def build_squad_request(
         batches=BatchSelection.model_validate(batches.model_dump()),
         t0=t0,
         player=player,
+        adjustments=adjustments,
     )
+    if query.adjustments is not None:
+        # 검사와 스냅샷이 같은 행을 읽도록 한 번만 순회한 사본을 함께 쓴다.
+        cards, team_colors = tuple(cards), tuple(team_colors)
+        issues = check_adjustments(
+            query.adjustments,
+            formation=query.formation,
+            team_color=query.team_color,
+            allowed_reinforcements=query.allowed_reinforcements,
+            batches=query.batches,
+            t0=query.t0,
+            cards=cards,
+            team_colors=team_colors,
+            stat_mode=isinstance(objective, StatScoreObjective),
+            player=query.player,
+        )
+        if issues:
+            return SquadBuildResult(normalized, version, adjustment_issues=issues)
     snapshot = build_snapshot(
         query,
         cards=cards,

@@ -17,6 +17,7 @@ from FRS.agent.candidates import (
 )
 from FRS.agent.graph import agent_spec
 from FRS.agent.presentation import (
+    adjustments_presentation_spec,
     missing_data_presentation_spec,
     multi_factor_presentation_spec,
     ovr_value_presentation_spec,
@@ -40,6 +41,7 @@ from FRS.core.request_normalization import (
     conditions_spec,
     normalize_conditions,
 )
+from FRS.core.squad_recommend.adjustments import adjustments_spec
 from FRS.core.squad_recommend.objective import (
     GK_PRIORITY,
     OVR_VALUE,
@@ -144,6 +146,10 @@ def projection_v2_spec():
         objectives=["ovr", GK_PRIORITY, STAT_SCORE, OVR_VALUE],
         ovr_value_presentation=ovr_value_presentation_spec()["presentation_version"],
         value_objective_guide=VALUE_OBJECTIVE_MESSAGE,
+        adjustments=adjustments_spec(),
+        adjustments_presentation=adjustments_presentation_spec(
+            presentation_spec()["presentation_version"]
+        )["presentation_version"],
         multi_factor_presentation=multi_factor_presentation_spec()[
             "presentation_version"
         ],
@@ -247,6 +253,7 @@ def project_result(
     contract=WEB_CONTRACT,
     objective=None,
     free_rules=False,
+    adjustments=None,
 ):
     """복구/모델 호출 없이 원문-준비-도메인 결과의 결합을 검사한다.
 
@@ -256,7 +263,8 @@ def project_result(
         if data_mode not in DATA_MODES:
             raise ValueError("명시한 자료 모드가 필요합니다.")
         if contract not in _FINAL or (
-            contract == WEB_CONTRACT and objective is not None
+            contract == WEB_CONTRACT
+            and (objective is not None or adjustments is not None)
         ):
             raise ValueError("요청 계약과 방식이 일치하지 않습니다.")
         if type(objective) not in _OBJECTIVE_IDS:
@@ -272,6 +280,7 @@ def project_result(
             contract=contract,
             objective=objective,
             free_rules=free_rules,
+            adjustments=adjustments,
         )
     except (ValueError, TypeError, KeyError, ValidationError):
         return error_outcome()
@@ -359,6 +368,7 @@ def _project(
     contract,
     objective,
     free_rules,
+    adjustments,
 ):
     if (
         type(result) is not CandidateRunResult
@@ -516,6 +526,28 @@ def _project(
         expected = None if player is None else player.model_dump(mode="json")
         if agent.build.snapshot.to_dict()["query"].get("player") != expected:
             raise ValueError("원문의 선수 조건과 스냅샷이 다릅니다.")
+        # 지정은 원문에 없으므로 요청 값과 직접 대조한다.
+        applied = None if adjustments is None else adjustments.model_dump(mode="json")
+        if agent.build.snapshot.to_dict()["query"].get("adjustments") != applied:
+            raise ValueError("요청의 지정과 스냅샷이 다릅니다.")
+    if agent.build is not None and agent.build.adjustment_issues:
+        if (
+            adjustments is None
+            or agent.build.snapshot is not None
+            or agent.build.engine is not None
+        ):
+            raise ValueError("지정 문제의 실행 상태가 일치하지 않습니다.")
+        issues = [
+            dict(
+                field="adjustments",
+                kind="invalid",
+                code=code,
+                message=message,
+                occurrence=None,
+            )
+            for code, message in agent.build.adjustment_issues
+        ]
+        return _clarification(issues, versions)
     presented = present_agent_result(
         agent,
         clock=clock,

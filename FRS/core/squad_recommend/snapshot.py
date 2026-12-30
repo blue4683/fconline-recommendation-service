@@ -20,6 +20,11 @@ from FRS.core.candidate_search.search import (
     CandidateQuery,
     candidate_search,
 )
+from FRS.core.squad_recommend.adjustments import (
+    Adjustments,
+    adjustments_spec,
+    cost_of,
+)
 from FRS.core.squad_recommend.objective import (
     MultiFactorObjective,
     OvrValueObjective,
@@ -77,14 +82,22 @@ class SnapshotQuery(BaseModel):
     batches: BatchSelection
     t0: AwareDatetime
     player: PlayerConditions | None = None
+    adjustments: Adjustments | None = None
 
     @model_serializer(mode="wrap")
     def _omit_player(self, handler):
-        # 선수 조건이 없는 스냅샷의 bytes를 조건 도입 전과 같게 유지한다.
+        # 선수 조건·지정이 없는 스냅샷의 bytes를 도입 전과 같게 유지한다.
         data = handler(self)
         if self.player is None:
             data.pop("player", None)
+        if self.adjustments is None:
+            data.pop("adjustments", None)
         return data
+
+    @field_validator("adjustments")
+    @classmethod
+    def no_empty_adjustments(cls, value):
+        return None if value is None or value.empty else value
 
     @field_validator("formation")
     @classmethod
@@ -234,6 +247,20 @@ def _documents(candidate):
     }
 
 
+def _adjusted_out(adjustments, pinned_people, card, slot, level):
+    """제외·고정 때문에 이 자리의 후보가 될 수 없는 이유."""
+    if adjustments is None:
+        return None
+    if adjustments.excluded(spid=card.spid, person_id=card.person_id):
+        return "excluded"
+    pin = adjustments.pinned_slot(slot)
+    if pin is not None:
+        return (
+            None if (pin.spid, pin.reinforce_level) == (card.spid, level) else "pinned"
+        )
+    return "pinned_elsewhere" if card.person_id in pinned_people else None
+
+
 def _prune(objective, query, eligible):
     """능력치 점수 목적에서 지배 후보를 빼고, 남긴 후보에만 입력 해시를 만든다."""
     kept = undominated(
@@ -241,11 +268,11 @@ def _prune(objective, query, eligible):
             Contender(
                 slot=slot,
                 score_units=extra["score_units"],
-                price=candidate.price.price,
+                price=cost_of(query, spid, level, candidate.price.price),
                 salary=candidate.salary.salary,
                 person_id=candidate.card.person_id,
             )
-            for slot, _, _, candidate, _, _, _, extra in eligible
+            for slot, spid, level, candidate, _, _, _, extra in eligible
         ]
     )
     removed = dict.fromkeys(FORMATION_SLOTS[query.formation], 0)
@@ -317,6 +344,16 @@ def build_snapshot(
     families = placement_spec()["families"]
     cache, groups = {}, {}
     eligible, exclusions = [], []
+    adjustments = query.adjustments
+    # 고정한 인물은 지정한 자리 밖에서 모두 뺀다.
+    pinned_people = set()
+    if adjustments is not None:
+        people = {
+            row.spid: row.person_id
+            for row in material["cards"]
+            if row.batch_id == query.batches.player_card
+        }
+        pinned_people = {people.get(item.spid) for item in adjustments.pin}
     for slot in FORMATION_SLOTS[query.formation]:
         family = families.get(slot, slot)
         registered = tuple(p for p in Position if families.get(p, p) == family)
@@ -342,6 +379,13 @@ def build_snapshot(
                         **material,
                         supported_clubs=supported_clubs,
                         group_cache=groups,
+                        free_spids=frozenset()
+                        if adjustments is None
+                        else frozenset(
+                            item.spid
+                            for item in adjustments.owned
+                            if item.reinforce_level == level
+                        ),
                     )
                 result = cache[key]
                 for candidate in result.candidates:
@@ -388,6 +432,21 @@ def build_snapshot(
                     )
                     continue
                 # 지배 후보 제외보다 먼저 빼야 조건 밖 카드가 맞는 카드를 밀어내지 않는다.
+                # 지정도 축소보다 먼저 걸러 고정 카드가 사라지지 않게 한다.
+                unmet = _adjusted_out(
+                    adjustments, pinned_people, candidate.card, slot, level
+                )
+                if unmet is not None:
+                    exclusions.append(
+                        dict(
+                            spid=spid,
+                            reinforce_level=level,
+                            slot=slot,
+                            resource="adjustment",
+                            reason=unmet,
+                        )
+                    )
+                    continue
                 unmet = rule_exclusion(query.player, candidate.card, slot)
                 if unmet is not None:
                     exclusions.append(
@@ -489,6 +548,8 @@ def build_snapshot(
             )
     if query.player is not None:
         metadata["player_conditions"] = player_conditions_spec()
+    if query.adjustments is not None:
+        metadata["adjustments"] = adjustments_spec()
     content = dict(
         query=query.model_dump(mode="json"),
         metadata=metadata,

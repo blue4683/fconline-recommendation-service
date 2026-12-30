@@ -97,6 +97,7 @@ def build_squad_request(
     | None = None,
     player: PlayerConditions | None = None,
     adjustments: Adjustments | None = None,
+    team_color_basis: bool = False,
 ) -> SquadBuildResult:
     """objective는 내부 명시 호출 전용이다. 생략하면 기존 OVR 목적을 쓴다."""
     normalized = normalize_conditions(
@@ -143,6 +144,7 @@ def build_squad_request(
         reinforcements=reinforcements,
         team_colors=team_colors,
         objective=objective,
+        team_color=team_color_basis,
     )
     # 비용이 큰 검증·만료 확인은 기존 엔진이 마친다. 이후 자료 재조회/표 생성은 없다.
     engine = solve_squad(snapshot, clock=clock)

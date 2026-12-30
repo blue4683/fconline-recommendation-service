@@ -26,6 +26,7 @@ from FRS.agent.presentation import (
     presentation_spec,
     stat_score_policy,
     stat_score_presentation_spec,
+    team_color_presentation_spec,
 )
 from FRS.agent.quote_extraction import (
     MODEL_ISSUE_PREFIX,
@@ -54,7 +55,7 @@ from FRS.core.squad_recommend.objective import (
 )
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
-from FRS.core.team_color import rules_version, squad_team_color
+from FRS.core.team_color import basis_applies, rules_version, squad_team_color
 
 ERROR_MESSAGES = {
     "selection_provider_error": "조건 추출 모델을 사용할 수 없습니다. 잠시 후 새 요청을 보내 주세요.",
@@ -168,6 +169,9 @@ def projection_v2_spec():
         ],
         objective_source="service_pinned_policy_cross_checked_with_snapshot",
         team_color_rules=rules_version(),
+        team_color_objective=team_color_presentation_spec(
+            presentation_spec()["presentation_version"]
+        )["presentation_version"],
         player_presentation=player_presentation_spec()["presentation_version"],
         rule_kinds=dict(_RULE_KINDS),
         expiry="data_expired_drops_squad_and_stage_summary",
@@ -343,6 +347,8 @@ def _final(body, snapshot, *, contract, objective, presented=None):
     )
     if pinned is not None and "value" in pinned:
         body["objective"]["value"] = pinned["value"]
+    if (presented or {}).get("ovr_basis"):
+        body["objective"]["ovr_basis"] = presented["ovr_basis"]
     squad = body["squad"]
     if squad is not None:
         for row in squad["rows"]:
@@ -546,6 +552,17 @@ def _project(
         applied = None if adjustments is None else adjustments.model_dump(mode="json")
         if agent.build.snapshot.to_dict()["query"].get("adjustments") != applied:
             raise ValueError("요청의 지정과 스냅샷이 다릅니다.")
+        contents = agent.build.snapshot.to_dict()
+        expected = (
+            contract == WEB_CONTRACT_V2
+            and type(objective) in (type(None), OvrValueObjective)
+            and basis_applies(
+                contents["query"]["team_color"],
+                contents["query"]["allowed_reinforcements"],
+            )
+        )
+        if ("team_color_basis" in contents["metadata"]) != expected:
+            raise ValueError("팀컬러 기준과 요청이 다릅니다.")
     if agent.build is not None and agent.build.adjustment_issues:
         if (
             adjustments is None

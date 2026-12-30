@@ -30,6 +30,7 @@ from FRS.api.agent_runtime import (
 )
 from FRS.core.squad_recommend.multi_factor_policy import ScoringPolicy
 from FRS.core.squad_recommend.objective import GK_PRIORITY, OvrValueObjective
+from FRS.core.team_color import squad_team_color
 from FRS.schema.abilities import STAT_NAMES
 
 POLICY_PATH = "docs/examples/multi-factor-core-policy.json"
@@ -194,21 +195,23 @@ def test_v2_ovr_adds_only_ovr_split_and_empty_scores(results):
     events, shown = results["ovr"]
     assert {e["contract_version"] for e in events} == {"web-agent.v2"}
     v1 = results["v1"]
-    assert shown["status"] == v1["status"] and shown["answer"] == v1["answer"]
-    assert shown["objective"] == dict(id="ovr", policy=None, stages=[])
+    # 허용 강화가 여러 단계라 v2는 팀컬러를 적용한 OVR로 고른다.
+    assert shown["status"] == v1["status"]
+    assert shown["answer"].startswith(v1["answer"]) and "팀컬러" in shown["answer"]
+    assert shown["objective"] == dict(
+        id="ovr", policy=None, stages=[], ovr_basis="team_color"
+    )
     squad = shown["squad"]
     assert squad["total_score_units"] is None and squad["total_score"] is None
     assert all(r["score_units"] is None and r["score"] is None for r in squad["rows"])
     assert squad["outfield_ovr"] + squad["gk_ovr"] == squad["total_ovr"]
-    stripped = [
-        {
-            k: v
-            for k, v in r.items()
-            if k not in ("score_units", "score", "team_color_bonus", "team_color_ovr")
-        }
-        for r in squad["rows"]
-    ]
-    assert stripped == v1["squad"]["rows"]
+    # v1은 기본 OVR로 고르므로 팀컬러를 적용한 합이 v2보다 클 수 없다.
+    _, bonuses = squad_team_color(
+        v1["conditions"]["team_color"],
+        [(r["reinforce_level"], r["raw_ovr"]) for r in v1["squad"]["rows"]],
+    )
+    applied = v1["squad"]["total_ovr"] + sum(bonuses)
+    assert squad["team_color"]["total_ovr"] >= applied
 
 
 def test_v2_multi_factor_reports_scores_stages_and_policy(results):
@@ -266,6 +269,7 @@ def run_projection(service, objective, contract="web-agent.v2"):
         clock=lambda: OBSERVED,
         fixed_salary_cap=service.fixed_salary_cap,
         objective=objective,
+        team_color_basis=contract == "web-agent.v2",
     ).run(SOURCE, t0=OBSERVED)
     return project_result(
         SOURCE,
@@ -445,15 +449,18 @@ def test_value_objective_reports_the_concession_without_scores(service):
     _, shown = final(post(service, body("ovr_value")))
     assert shown["status"] == "optimal", shown
     value = shown["objective"].pop("value")
-    assert shown["objective"] == dict(id="ovr_value", policy=None, stages=[])
+    assert shown["objective"] == dict(
+        id="ovr_value", policy=None, stages=[], ovr_basis="team_color"
+    )
     assert value["concession"] == 3
     squad = shown["squad"]
-    assert value["max_ovr"] - 3 <= squad["total_ovr"] <= value["max_ovr"]
+    reached = squad["team_color"]["total_ovr"]
+    assert value["max_ovr"] - 3 <= reached <= value["max_ovr"]
     assert squad["total_score_units"] is None and squad["total_score"] is None
     assert all(r["score_units"] is None for r in squad["rows"])
     assert "3점까지 양보" in shown["answer"]
     _, ovr = final(post(service, body("ovr")))
-    assert value["max_ovr"] == ovr["squad"]["total_ovr"]
+    assert value["max_ovr"] == ovr["squad"]["team_color"]["total_ovr"]
     assert int(squad["total_price"]) <= int(ovr["squad"]["total_price"])
     assert "value" not in ovr["objective"]
 

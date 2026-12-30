@@ -54,6 +54,7 @@ from FRS.core.squad_recommend.stat_score import (
     stat_score_spec,
     undominated,
 )
+from FRS.core.team_color import basis_applies, basis_spec
 from FRS.schema.models import (
     CardPrice,
     CardSalary,
@@ -309,6 +310,7 @@ def build_snapshot(
     | StatScoreObjective
     | OvrValueObjective
     | None = None,
+    team_color: bool = False,
 ):
     """전달 자료만 사용한다. DB 일관 읽기·팀 합계 제약·11인 탐색은 수행하지 않는다.
 
@@ -546,6 +548,13 @@ def build_snapshot(
             metadata["objective"] = (
                 stat_score_spec() if stat_mode else objective_spec(objective)
             )
+    # 팀컬러 반영은 OVR만 쓰는 목적의 여러 강화 요청에만 표시한다.
+    if (
+        team_color
+        and not scored_mode
+        and basis_applies(query.team_color, query.allowed_reinforcements)
+    ):
+        metadata["team_color_basis"] = basis_spec()
     if query.player is not None:
         metadata["player_conditions"] = player_conditions_spec()
     if query.adjustments is not None:

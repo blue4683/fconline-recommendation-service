@@ -434,7 +434,8 @@ class WebStage(WireModel):
 
 
 class WebValue(WireModel):
-    max_ovr: Annotated[int, Field(ge=0, le=2200)]
+    # 팀컬러를 적용한 합이면 11명 × 240까지다.
+    max_ovr: Annotated[int, Field(ge=0, le=2640)]
     concession: Literal[3]
 
 
@@ -443,16 +444,19 @@ class WebObjective(WireModel):
     policy: WebPolicy | None
     stages: list[WebStage]
     value: WebValue | None = None
+    ovr_basis: Literal["team_color"] | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent(self, handler):
-        return _without_absent(handler(self), ("value",))
+        return _without_absent(handler(self), ("value", "ovr_basis"))
 
     @model_validator(mode="after")
     def by_objective(self):
         scored = self.id in SCORED_OBJECTIVES
         if not scored and (self.policy is not None or self.stages):
             raise ValueError("OVR 방식에는 정책·단계가 없어야 합니다.")
+        if scored and self.ovr_basis is not None:
+            raise ValueError("팀컬러 기준은 OVR 방식에만 있습니다.")
         if self.id != "ovr_value" and self.value is not None:
             raise ValueError("가성비가 아닌 방식에 OVR 양보 요약이 있습니다.")
         if scored and self.policy is None:
@@ -525,14 +529,14 @@ class WebFinalV2(WebFinal):
         success = self.status in ("optimal", "feasible")
         scored = self.objective.id in SCORED_OBJECTIVES
         value = self.objective.value
+        basis = self.objective.ovr_basis
+        if basis and self.squad is not None and self.squad.team_color is None:
+            raise ValueError("팀컬러 기준 결과에 팀컬러 합계가 없습니다.")
         if self.objective.id == "ovr_value" and (value is not None) != success:
             raise ValueError("가성비 성공 결과에만 OVR 양보 요약이 있어야 합니다.")
         if value is not None and self.squad is not None:
-            if (
-                not value.max_ovr - value.concession
-                <= self.squad.total_ovr
-                <= (value.max_ovr)
-            ):
+            reached = self.squad.team_color.total_ovr if basis else self.squad.total_ovr
+            if not value.max_ovr - value.concession <= reached <= value.max_ovr:
                 raise ValueError("OVR 합이 양보 폭을 벗어났습니다.")
         multi_factor = self.objective.id == "gk_priority_multi_factor"
         if self.squad is not None and scored != (

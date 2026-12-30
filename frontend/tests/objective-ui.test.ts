@@ -86,7 +86,7 @@ describe('추천 방식 선택 — 모의 모드', () => {
     await w.get('input[value=mock]').setValue(true);
     const picker = w.get('[data-testid=objective-picker]');
     const radios = picker.findAll('input[name=objective]');
-    expect(radios.map((r) => r.attributes('value'))).toEqual(['ovr', 'gk_priority_multi_factor', 'stat_score']);
+    expect(radios.map((r) => r.attributes('value'))).toEqual(['ovr', 'gk_priority_multi_factor', 'stat_score', 'ovr_value']);
     expect((radios[0]!.element as HTMLInputElement).checked).toBe(true);
     expect(radios.every((r) => r.attributes('disabled') === undefined)).toBe(true);
     expect(picker.get('[data-testid=objective-experimental]').text()).toBe('실험');

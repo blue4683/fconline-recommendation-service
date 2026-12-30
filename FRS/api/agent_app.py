@@ -216,8 +216,15 @@ def used_model(service, result):
     return result.outcome != "input_issues"
 
 
+def requested_adjustments(body):
+    """v2 요청의 지정. v1 요청에는 항목이 없다."""
+    found = getattr(body, "adjustments", None)
+    return None if found is None else found.to_core()
+
+
 def execute(service, body, lease, clock, t0):
     objective = requested_objective(service, body)
+    adjustments = requested_adjustments(body)
 
     def guarded_clock():
         lease.check()
@@ -240,6 +247,7 @@ def execute(service, body, lease, clock, t0):
             player_data_mode=service.data_mode
             if body.contract_version == WEB_CONTRACT_V2
             else None,
+            adjustments=adjustments,
         ).run(body.message, t0=t0)
         lease.check()
         if result.outcome == "free_text_unavailable":
@@ -263,6 +271,7 @@ def execute(service, body, lease, clock, t0):
             contract=body.contract_version,
             objective=objective,
             free_rules=True,
+            adjustments=adjustments,
         )
     except RunStopped:
         return error_outcome("request_deadline")
@@ -435,6 +444,13 @@ def create_agent_app(
         record.update(
             request_id=body.request_id, objective=getattr(body, "objective", "ovr")
         )
+        adjustments = requested_adjustments(body)
+        if adjustments is not None:
+            # 카드 ID는 남기지 않고 건수만 남긴다.
+            record["adjustments"] = {
+                name: len(getattr(adjustments, name))
+                for name in ("exclude", "pin", "owned")
+            }
         state = readiness()
         if state["status"] != "ready":
             return reject("agent_unavailable", 503, state["reason"])

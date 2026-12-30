@@ -7,6 +7,7 @@ from typing import Callable
 from FRS.agent.extraction import ConditionExtractor
 from FRS.agent.material import MaterialProvider
 from FRS.core.candidate_search.search import BatchSelection
+from FRS.core.squad_recommend.adjustments import Adjustments
 from FRS.core.squad_recommend.objective import (
     MultiFactorObjective,
     OvrValueObjective,
@@ -28,3 +29,5 @@ class AgentDependencies:
     )
     # 규칙 경로가 원문에서 읽은 선수 조건. 모델 응답에서는 받지 않는다.
     player: PlayerConditions | None = None
+    # 웹 v2 요청이 명시한 제외·고정·보유. 원문이나 모델에서 받지 않는다.
+    adjustments: Adjustments | None = None

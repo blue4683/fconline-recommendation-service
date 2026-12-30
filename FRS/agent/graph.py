@@ -114,6 +114,7 @@ class SquadAgent:
                     fixed_salary_cap=dependencies.fixed_salary_cap,
                     objective=dependencies.objective,
                     player=dependencies.player,
+                    adjustments=dependencies.adjustments,
                     **material,
                 ),
                 "stages": state["stages"] + ("build",),

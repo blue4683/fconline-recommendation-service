@@ -13,6 +13,7 @@ from FRS.api.agent_contract import (
     WEB_CONTRACT_V2,
     DataMode,
     Objective,
+    WebAdjustments,
     WireModel,
 )
 from FRS.api.agent_projection import WebOutcome, error_outcome, projection_spec
@@ -48,6 +49,7 @@ class StreamRequestV2(StreamRequest):
 
     contract_version: Literal["web-agent.v2"]
     objective: Objective
+    adjustments: WebAdjustments | None = None
 
 
 class RequestError(ValueError):

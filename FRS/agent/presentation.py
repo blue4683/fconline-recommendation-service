@@ -11,6 +11,7 @@ from datetime import datetime
 
 from FRS.agent.graph import AgentRunResult
 from FRS.core.request_normalization import ConditionNormalizationResult
+from FRS.core.squad_recommend.adjustments import text_form
 from FRS.core.squad_recommend.objective import (
     GK_PRIORITY,
     OVR_CONCESSION,
@@ -195,6 +196,24 @@ def ovr_value_presentation_spec():
     }
 
 
+_ADJUSTMENT_NOTE = " 고정·제외를 줄이거나 예산을 늘려 보세요."
+
+
+def adjustments_presentation_spec(base):
+    """지정이 있는 요청의 출력 사양. 지정이 없으면 base를 그대로 쓴다."""
+    spec = dict(
+        base=base,
+        conditions="adjustments_from_snapshot_query_as_text_identifiers",
+        rows="owned_flag_on_owned_rows_only",
+        squad="purchase_price_when_owned_cards_exist",
+        infeasible_note=_ADJUSTMENT_NOTE,
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
 def score_text(units):
     return f"{units // 100}.{units % 100:02d}"
 
@@ -265,6 +284,7 @@ def present_agent_result(
     price_status = None
     policy_id = None
     player = {}
+    adjusted = False
     missing_data = False
     payload = dict(
         kind="code_presentation",
@@ -314,6 +334,8 @@ def present_agent_result(
             if player.get("focus"):
                 answer += _FOCUS_NOTE
         body = {**payload, "status": status, "code": code, "answer": answer}
+        if status == "infeasible" and adjusted:
+            body["answer"] += _ADJUSTMENT_NOTE
         if status not in ("optimal", "feasible"):
             body["squad"] = None
         return CodePresentation(_canonical(body))
@@ -373,6 +395,13 @@ def present_agent_result(
             payload["conditions"]["player_rules"] = player["rules"]
         if player.get("focus"):
             payload["conditions"]["focus"] = player["focus"]
+        adjustments = contents["query"].get("adjustments")
+        if adjustments:
+            adjusted = True
+            payload["conditions"]["adjustments"] = text_form(adjustments)
+            payload["presentation_version"] = adjustments_presentation_spec(
+                payload["presentation_version"]
+            )["presentation_version"]
         if engine.status in ("internal_error", "data_expired"):
             return finish(engine.status)
         if multi_factor:
@@ -471,6 +500,8 @@ def present_agent_result(
                 total_ovr=report.total_ovr,
                 performance=report.performance,
             )
+            if report.purchase_price is not None:
+                payload["squad"]["purchase_price"] = str(report.purchase_price)
             if player.get("rules"):
                 feet = {
                     (c.slot, c.spid): weak_foot(c.observations.player_card)

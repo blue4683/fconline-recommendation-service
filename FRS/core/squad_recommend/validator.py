@@ -8,6 +8,11 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
+from FRS.core.squad_recommend.adjustments import (
+    adjustments_spec,
+    cost_of,
+    is_owned,
+)
 from FRS.core.squad_recommend.objective import (
     OVR_VALUE,
     MultiFactorObjective,
@@ -90,6 +95,7 @@ class ValidatedPlayer(SquadPick):
     raw_ovr: int
     placement_type: str
     score_units: int | None = None
+    owned: bool = False
 
     @model_serializer(mode="wrap")
     def _omit_unused_score(self, handler):
@@ -97,6 +103,8 @@ class ValidatedPlayer(SquadPick):
         data = handler(self)
         if self.score_units is None:
             data.pop("score_units", None)
+        if not self.owned:
+            data.pop("owned", None)
         return data
 
 
@@ -111,12 +119,16 @@ class ValidationReport(BaseModel):
     total_ovr: int | None = None
     performance: float | None = None
     total_score_units: int | None = None
+    # 보유 지정이 있을 때만 싣는 실제 구매 비용. total_price는 참고가격 합이다.
+    purchase_price: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unused_score(self, handler):
         data = handler(self)
         if self.total_score_units is None:
             data.pop("total_score_units", None)
+        if self.purchase_price is None:
+            data.pop("purchase_price", None)
         return data
 
 
@@ -227,6 +239,13 @@ def _read(snapshot, when):
     if query.player and query.player.focus and not stat_mode:
         raise SnapshotError("player_focus_without_stat_score")
     keys, used, identities = set(), {}, {}
+    adjustments = query.adjustments
+    pinned_people = {
+        c.observations.player_card.person_id
+        for c in candidates
+        if adjustments is not None
+        and any((item.slot, item.spid) == (c.slot, c.spid) for item in adjustments.pin)
+    }
     for candidate in candidates:
         key = _key(candidate)
         if key in keys:
@@ -271,11 +290,22 @@ def _read(snapshot, when):
         if (
             not _salary_provenance_valid(card, salary, reinforcement)
             or salary.salary > query.salary_cap
-            or price.price > query.price_cap
+            or cost_of(query, candidate.spid, candidate.reinforce_level, price.price)
+            > query.price_cap
         ):
             raise SnapshotError("invalid_candidate_cost")
         if color.type != "club" or color.name != query.team_color:
             raise SnapshotError("club_mismatch")
+        if adjustments is not None:
+            # 제출된 후보가 제외·고정을 지켰는지 원관측으로 다시 확인한다.
+            pin = adjustments.pinned_slot(candidate.slot)
+            if adjustments.excluded(spid=card.spid, person_id=card.person_id) or (
+                (pin.spid, pin.reinforce_level)
+                != (candidate.spid, candidate.reinforce_level)
+                if pin is not None
+                else card.person_id in pinned_people
+            ):
+                raise SnapshotError("adjustment_mismatch")
         if rule_exclusion(query.player, card, candidate.slot) is not None:
             raise SnapshotError("player_rule_mismatch")
         pair = dict(
@@ -339,6 +369,8 @@ def _read(snapshot, when):
         expected["objective"] = data["metadata"]["objective"]
     if query.player is not None:
         expected["player_conditions"] = player_conditions_spec()
+    if query.adjustments is not None:
+        expected["adjustments"] = adjustments_spec()
     if data["metadata"] != expected:
         raise SnapshotError("snapshot_metadata_mismatch")
     if deadlines and when >= min(deadlines):
@@ -416,11 +448,21 @@ def validate_squad(snapshot, selection: SquadSelection, *, when):
                 raw_ovr=candidate.raw_ovr,
                 placement_type=candidate.placement_type,
                 score_units=candidate.score_units,
+                owned=is_owned(prepared.query, pick.spid, pick.reinforce_level),
             )
         )
     total_price = sum(p.price for p in players)
     total_salary = sum(p.salary for p in players)
-    if total_price > prepared.query.price_cap:
+    purchase = sum(0 if p.owned else p.price for p in players)
+    adjustments = prepared.query.adjustments
+    for pin in () if adjustments is None else adjustments.pin:
+        if not any(
+            (p.slot, p.spid, p.reinforce_level)
+            == (pin.slot, pin.spid, pin.reinforce_level)
+            for p in players
+        ):
+            errors.append("pin_missing")
+    if purchase > prepared.query.price_cap:
         errors.append("over_budget")
     if total_salary > prepared.query.salary_cap:
         errors.append("over_salary")
@@ -437,6 +479,9 @@ def validate_squad(snapshot, selection: SquadSelection, *, when):
         total_salary=total_salary,
         total_ovr=total_ovr,
         performance=total_ovr / 2,
+        purchase_price=purchase
+        if adjustments is not None and adjustments.owned
+        else None,
         total_score_units=sum(p.score_units for p in ordered)
         if _scored(prepared.objective)
         else None,

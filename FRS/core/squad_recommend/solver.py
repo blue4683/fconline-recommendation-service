@@ -12,6 +12,7 @@ import ortools
 from ortools.sat.python import cp_model
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
+from FRS.core.squad_recommend.adjustments import cost_of
 from FRS.core.squad_recommend.objective import (
     DEFAULT_SECONDS,
     GK_EXCHANGE,
@@ -366,13 +367,21 @@ def _add_exact_cap(model, variables, values, cap, name):
     return tuple(digits)
 
 
+def _costs(query, candidates):
+    """계산에 쓰는 가격. 보유 카드는 0이다."""
+    return [
+        cost_of(query, c.spid, c.reinforce_level, c.observations.card_price.price)
+        for c in candidates
+    ]
+
+
 def _maximize_price(
     model,
     variables,
     candidates,
     slack_digits,
     chosen,
-    price_cap,
+    query,
     config,
     deadline,
     probing_level=None,
@@ -381,7 +390,8 @@ def _maximize_price(
 
     큰 BP는 잔액의 높은 자리부터 비교한다.
     """
-    prices = [c.observations.card_price.price for c in candidates]
+    prices = _costs(query, candidates)
+    price_cap = query.price_cap
     best = tuple(chosen)
     best_price = sum(price * x for price, x in zip(prices, best, strict=True))
     by_slot = defaultdict(list)
@@ -455,11 +465,15 @@ def _without_dominated(prepared):
             Contender(
                 slot=c.slot,
                 score_units=c.raw_ovr,
-                price=c.observations.card_price.price,
+                price=price,
                 salary=c.observations.card_salary.salary,
                 person_id=c.observations.player_card.person_id,
             )
-            for c in prepared.candidates
+            for c, price in zip(
+                prepared.candidates,
+                _costs(prepared.query, prepared.candidates),
+                strict=True,
+            )
         ]
     )
     return replace(
@@ -486,7 +500,7 @@ def _base_model(prepared):
     price_digits = _add_exact_cap(
         model,
         variables,
-        [c.observations.card_price.price for c in prepared.candidates],
+        _costs(prepared.query, prepared.candidates),
         prepared.query.price_cap,
         "price",
     )
@@ -653,7 +667,7 @@ def _solve_gk_priority(snapshot, prepared, *, config, clock):
             candidates,
             digits,
             chosen,
-            prepared.query.price_cap,
+            prepared.query,
             config,
             deadline,
             probing_level=PROBING_LEVEL,
@@ -785,7 +799,7 @@ def _solve_stat_score(snapshot, prepared, *, config, clock):
             candidates,
             digits,
             chosen,
-            prepared.query.price_cap,
+            prepared.query,
             config,
             deadline,
             probing_level=PROBING_LEVEL,
@@ -841,7 +855,7 @@ def _solve_ovr_value(snapshot, prepared, *, config, clock):
     searched = _without_dominated(prepared)
     candidates = searched.candidates
     ovr = [c.raw_ovr for c in candidates]
-    prices = [c.observations.card_price.price for c in candidates]
+    prices = _costs(prepared.query, candidates)
 
     def total(weights, values):
         return sum(w * x for w, x in zip(weights, values, strict=True))
@@ -1026,7 +1040,7 @@ def solve_squad(
                     searched.candidates,
                     price_digits,
                     chosen,
-                    prepared.query.price_cap,
+                    prepared.query,
                     config,
                     deadline,
                 )
@@ -1074,9 +1088,10 @@ def greedy_squad(
     cost = salary = 0
     for slot in FORMATION_SLOTS[prepared.query.formation]:
         pool = [c for c in prepared.candidates if c.slot == slot]
+        price_of = dict(zip(map(id, pool), _costs(prepared.query, pool), strict=True))
         pool.sort(
             key=lambda c: (
-                c.observations.card_price.price if method == "cheapest" else -c.raw_ovr,
+                price_of[id(c)] if method == "cheapest" else -c.raw_ovr,
                 c.spid,
                 c.reinforce_level,
             )
@@ -1087,7 +1102,7 @@ def greedy_squad(
             if candidate.spid in cards or observations.player_card.person_id in people:
                 continue
             if (
-                cost + observations.card_price.price > prepared.query.price_cap
+                cost + price_of[id(candidate)] > prepared.query.price_cap
                 or salary + observations.card_salary.salary > prepared.query.salary_cap
             ):
                 continue
@@ -1109,7 +1124,7 @@ def greedy_squad(
         )
         cards.add(chosen.spid)
         people.add(chosen.observations.player_card.person_id)
-        cost += chosen.observations.card_price.price
+        cost += price_of[id(chosen)]
         salary += chosen.observations.card_salary.salary
     return _finish(
         snapshot, prepared, method=method, status="feasible", clock=clock, picks=picked

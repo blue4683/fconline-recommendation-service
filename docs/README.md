@@ -45,6 +45,7 @@
 - [능력치 점수 목적(실험)](stat-score-objective.md)
 - [골키퍼 급여 배분과 팀컬러 표시](gk-concession-team-color.md)
 - [선수 조건과 자연스러운 문장 입력](player-conditions-contract.md)
+- [사용 불가 판정·가성비·제외/고정/보유·팀컬러 반영](squad-options-contract.md)
 - [다요소 설계(초안)](multi-factor-performance-design.md)
 - [선호 평가](multi-factor-preference-evaluation.md)
 

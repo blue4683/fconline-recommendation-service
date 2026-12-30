@@ -28,6 +28,7 @@
 }
 ```
 
+- 2026-12-30: 정책이 읽는 능력치가 자료의 어느 카드에도 없으면 사유는 `missing_abilities`다. 시작 로그에는 없는 능력치 이름을 남긴다([계약](squad-options-contract.md) §4).
 - 다요소 방식은 서버가 정책 파일과 기대 해시를 명시했고(`AGENT_SCORING_POLICY_PATH`, `AGENT_SCORING_POLICY_VERSION`), 두 값이 맞고, 자료 모드가 `observed`일 때만 `available=true`다. 그 밖에는 `available=false`와 `reason`(`not_configured`·`policy_mismatch`·`synthetic_material`)이다. 합성 자료는 양발 정보를 만들지 않아 다요소 점수를 계산할 수 없다.
 - 정책 자동 선택·최신 파일 탐색은 하지 않는다.
 

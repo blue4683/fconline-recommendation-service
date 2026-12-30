@@ -55,6 +55,7 @@ OBJECTIVE_REASONS = (
     "policy_mismatch",
     "synthetic_material",
     "agent_unavailable",
+    "missing_abilities",
 )
 
 
@@ -100,6 +101,12 @@ def load_objective(settings, data_mode):
         )
     except (OSError, ValueError, TypeError, RecursionError):
         return None, "policy_mismatch"
+
+
+def missing_abilities(policy, cards):
+    """정책이 읽는 능력치 중 자료의 어느 카드에도 없는 것."""
+    stored = set().union(*(card.stats.keys() for card in cards))
+    return tuple(name for name in policy.required_stats() if name not in stored)
 
 
 def stat_score_objective(data_mode):
@@ -282,6 +289,8 @@ class AgentService:
     objective_reason: str | None = "not_configured"
     # 규칙이 읽지 못한 문장만 받는다. None이면 모델 경로가 없다.
     quote_extractor: object | None = None
+    # missing_abilities일 때 시작 로그에 남기는 능력치 이름이다.
+    missing_abilities: tuple[str, ...] = ()
 
     def __post_init__(self):
         if self.objective is None:
@@ -478,6 +487,14 @@ def build_service(
         else objective_settings,
         settings.data_mode,
     )
+    missing = ()
+    if objective is not None:
+        # 없는 능력치를 OVR이나 기본값으로 대신하지 않고 방식을 끈다.
+        missing = missing_abilities(
+            objective.policy, material.load(material.batches)["cards"]
+        )
+        if missing:
+            objective, reason = None, "missing_abilities"
     rule = settings.selector == "rule"
     # 정형 문장은 ollama 설정에서도 규칙이 처리한다. 모델은 인용 추출에만 쓴다.
     extractor = None if rule else OllamaQuoteExtractor(settings.model)
@@ -489,6 +506,7 @@ def build_service(
         objective=objective,
         objective_reason=reason,
         quote_extractor=extractor,
+        missing_abilities=missing,
     )
     # 규칙 선택기는 시작할 때 모델 상태를 묻지 않는다.
     if rule or service.health(clock())["reason"] == "data_expired":
@@ -512,4 +530,5 @@ def build_service(
         objective=objective,
         objective_reason=reason,
         quote_extractor=extractor,
+        missing_abilities=missing,
     )

@@ -30,6 +30,7 @@ from FRS.api.agent_runtime import (
 )
 from FRS.core.squad_recommend.multi_factor_policy import ScoringPolicy
 from FRS.core.squad_recommend.objective import GK_PRIORITY
+from FRS.schema.abilities import STAT_NAMES
 
 POLICY_PATH = "docs/examples/multi-factor-core-policy.json"
 POLICY = ScoringPolicy.model_validate(
@@ -77,6 +78,7 @@ def make_service(processed, objective_settings=CONFIGURED):
         built.verification,
         objective=built.objective,
         objective_reason=built.objective_reason,
+        missing_abilities=built.missing_abilities,
     )
 
 
@@ -357,3 +359,80 @@ def test_ovr_v2_dto_rejects_scores_or_policy(results):
                 ),
             )
         )
+
+
+# 새 목록 수집처럼 카드에 일부 능력치만 있는 자료 (docs/squad-options-contract.md §4).
+LIST_STATS = tuple(STAT_NAMES[:4])
+
+
+def partial_records():
+    records = generate_synthetic_material(config()).to_dict()["records"]
+    for row in records["cards"]:
+        row["stats"] = {name: row["stats"][name] for name in LIST_STATS}
+        row.update(left_foot=3, right_foot=5)
+    return records
+
+
+@pytest.fixture(scope="module")
+def partial(tmp_path_factory):
+    root = write_run(tmp_path_factory.mktemp("partial"), partial_records())
+    return make_service(root)
+
+
+def test_policy_abilities_come_from_weighted_groups():
+    assert set(POLICY.required_stats()) <= set(STAT_NAMES)
+    assert "balance" in POLICY.required_stats()
+
+
+def test_missing_abilities_disable_the_objective(partial):
+    assert partial.objective is None
+    assert partial.objective_reason == "missing_abilities"
+    assert set(partial.missing_abilities) == set(POLICY.required_stats()) - set(
+        LIST_STATS
+    )
+    listed = partial.objectives()["objectives"]
+    assert (listed[1]["available"], listed[1]["reason"], listed[1]["policy"]) == (
+        False,
+        "missing_abilities",
+        None,
+    )
+    assert listed[0]["available"] and listed[2]["available"]
+    response = post(partial, body(GK_PRIORITY))
+    assert response.status_code == 409
+    assert response.json() == {"detail": {"code": "objective_unavailable"}}
+    assert final(post(partial, body("ovr")))[1]["status"] == "optimal"
+
+
+def test_complete_abilities_keep_the_objective(service):
+    assert service.missing_abilities == ()
+    assert service.objective is not None
+
+
+def test_missing_abilities_are_logged_with_names(partial, capsys):
+    post(partial, body("ovr"))
+    logged = [
+        json.loads(line)
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith('{"event":"objective_unavailable"')
+    ]
+    assert logged[0]["reason"] == "missing_abilities"
+    assert logged[0]["abilities"] == list(partial.missing_abilities)
+
+
+def test_empty_slots_from_missing_abilities_are_not_reported_as_no_squad(
+    partial, service
+):
+    # 시작 검사를 지나친 상황을 만들어 두 번째 방어를 확인한다.
+    forced = AgentService(
+        partial.settings,
+        partial.material,
+        partial.selector,
+        partial.verification,
+        objective=service.objective,
+        objective_reason=None,
+    )
+    payload = final(post(forced, body(GK_PRIORITY)))[1]
+    assert payload["status"] == "infeasible"
+    assert (
+        payload["answer"] == "능력치 자료가 부족해 이 방식으로는 확인하지 못했습니다."
+    )

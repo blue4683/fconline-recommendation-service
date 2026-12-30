@@ -84,6 +84,23 @@ _FOCUS_NOTE = (
 )
 
 
+# 점수 방식의 빈 자리가 능력치 부재 때문이면 "스쿼드가 없다"고 말하지 않는다.
+_MISSING_DATA = "능력치 자료가 부족해 이 방식으로는 확인하지 못했습니다."
+
+
+def missing_data_presentation_spec():
+    spec = dict(
+        base=presentation_spec()["presentation_version"],
+        condition="score_objective_infeasible_with_empty_slot_missing_feature",
+        status="unchanged",
+        message=_MISSING_DATA,
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
 def player_presentation_spec():
     spec = dict(
         base=presentation_spec()["presentation_version"],
@@ -215,6 +232,7 @@ def present_agent_result(
     price_status = None
     policy_id = None
     player = {}
+    missing_data = False
     payload = dict(
         kind="code_presentation",
         data_mode=data_mode,
@@ -251,6 +269,8 @@ def present_agent_result(
                 answer += _STAT_PRICE_INCOMPLETE
         elif status == "optimal" and price_status == "incomplete":
             answer += _PRICE_INCOMPLETE
+        if missing_data and status == "infeasible":
+            answer = _MISSING_DATA
         if status in ("optimal", "feasible"):
             if player.get("rules"):
                 answer += _RULE_NOTE
@@ -368,6 +388,16 @@ def present_agent_result(
             "valid_until": contents["metadata"]["valid_until"],
         }
         counts = Counter(candidate.slot for candidate in prepared.candidates)
+        if (multi_factor or stat_mode) and engine.status == "infeasible":
+            empty = {s for s in FORMATION_SLOTS[query["formation"]] if not counts[s]}
+            missing_data = any(
+                row["slot"] in empty and row["reason"] == "missing_feature"
+                for row in contents["exclusions"]
+            )
+            if missing_data:
+                payload["presentation_version"] = missing_data_presentation_spec()[
+                    "presentation_version"
+                ]
         payload["coverage"] = [
             {"slot": slot, "count": counts[slot]}
             for slot in FORMATION_SLOTS[prepared.query.formation]

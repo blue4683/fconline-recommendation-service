@@ -17,6 +17,7 @@ from FRS.agent.candidates import (
 )
 from FRS.agent.graph import agent_spec
 from FRS.agent.presentation import (
+    missing_data_presentation_spec,
     multi_factor_presentation_spec,
     player_presentation_spec,
     present_agent_result,
@@ -138,6 +139,9 @@ def projection_v2_spec():
             "presentation_version"
         ],
         stat_score_presentation=stat_score_presentation_spec()["presentation_version"],
+        missing_data_presentation=missing_data_presentation_spec()[
+            "presentation_version"
+        ],
         objective_source="service_pinned_policy_cross_checked_with_snapshot",
         team_color_rules=rules_version(),
         player_presentation=player_presentation_spec()["presentation_version"],

@@ -178,13 +178,19 @@ def log_readiness(service, clock):
             reason=reason,
             settings=names,
         )
-    if service.objective_reason == "policy_mismatch":
+    if service.objective_reason in ("policy_mismatch", "missing_abilities"):
+        detail = (
+            {"abilities": list(service.missing_abilities)}
+            if service.missing_abilities
+            else {}
+        )
         log_event(
             "objective_unavailable",
             level=logging.WARNING,
             app="agent",
             reason=service.objective_reason,
             settings=["AGENT_SCORING_POLICY_PATH", "AGENT_SCORING_POLICY_VERSION"],
+            **detail,
         )
 
 

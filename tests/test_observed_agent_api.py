@@ -267,3 +267,12 @@ def test_unknown_observations_do_not_set_the_deadline(tmp_path):
     assert datetime.fromisoformat(state["material"]["valid_until"]) == (
         OBSERVED + timedelta(hours=24)
     )
+
+
+def test_missing_abilities_judgement_reads_the_material_cards():
+    from FRS.api.agent_runtime import missing_abilities
+
+    policy = Mock(required_stats=lambda: ("a", "b", "c"))
+    cards = [Mock(stats={"a": 1}), Mock(stats={"b": 2})]
+    assert missing_abilities(policy, cards) == ("c",)
+    assert missing_abilities(policy, cards + [Mock(stats={"c": 3})]) == ()

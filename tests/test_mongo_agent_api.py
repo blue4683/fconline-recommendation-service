@@ -15,6 +15,7 @@ from test_observed_agent_api import RUN_ID, settings, verified, write_run
 from test_schema import OBSERVED
 from test_synthetic_agent_api import parsed, request_body
 from test_synthetic_material import config
+from test_web_agent_v2 import CONFIGURED, partial_records
 
 from FRS.agent.material import generate_synthetic_material
 from FRS.agent.real_material import ObservedMaterial
@@ -201,3 +202,22 @@ def test_service_source_must_match_provider_type(bundle, processed_root):
             mongo.selector,
             mongo.verification,
         )
+
+
+def test_file_and_db_services_judge_missing_abilities_the_same(tmp_path):
+    root = write_run(tmp_path, partial_records())
+    database = FakeDatabase()
+    load_observed_run(database, root, RUN_ID)
+    built = [
+        build_service(
+            settings(material_source=source),
+            clock=lambda: OBSERVED,
+            verifier=verified,
+            processed_root=root,
+            mongo_client_factory=Connection(database).factory,
+            objective_settings=CONFIGURED,
+        )
+        for source in ("file", "mongodb")
+    ]
+    assert [service.objective_reason for service in built] == ["missing_abilities"] * 2
+    assert built[0].missing_abilities == built[1].missing_abilities != ()

@@ -147,3 +147,7 @@ v2 `squad`에 선택 항목 `team_color`와 행의 `team_color_bonus`·`team_col
 ## 12. 선수 조건 선택 항목 (2026-12-29)
 
 v2 `conditions`에 선택 항목 `player_rules`·`focus`를, `player_rules`가 있을 때 `squad.rows[].weak_foot`을 더한다. 형식·계산·되묻는 경우는 [계약](player-conditions-contract.md)에 있다.
+
+## 13. 가성비 방식과 선수 지정 (2026-12-30)
+
+방식 `ovr_value`, 방식 목록 사유 `missing_abilities`, 요청 `adjustments`, 응답 선택 필드(`conditions.adjustments`, 행 `owned`, `squad.purchase_price`, `objective.value`·`ovr_basis`)를 더한다. 형식·계산·되묻는 경우는 [계약](squad-options-contract.md)에 있다.

@@ -19,6 +19,7 @@ const REASON_COPY: Record<ObjectiveReason, string> = {
   policy_mismatch: '서버의 정책 파일과 기대 해시가 맞지 않습니다.',
   synthetic_material: '합성 자료에는 양발 정보가 없어 다요소 점수를 계산할 수 없습니다.',
   agent_unavailable: '추천 서버가 준비되지 않았습니다.',
+  missing_abilities: '보유한 자료에 다요소 점수에 필요한 능력치가 없어 사용할 수 없습니다.',
 };
 
 function reasonCopy(id: ObjectiveId, reason: ObjectiveReason): string {

@@ -24,6 +24,7 @@ import type { CardFetcher, TeamColorFetcher } from '../services/cards';
 import { BONUS_STAT_LABELS, type TeamColorCard } from '../contracts/teamColor';
 import { bigIntRatioPercent, formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
 import { OBJECTIVE_COPY, placementLabel } from '../utils/objective';
+import type { AdjustAction } from '../utils/adjustments';
 import FormationPitch from './FormationPitch.vue';
 import SquadTable from './SquadTable.vue';
 
@@ -33,7 +34,11 @@ const props = defineProps<{
   observedAt?: string | null;
   fetchCard?: CardFetcher | null;
   fetchTeamColor?: TeamColorFetcher | null;
+  /** 선수 지정을 쓸 수 없는 이유. */
+  adjustBlocked?: string | null;
 }>();
+
+const emit = defineEmits<{ adjust: [action: AdjustAction] }>();
 
 /** 팀컬러 적용 전환. 다음 추천에도 유지하도록 부모가 가진다. */
 const teamColorWanted = defineModel<boolean>('teamColor', { default: false });
@@ -50,6 +55,7 @@ const FIELD_LABELS: Record<string, string> = {
   player_rules: '선수 조건',
   focus: '공격 우선 조건',
   original: '원문',
+  adjustments: '선수 지정',
 };
 
 const STATUS_COPY: Record<FinalStatus, { title: string; note: string | null; tone: Tone }> = {
@@ -445,6 +451,18 @@ function statLabel(key: string): string {
   return CARD_STAT_LABELS[key] ?? BONUS_STAT_LABELS[key] ?? key;
 }
 
+const pinnedSlots = computed(() => v2.value?.conditions?.adjustments?.pin?.map((p) => p.slot) ?? []);
+
+function adjust(type: 'person' | 'card' | 'pin' | 'owned'): void {
+  const player = selectedPlayer.value;
+  if (!player) return;
+  const { name, spid, person_id, reinforce_level, slot } = player;
+  if (type === 'person') emit('adjust', { type: 'exclude', scope: 'person', id: person_id, name });
+  else if (type === 'card') emit('adjust', { type: 'exclude', scope: 'card', id: spid, name });
+  else if (type === 'pin') emit('adjust', { type: 'pin', slot, spid, reinforce_level, name });
+  else emit('adjust', { type: 'owned', spid, reinforce_level, name });
+}
+
 function selectPlayer(slot: string): void {
   selectedSlot.value = slot;
 }
@@ -656,6 +674,7 @@ function versionText(v: Record<string, string>): string {
           :show-score="scored"
           :team-color="colorOn"
           :card-seasons="cardSeasons"
+          :pinned-slots="pinnedSlots"
           @select="selectPlayer"
         />
 
@@ -672,6 +691,14 @@ function versionText(v: Record<string, string>): string {
               </div>
               <span class="mono ids">spid {{ selectedPlayer.spid }} · id {{ selectedPlayer.person_id }}</span>
             </div>
+
+            <div class="adjust-actions" role="group" :aria-label="`${selectedPlayer.name} 지정`" data-testid="drawer-adjust">
+              <button type="button" :disabled="!!adjustBlocked" data-testid="exclude-person" @click="adjust('person')">제외(모든 시즌)</button>
+              <button type="button" :disabled="!!adjustBlocked" data-testid="exclude-card" @click="adjust('card')">이 카드만 제외</button>
+              <button type="button" :disabled="!!adjustBlocked" data-testid="pin-slot" @click="adjust('pin')">이 자리에 고정</button>
+              <button type="button" :disabled="!!adjustBlocked" data-testid="mark-owned" @click="adjust('owned')">보유</button>
+            </div>
+            <p v-if="adjustBlocked" class="drawer-honesty">{{ adjustBlocked }}</p>
 
             <div class="stat-bars">
               <div class="stat-row">
@@ -827,6 +854,7 @@ function versionText(v: Record<string, string>): string {
         :squad="final.squad"
         :scores="scored"
         :team-color="colorOn"
+        :pinned-slots="pinnedSlots"
         :score-label="multi ? 'SCORE (EXP)' : 'STAT SCORE (EXP)'"
         :selected-slot="selectedSlot"
         @select="selectPlayer"
@@ -895,6 +923,29 @@ function versionText(v: Record<string, string>): string {
   color: var(--ink-secondary);
   max-width: 72ch;
   font-size: 0.8125rem;
+}
+
+.adjust-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.adjust-actions button {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.adjust-actions button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .detail {

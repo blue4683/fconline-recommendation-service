@@ -32,6 +32,7 @@ from FRS.agent.rule_selection import RuleIDSelector
 from FRS.api.agent_contract import WireModel
 from FRS.api.agent_projection import SelectionProvenance
 from FRS.core.candidate_search.search import BatchSelection
+from FRS.core.freshness import load_season_policy
 from FRS.core.request_normalization.conditions import GAME_SALARY_CAP
 from FRS.core.squad_recommend.multi_factor_policy import ScoringPolicy
 from FRS.core.squad_recommend.objective import (
@@ -490,9 +491,16 @@ def build_service(
                 if mongo_client_factory is None
                 else {"client_factory": mongo_client_factory}
             )
-            material = MongoObservedMaterial(root, settings.run_id, **options)
+            material = MongoObservedMaterial(
+                root,
+                settings.run_id,
+                season_policy=load_season_policy(),
+                **options,
+            )
         else:
-            material = ObservedMaterial(root, settings.run_id)
+            material = ObservedMaterial(
+                root, settings.run_id, season_policy=load_season_policy()
+            )
     objective, reason = load_objective(
         ObjectiveSettings.from_env()
         if objective_settings is None

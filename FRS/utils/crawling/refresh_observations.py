@@ -12,8 +12,8 @@ from FRS.utils.crawling.player_list_parser import PlayerListContext, parse_playe
 CATALOG_URL = "https://fconline.nexon.com/datacenter/PlayerList"
 
 
-def _policy_values(resource, observed_at, at):
-    timing = window(resource, observed_at, at=at)
+def _policy_values(resource, observed_at, at, *, spid=None, season=None):
+    timing = window(resource, observed_at, at=at, spid=spid, season=season)
     if timing.future_observation:
         raise ParseError("미래 관측을 추천 가능 상태로 만들 수 없습니다.")
     return dict(
@@ -91,7 +91,7 @@ def adopt_catalog(
     return AdoptedCatalog(tuple(prices), tuple(colors))
 
 
-def adopt_ability(parsed: ParsedAbility, *, at) -> ParsedAbility:
+def adopt_ability(parsed: ParsedAbility, *, at, season=None) -> ParsedAbility:
     """원본 파서로 검증한 관측을 새 배치에 적용한다. 이전 배치에 쓰지 않는다."""
     card, salary = parsed.card, parsed.salary
     if (
@@ -115,13 +115,17 @@ def adopt_ability(parsed: ParsedAbility, *, at) -> ParsedAbility:
         raise ParseError("새 능력치·급여 관측의 출처/식별/시각이 다릅니다.")
     # 평가 시각은 UTC 유효성만 확인하며 관측 시각을 바꾸지 않는다.
     at = utc(at)
+    rule = dict(spid=card.spid, season=season)
     fresh_card = type(card).model_validate(
-        {**card.model_dump(), **_policy_values(Resource.ABILITY, card.observed_at, at)}
+        {
+            **card.model_dump(),
+            **_policy_values(Resource.ABILITY, card.observed_at, at, **rule),
+        }
     )
     fresh_salary = type(salary).model_validate(
         {
             **salary.model_dump(),
-            **_policy_values(Resource.SALARY, salary.observed_at, at),
+            **_policy_values(Resource.SALARY, salary.observed_at, at, **rule),
         }
     )
     return ParsedAbility(fresh_card, fresh_salary, parsed.nationality)

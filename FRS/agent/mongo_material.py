@@ -10,7 +10,11 @@ import json
 from bson.codec_options import CodecOptions
 from pymongo.errors import PyMongoError
 
-from FRS.agent.real_material import ObservedMaterial, RealMaterialError
+from FRS.agent.real_material import (
+    ObservedMaterial,
+    RealMaterialError,
+    expire_patched,
+)
 from FRS.core.candidate_search.search import BatchSelection
 from FRS.schema.models import DOCUMENT_MODELS
 from FRS.utils.db.client import Client, DatabaseConfig
@@ -44,7 +48,11 @@ class MongoObservedMaterial:
 
     data_mode = "observed"
 
-    def __init__(self, processed_root, run_id, *, client_factory=local_client):
+    def __init__(
+        self, processed_root, run_id, *, client_factory=local_client, season_policy=None
+    ):
+        # 대조는 원본 기한으로 하고, 패치 만료는 돌려줄 때만 적용한다.
+        self.season_policy = season_policy
         self._reference = ObservedMaterial(processed_root, run_id)
         self.run_id = run_id
         self._client_factory = client_factory
@@ -115,7 +123,7 @@ class MongoObservedMaterial:
                         raise RealMaterialError("DB 관측이 원본 행과 다릅니다.")
                     result[key] = rows
                 self._audit(database)
-                return result
+                return expire_patched(result, self.season_policy)
         except PyMongoError:
             # 드라이버 예외의 주소/자격 정보는 외부에 전달하지 않는다. 재시도 없음.
             raise RealMaterialError("로컬 관측 DB를 읽을 수 없습니다.") from None

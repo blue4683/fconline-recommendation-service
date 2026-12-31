@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "checked_at": "2026-12-31",
+  "volatile": {
+    "519": {"name": "26 PL", "trigger": "weekly_friday_1100_kst", "refresh_days": 7},
+    "300": {"name": "26 LIVE", "trigger": "roster_patch", "refresh_days": 28}
+  },
+  "volatile_max_days": 35,
+  "team_color_max_days": 35,
+  "team_color_refresh_days": 28,
+  "last_roster_patch": "2026-10-29",
+  "stable": "until_changed"
+}

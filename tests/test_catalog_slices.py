@@ -14,7 +14,12 @@ from FRS.utils.crawling.merge_realdata import (
 )
 from FRS.utils.crawling.realdata_catalog import SeasonSpec
 from FRS.utils.crawling.realdata_catalog import main as collector_main
-from FRS.utils.crawling.slice_plan import PlanError, build_plan, estimate
+from FRS.utils.crawling.slice_plan import (
+    PlanError,
+    build_plan,
+    estimate,
+    group_small,
+)
 from FRS.utils.crawling.slice_plan import main as plan_main
 
 BIG, SMALL = SeasonSpec("300", 300), SeasonSpec("813", 813)
@@ -51,11 +56,11 @@ def three_slices(root):
     ]
 
 
-def merge(root, run_ids, **options):
+def merge(root, run_ids, *, planned=(300, 813), **options):
     return merge_slices(
         root / "data/processed",
         root / "data/raw",
-        {300, 813},
+        set(planned),
         run_ids,
         MERGED,
         **options,
@@ -165,6 +170,55 @@ def test_small_seasons_are_packed_under_the_limit():
     )
     assert plan["slices"][0]["run_id"] == "real-data-synthetic-s01"
     assert plan["slices"][0]["arguments"][:2] == ["--list-stats", "--season"]
+
+
+def test_small_seasons_share_a_search_below_the_list_cap():
+    counts = {100 + n: 5 for n in range(20)} | {200: 150, 201: 60, 202: 49, 203: 200}
+    groups = group_small({k: v for k, v in counts.items() if v < 200})
+    assert sorted(i for g in groups for i in g) == sorted(set(counts) - {203})
+    assert all(len(g) <= 8 and sum(g.values()) < 200 for g in groups)
+    plan = build_plan(
+        official(**{f"s{i}": n for i, n in counts.items()}),
+        run_prefix="real-data-synthetic",
+    )
+    searches = [a for s in plan["slices"] for a in s["arguments"] if ":" in a]
+    assert len(searches) == len(groups) + 1
+    assert "203:203" in searches and "200-202:200,202" in searches
+    assert plan["estimated_requests"] < 24 * estimate(5)
+
+
+def test_grouped_seasons_collect_and_merge_into_the_official_cards(tmp_path, capsys):
+    everything = {**season_cards(813, 34), **season_cards(236, 7)}
+    path = tmp_path / "spid.json"
+    path.write_text(json.dumps([{"id": spid} for spid in everything]), encoding="utf-8")
+    plan = build_plan(index(everything), run_prefix="real-data-synthetic")
+    (item,) = plan["slices"]
+    assert item["arguments"][-2:] == ["--season", "236-813:236,813"]
+    assert item["estimated_requests"] == estimate(41)
+    run_id = slice_run(
+        tmp_path, "s01", [SeasonSpec("236-813", 236, (813,))], everything
+    )
+    report = merge(tmp_path, [run_id], planned={236, 813})
+    assert report["catalog_cards"] == 41
+    assert all(not s["missing"] for s in report["seasons"].values())
+
+
+def test_a_grouped_season_missing_from_the_response_stops_before_abilities(tmp_path):
+    everything = {**season_cards(813, 34), **season_cards(236, 7)}
+    server = SeasonServer(
+        everything,
+        change=lambda form, rows: [r for r in rows if r["spid"] // 1_000_000 != 236],
+    )
+    _, _, report = collect(
+        tmp_path,
+        server,
+        [SeasonSpec("236-813", 236, (813,))],
+        index(everything),
+        run_id="real-data-synthetic-dropped",
+        list_stats=True,
+    )
+    assert report["status"] != "completed" and len(server.calls) == 1
+    assert "season_filter" in json.dumps(report, ensure_ascii=False)
 
 
 def test_a_large_season_is_cut_into_contiguous_salary_ranges():

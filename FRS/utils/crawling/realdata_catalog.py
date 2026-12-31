@@ -834,6 +834,7 @@ class RealDataRun:
                 continue
             self.accept(cell, rows, entry)
         self.check_range_coverage()
+        self.check_grouped_seasons()
         self.state["split_log"] = self.split_log
         self.state["truncated_cells"] = self.truncated
         self.state["price_conflicts"] = [
@@ -841,6 +842,24 @@ class RealDataRun:
             for (spid, level), prices in sorted(self.price_conflicts.items())
         ]
         self.flush()
+
+    def check_grouped_seasons(self):
+        """함께 검색한 시즌 가운데 카드가 하나도 없는 시즌이 있으면 멈춘다.
+
+        급여 범위나 특성을 걸면 시즌이 비어도 정상이라 보지 않는다. 능력치를 받기 전에
+        멈춰 요청을 아낀다.
+        """
+        if self.salary_range is not None or self.trait is not None:
+            return
+        collected = {spid // 1_000_000 for spid in self.rows}
+        for team in self.teams.values():
+            if team.kind == "season" and len(team.season_ids) > 1:
+                absent = sorted(set(team.season_ids) - collected)
+                if absent:
+                    raise CatalogStopped(
+                        "season_filter",
+                        f"함께 검색한 시즌 {absent}의 카드가 응답에 없습니다.",
+                    )
 
     def check_range_cell(self, cell, rows):
         """겹치지 않는 범위 칸이 같은 카드를 돌려주면 서버가 조건을 무시한 것이다."""

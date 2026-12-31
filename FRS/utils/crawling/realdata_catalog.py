@@ -431,6 +431,19 @@ def validate_template(template):
     return dict(template)
 
 
+def list_context(run_id, entry, form, level):
+    """목록 응답 한 건을 읽는 조건. 수집기와 검증기의 선행 파싱이 같이 쓴다."""
+    return PlayerListContext(
+        batch_id=run_id,
+        source="nexon_web",
+        observed_at=entry["observed_at"],
+        delete_after=None,
+        version=entry["sha256"],
+        reinforce_level=level,
+        skill_fields=tuple(form[f"strSkill{i}"] for i in range(1, 5)),
+    )
+
+
 def build_form(template, cell, *, level=5, position_field=None):
     form = dict(template)
     form.update(
@@ -555,6 +568,7 @@ class RealDataRun:
         catalog=None,
         salary_range=None,
         trait=None,
+        parse_list=None,
     ):
         validate_run_id(run_id)
         if catalog_only and prices_only:
@@ -648,6 +662,8 @@ class RealDataRun:
         self.position_seen = {}  # (묶음, 급여) -> 포지션 칸의 spid
         self.run_id, self.max_attempts = run_id, max_attempts
         self.fetch_body, self.clock = fetch, clock
+        # 검증기가 미리 읽은 결과를 넘길 때만 쓴다. 없으면 주 파서를 바로 부른다.
+        self.parse_list = parse_list
         raw_path.mkdir(parents=True, exist_ok=False)
         processed_path.mkdir(parents=True, exist_ok=False)
         self.raw_path, self.processed_path = raw_path, processed_path
@@ -772,15 +788,7 @@ class RealDataRun:
 
     def list_rows(self, form, level):
         body, entry = self.request(CATALOG_URL, form, "player_list", level=level)
-        context = PlayerListContext(
-            batch_id=self.run_id,
-            source="nexon_web",
-            observed_at=entry["observed_at"],
-            delete_after=None,
-            version=entry["sha256"],
-            reinforce_level=level,
-            skill_fields=tuple(form[f"strSkill{i}"] for i in range(1, 5)),
-        )
+        context = list_context(self.run_id, entry, form, level)
         if b"area_playerunit_" not in body:
             if not (is_empty_list(body) or self.allow_empty_cells):
                 raise CatalogStopped(
@@ -789,7 +797,7 @@ class RealDataRun:
                 )
             return (), entry
         try:
-            rows = parse_player_list(body, context)
+            rows = (self.parse_list or parse_player_list)(body, context)
         except ParseError as error:
             raise CatalogStopped("parsing", str(error)) from None
         if self.list_stats and any(

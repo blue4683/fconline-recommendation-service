@@ -1,6 +1,8 @@
 """시즌 분할 수집(FP-3)을 합성 응답으로 검증한다. 네트워크 없음."""
 
+import hashlib
 import json
+import pickle
 from datetime import timedelta
 from itertools import count
 
@@ -15,6 +17,7 @@ from test_realdata_catalog import (
 )
 
 from FRS.agent.real_material import ObservedMaterial
+from FRS.utils.crawling import verify_realdata
 from FRS.utils.crawling.realdata_catalog import (
     CATALOG_INDEX_FILE,
     LIST_CAP,
@@ -332,3 +335,56 @@ def test_cli_plans_season_runs_without_requests(tmp_path, capsys):
         with pytest.raises(SystemExit):
             main([*base, *extra])
     assert not (tmp_path / "data").exists()
+
+
+def stats_run(root):
+    """200장 분할이 있는 능력치 목록 실행. 1회차 칸이 여러 개다."""
+    cards = {spid: 4 + spid % 12 for spid in season_cards(300, 250)}
+    raw, processed, report = collect(
+        root,
+        SeasonServer(cards),
+        [SeasonSpec("큰시즌", 300)],
+        index(cards),
+        list_stats=True,
+    )
+    assert report["status"] == "completed", report
+    return raw, processed
+
+
+def test_parsing_in_other_processes_gives_the_same_verification(tmp_path, monkeypatch):
+    raw, processed = stats_run(tmp_path)
+    serial = verify(raw, processed, workers=1)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("미리 읽은 결과를 쓰지 않았습니다")
+
+    # 이 프로세스의 두 파서를 막아도 통과해야 작업 프로세스의 결과를 쓴 것이다.
+    monkeypatch.setattr(verify_realdata, "parse_player_list", fail)
+    monkeypatch.setattr(verify_realdata, "_list_rows", fail)
+    assert verify(raw, processed, workers=2) == serial
+
+
+def test_parsing_in_other_processes_still_finds_a_changed_value(tmp_path):
+    raw, processed = stats_run(tmp_path)
+    path = processed / "player_card.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    card = json.loads(lines[0])
+    card["stats"]["speed"] += 1
+    lines[0] = json.dumps(card, ensure_ascii=False)
+    path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    report = json.loads((processed / "report.json").read_text(encoding="utf-8"))
+    report["processed_hashes"][path.name] = hashlib.sha256(
+        path.read_bytes()
+    ).hexdigest()
+    (processed / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    reasons = []
+    for workers in (1, 2):
+        with pytest.raises(VerificationError) as error:
+            verify(raw, processed, workers=workers)
+        reasons.append(str(error.value))
+    assert reasons[0] == reasons[1]
+
+
+def test_a_worker_leaves_an_unreadable_body_to_the_main_check():
+    primary, rows = verify_realdata._parse_both(b"<html></html>", None, True)
+    assert primary is None and pickle.loads(rows) == {}

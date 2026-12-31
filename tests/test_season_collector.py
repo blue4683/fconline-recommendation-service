@@ -200,7 +200,7 @@ def test_two_seasons_can_be_searched_at_once(tmp_path):
     }
 
 
-def test_trait_and_salary_probes_are_partial_and_catalog_only(tmp_path):
+def test_trait_and_salary_runs_are_partial(tmp_path):
     cards = season_cards(813, 34)
     server = SeasonServer(cards)
     _, _, report = collect(
@@ -224,9 +224,8 @@ def test_trait_and_salary_probes_are_partial_and_catalog_only(tmp_path):
     assert {(f["n4SalaryMin"], f["n4SalaryMax"]) for f in server.calls} == {("4", "5")}
     assert report["coverage"] == "partial"
 
-    for options in (dict(trait="스피드스터"), dict(salary_range=(4, 5))):
-        with pytest.raises(ValueError):
-            collect(tmp_path / "bad", server, [SMALL], index(cards), **options)
+    with pytest.raises(ValueError):
+        collect(tmp_path / "bad", server, [SMALL], index(cards), trait="스피드스터")
 
 
 @pytest.mark.parametrize(

@@ -9,8 +9,8 @@
 
 `--season`은 시즌 필터로 전체 카드를 나눠 받는다(docs/full-collection-pipeline.md FP-3).
 시즌 칸은 팀컬러 소속을 만들지 않으며, 저장해 둔 공식 `spid.json`(`--catalog-index`)과
-대조해 빠진 카드를 보고한다. `--salary-range`, `--trait`는 확인용 부분 요청이라
-`--catalog-only`에서만 쓴다.
+대조해 빠진 카드를 보고한다. `--salary-range`는 큰 시즌을 나눈 조각(FP-4)에 쓰며 그
+실행만으로는 누락을 판단하지 않는다. `--trait`는 확인용이라 `--catalog-only`에서만 쓴다.
 """
 
 import argparse
@@ -285,7 +285,7 @@ def initial_cells(clubs, *, official=None, salary_range=None, single=False):
     """대상마다 급여 5칸으로 시작한다.
 
     공식 카드 수가 200장 미만인 시즌(또는 `single`)은 급여 전체 한 칸으로 시작해 빈 요청을
-    줄인다. `salary_range`는 확인용 부분 요청의 급여 범위다.
+    줄인다. `salary_range`가 있으면 5칸 가운데 그 범위에 걸친 부분만 쓴다.
     """
     clubs = tuple(clubs)
     if not clubs or len({c.name for c in clubs}) != len(clubs):
@@ -299,7 +299,10 @@ def initial_cells(clubs, *, official=None, salary_range=None, single=False):
     for club in clubs:
         spans = BANDS
         if salary_range is not None:
-            spans = (salary_range,)
+            low, high = salary_range
+            spans = tuple(
+                (max(a, low), min(b, high)) for a, b in BANDS if a <= high and low <= b
+            )
         elif single or (
             club.kind == "season"
             and official is not None
@@ -322,8 +325,8 @@ def check_season_options(teams, *, catalog_only, official, salary_range, trait):
     unknown = [i for s in seasons for i in s.season_ids if not official.get(i)]
     if unknown:
         raise ValueError(f"공식 카드 목록에 없는 시즌입니다: {unknown}")
-    if (salary_range is not None or trait is not None) and not catalog_only:
-        raise ValueError("급여 범위·특성 확인은 --catalog-only에서만 씁니다.")
+    if trait is not None and not catalog_only:
+        raise ValueError("특성 확인은 --catalog-only에서만 씁니다.")
     if salary_range is not None and not (
         len(salary_range) == 2
         and all(type(v) is int for v in salary_range)
@@ -1345,7 +1348,9 @@ def main(argv=None):
         help="이름:시즌ID[,시즌ID]",
     )
     parser.add_argument("--catalog-index", type=Path, help="저장한 공식 spid.json")
-    parser.add_argument("--salary-range", type=_salary_range, help="확인용 급여 범위")
+    parser.add_argument(
+        "--salary-range", type=_salary_range, help="조각의 급여 범위(저:고)"
+    )
     parser.add_argument("--trait", help="확인용 특성 이름(strTrait1)")
     parser.add_argument(
         "--run", action="store_true", help="별도 승인된 범위에서만 실행"

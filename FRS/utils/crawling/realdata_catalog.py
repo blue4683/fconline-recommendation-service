@@ -6,6 +6,11 @@
 
 `--list-stats`는 목록의 능력치 네 열을 바꿔 다섯 번 받고 회차끼리 대조해 선수 카드를
 만든다(능력치 상세 요청 0회). 그 밖의 목록 결과는 `PlayerCard`로 저장하지 않는다.
+
+`--season`은 시즌 필터로 전체 카드를 나눠 받는다(docs/full-collection-pipeline.md FP-3).
+시즌 칸은 팀컬러 소속을 만들지 않으며, 저장해 둔 공식 `spid.json`(`--catalog-index`)과
+대조해 빠진 카드를 보고한다. `--salary-range`, `--trait`는 확인용 부분 요청이라
+`--catalog-only`에서만 쓴다.
 """
 
 import argparse
@@ -58,6 +63,11 @@ ELIGIBILITY_BASIS = "club_career_search"
 # 국가 팀컬러는 국적 검색 결과를 자격 근거로 쓴다(2026-10-22 사용자 결정). 클럽만 담은
 # 실행은 기존 근거 문자열을 그대로 써서 이전 실행의 재생·검증 결과가 바뀌지 않게 한다.
 MIXED_ELIGIBILITY_BASIS = "club_career_and_nationality_search"
+# 시즌 검색은 어느 팀의 소속인지 알려 주지 않는다.
+SEASON_ELIGIBILITY_BASIS = "season_search_without_membership"
+# 실행이 대조한 공식 카드 번호를 원본 폴더에 남기는 파일이다.
+CATALOG_INDEX_FILE = "catalog_index.json"
+TRAIT_FIELD = "strTrait1"
 # 공식 목록의 결과 없음 화면(2026-10-22 real-data-20261022-measure-b 66번째 응답에서 확인).
 # 이 구조 하나만 빈 칸으로 인정하고, 행도 이 구조도 없는 응답은 멈춘다.
 EMPTY_LIST = re.compile(
@@ -162,8 +172,72 @@ class NationSpec:
         return dict(n4LeagueId="0", n4TeamId="0", n4NationId=str(self.nation_id))
 
 
+@dataclass(frozen=True)
+class SeasonSpec:
+    """시즌 필터 대상. `extra_ids`는 여러 시즌을 한 번에 검색할 때만 쓴다."""
+
+    name: str
+    season_id: int
+    extra_ids: tuple[int, ...] = ()
+
+    def __post_init__(self):
+        ids = self.season_ids
+        if (
+            not isinstance(self.name, str)
+            or not self.name.strip()
+            or any(type(value) is not int or value <= 0 for value in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            raise ValueError("시즌 이름과 시즌 ID는 확인한 값으로 명시해야 합니다.")
+
+    kind = "season"
+
+    @property
+    def season_ids(self):
+        return (self.season_id, *self.extra_ids)
+
+    def form_ids(self):
+        return dict(
+            n4LeagueId="0",
+            n4TeamId="0",
+            n4NationId="0",
+            strSeason=f",{','.join(map(str, self.season_ids))},",
+        )
+
+
+def catalog_index(entries):
+    """공식 `spid.json` 목록을 시즌별 카드 번호 집합으로 바꾼다."""
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("공식 카드 목록이 비었거나 형식이 다릅니다.")
+    seasons = {}
+    for entry in entries:
+        spid = entry.get("id") if isinstance(entry, dict) else None
+        if type(spid) is not int or not 1_000_000 <= spid <= 999_999_999:
+            raise ValueError("공식 카드 목록의 카드 번호 형식이 다릅니다.")
+        cards = seasons.setdefault(spid // 1_000_000, set())
+        if spid in cards:
+            raise ValueError("공식 카드 목록에 같은 카드가 두 번 있습니다.")
+        cards.add(spid)
+    return seasons
+
+
+def season_coverage(official, spids, *, partial=False):
+    """시즌마다 공식 카드와 받은 카드를 대조한다. 부분 요청은 누락을 판단하지 않는다."""
+    result = {}
+    for season_id, known in sorted(official.items()):
+        collected = {spid for spid in spids if spid // 1_000_000 == season_id}
+        entry = dict(official=len(known), collected=len(collected))
+        if not partial:
+            entry["missing"] = sorted(known - collected)
+        entry["unlisted"] = sorted(collected - known)
+        result[str(season_id)] = entry
+    return result
+
+
 def eligibility_basis(teams):
     teams = tuple(teams)
+    if any(team.kind == "season" for team in teams):
+        return SEASON_ELIGIBILITY_BASIS
     if any(team.kind == "nation" for team in teams):
         return MIXED_ELIGIBILITY_BASIS
     return ELIGIBILITY_BASIS
@@ -184,7 +258,7 @@ def nation_flag(body):
 
 @dataclass(frozen=True)
 class Cell:
-    club: ClubSpec | NationSpec
+    club: ClubSpec | NationSpec | SeasonSpec
     low: int
     high: int
     position: str | None = None
@@ -207,11 +281,57 @@ class Cell:
         return described
 
 
-def initial_cells(clubs):
+def initial_cells(clubs, *, official=None, salary_range=None, single=False):
+    """대상마다 급여 5칸으로 시작한다.
+
+    공식 카드 수가 200장 미만인 시즌(또는 `single`)은 급여 전체 한 칸으로 시작해 빈 요청을
+    줄인다. `salary_range`는 확인용 부분 요청의 급여 범위다.
+    """
     clubs = tuple(clubs)
     if not clubs or len({c.name for c in clubs}) != len(clubs):
-        raise ValueError("서로 다른 클럽·국가를 하나 이상 명시해야 합니다.")
-    return tuple(Cell(club, lo, hi) for club in clubs for lo, hi in BANDS)
+        raise ValueError("서로 다른 클럽·국가·시즌을 하나 이상 명시해야 합니다.")
+    seasons = [c for c in clubs if c.kind == "season"]
+    if seasons:
+        ids = [value for season in seasons for value in season.season_ids]
+        if len(seasons) != len(clubs) or len(set(ids)) != len(ids):
+            raise ValueError("시즌은 클럽·국가와 섞지 않고 겹치지 않게 명시합니다.")
+    cells = []
+    for club in clubs:
+        spans = BANDS
+        if salary_range is not None:
+            spans = (salary_range,)
+        elif single or (
+            club.kind == "season"
+            and official is not None
+            and sum(len(official[i]) for i in club.season_ids) < LIST_CAP
+        ):
+            spans = ((SALARY_MIN, SALARY_MAX),)
+        cells += [Cell(club, low, high) for low, high in spans]
+    return tuple(cells)
+
+
+def check_season_options(teams, *, catalog_only, official, salary_range, trait):
+    """시즌 실행 옵션의 조합을 요청 전에 거른다."""
+    seasons = [team for team in teams if team.kind == "season"]
+    if not seasons:
+        if official is not None or salary_range is not None or trait is not None:
+            raise ValueError("공식 목록·급여 범위·특성은 시즌 실행에서만 씁니다.")
+        return
+    if official is None:
+        raise ValueError("시즌 실행에는 저장한 공식 카드 목록이 필요합니다.")
+    unknown = [i for s in seasons for i in s.season_ids if not official.get(i)]
+    if unknown:
+        raise ValueError(f"공식 카드 목록에 없는 시즌입니다: {unknown}")
+    if (salary_range is not None or trait is not None) and not catalog_only:
+        raise ValueError("급여 범위·특성 확인은 --catalog-only에서만 씁니다.")
+    if salary_range is not None and not (
+        len(salary_range) == 2
+        and all(type(v) is int for v in salary_range)
+        and SALARY_MIN <= salary_range[0] <= salary_range[1] <= SALARY_MAX
+    ):
+        raise ValueError(f"급여 범위는 {SALARY_MIN}~{SALARY_MAX} 안이어야 합니다.")
+    if trait is not None and (not isinstance(trait, str) or not trait.strip()):
+        raise ValueError("특성 이름이 필요합니다.")
 
 
 def split_cell(cell, positions=(), *, split_ovr=False):
@@ -370,6 +490,9 @@ class RealDataRun:
         clock=_now,
         timing_version=1,
         season_policy=None,
+        catalog=None,
+        salary_range=None,
+        trait=None,
     ):
         validate_run_id(run_id)
         if catalog_only and prices_only:
@@ -385,8 +508,34 @@ class RealDataRun:
             raise CatalogStopped(
                 "invalid_run", f"요청 상한은 1~{MAX_ATTEMPTS_LIMIT}의 정수여야 합니다."
             )
-        self.cells = initial_cells(clubs)
+        clubs = tuple(clubs)
+        check_season_options(
+            clubs,
+            catalog_only=catalog_only,
+            official=catalog,
+            salary_range=salary_range,
+            trait=trait,
+        )
+        self.salary_range = None if salary_range is None else tuple(salary_range)
+        self.trait = trait
+        self.cells = initial_cells(
+            clubs,
+            official=catalog,
+            salary_range=self.salary_range,
+            single=trait is not None,
+        )
         self.teams = {cell.club.name: cell.club for cell in self.cells}
+        # 요청한 시즌의 공식 카드만 남긴다. 시즌 실행이 아니면 비어 있다.
+        self.official = {
+            season_id: set(catalog[season_id])
+            for team in self.teams.values()
+            if team.kind == "season"
+            for season_id in team.season_ids
+        }
+        if self.official:
+            missing = [k for k in ("strSeason", TRAIT_FIELD) if k not in template]
+            if "strSeason" in missing or (trait is not None and missing):
+                raise ValueError(f"저장된 공식 폼에 필요한 키가 없습니다: {missing}")
         if (
             any(team.kind == "nation" for team in self.teams.values())
             and "n4NationId" not in template
@@ -399,6 +548,8 @@ class RealDataRun:
                 "국적은 상세 응답으로 확인하므로 능력치 목록 수집에서 쓸 수 없습니다."
             )
         self.template = validate_template(template)
+        if trait is not None:
+            self.template[TRAIT_FIELD] = trait
         self.positions = tuple(positions)
         self.position_field = position_field
         if self.positions and not position_field:
@@ -455,7 +606,7 @@ class RealDataRun:
             eligibility_basis=eligibility_basis(self.teams.values()),
             provider_permission="unconfirmed",
             user_decisions=["RD-1", "RD-2"],
-            clubs=[c.club.name for c in self.cells[:: len(BANDS)]],
+            clubs=list(self.teams),
             responses=[],
             started_at=clock().isoformat(),
         )
@@ -464,6 +615,20 @@ class RealDataRun:
             self.state["nations"] = nations
         if split_ovr:
             self.state["split_ovr"] = True
+        if self.official:
+            record = json.dumps(
+                {str(k): sorted(v) for k, v in sorted(self.official.items())},
+                separators=(",", ":"),
+            ).encode()
+            (raw_path / CATALOG_INDEX_FILE).write_bytes(record)
+            self.state["seasons"] = {
+                team.name: list(team.season_ids) for team in self.teams.values()
+            }
+            self.state["catalog_index_sha256"] = hashlib.sha256(record).hexdigest()
+            if self.salary_range is not None:
+                self.state["salary_range"] = list(self.salary_range)
+            if trait is not None:
+                self.state["trait"] = trait
         if prices_only:
             self.state["mode"] = "prices_only"
         if list_stats:
@@ -576,6 +741,12 @@ class RealDataRun:
                 raise CatalogStopped(
                     "salary_range", "요청 급여 구간과 응답이 다릅니다."
                 )
+            if cell.club.kind == "season" and any(
+                row.spid // 1_000_000 not in cell.club.season_ids for row in rows
+            ):
+                raise CatalogStopped(
+                    "season_filter", "요청하지 않은 시즌의 카드가 응답에 있습니다."
+                )
             self.check_ovr_cell(cell, rows)
             if len(rows) == LIST_CAP:
                 try:
@@ -644,25 +815,26 @@ class RealDataRun:
                     )
                 self.merge_stats(row)
                 self.card_entries.setdefault(row.spid, [entry])
-            self.memberships.setdefault(
-                (row.spid, cell.club.name),
-                TeamColor(
-                    batch_id=self.run_id,
-                    source="nexon_web",
-                    observed_at=entry["observed_at"],
-                    delete_after=None,
-                    spid=row.spid,
-                    version=entry["sha256"],
-                    type=cell.club.kind,
-                    name=cell.club.name,
-                    **_policy_values(
-                        Resource.TEAM_COLOR,
-                        row.observed_at,
-                        at,
-                        season=self.season_policy,
+            if cell.club.kind != "season":
+                self.memberships.setdefault(
+                    (row.spid, cell.club.name),
+                    TeamColor(
+                        batch_id=self.run_id,
+                        source="nexon_web",
+                        observed_at=entry["observed_at"],
+                        delete_after=None,
+                        spid=row.spid,
+                        version=entry["sha256"],
+                        type=cell.club.kind,
+                        name=cell.club.name,
+                        **_policy_values(
+                            Resource.TEAM_COLOR,
+                            row.observed_at,
+                            at,
+                            season=self.season_policy,
+                        ),
                     ),
-                ),
-            )
+                )
             for price in row.prices:
                 key = (price.spid, price.reinforce_level)
                 values = {**price.model_dump(), "price_type": "reference"}
@@ -688,13 +860,15 @@ class RealDataRun:
                     )
 
     def check_salary_parity(self):
-        """클럽마다 11강 목록을 1회 받아 5강과 급여가 같은지 확인한다."""
+        """대상마다 11강 목록을 1회 받아 5강과 급여가 같은지 확인한다."""
         for club in dict.fromkeys(cell.club for cell, _ in self.accepted):
-            candidates = [
+            filled = [
                 (cell, rows)
                 for cell, rows in self.accepted
-                if cell.club == club and cell.position is None and rows
+                if cell.club == club and rows
             ]
+            # 포지션으로 나누지 않은 칸을 우선한다. 큰 시즌에는 없을 수 있다.
+            candidates = [c for c in filled if c[0].position is None] or filled
             if not candidates:
                 raise CatalogStopped("parity", f"{club.name}: 대조할 칸이 없습니다.")
             cell, rows = max(candidates, key=lambda item: len(item[1]))
@@ -1007,6 +1181,14 @@ class RealDataRun:
                 list_stat_names=list(LIST_STAT_NAMES),
                 later_price_changes=self.state.get("later_price_changes"),
             )
+        if self.official:
+            partial = self.salary_range is not None or self.trait is not None
+            report.update(
+                coverage="partial" if partial else "full",
+                seasons=season_coverage(self.official, self.rows, partial=partial),
+            )
+            if self.trait is not None:
+                report.update(trait=self.trait, trait_spids=sorted(self.rows))
         _write_json(self.processed_path / "report.json", report)
         return report
 
@@ -1019,8 +1201,21 @@ def plan(
     prices_only=False,
     split_ovr=False,
     list_stats=False,
+    catalog=None,
+    salary_range=None,
+    trait=None,
 ):
-    cells = initial_cells(clubs)
+    clubs = tuple(clubs)
+    check_season_options(
+        clubs,
+        catalog_only=catalog_only,
+        official=catalog,
+        salary_range=salary_range,
+        trait=trait,
+    )
+    cells = initial_cells(
+        clubs, official=catalog, salary_range=salary_range, single=trait is not None
+    )
     if catalog_only and prices_only:
         raise ValueError("측정 실행과 가격 갱신 실행은 함께 쓸 수 없습니다.")
     mode = "catalog_only" if catalog_only else "prices_only" if prices_only else "full"
@@ -1048,6 +1243,10 @@ def plan(
             stat_rounds=[list(skills) for skills in STAT_ROUNDS],
             extra_list_requests="4_per_final_cell",
         )
+    if catalog is not None:
+        result["season_cards"] = {
+            str(i): len(catalog[i]) for club in clubs for i in club.season_ids
+        }
     return result
 
 
@@ -1069,6 +1268,24 @@ def _nation(value):
         return NationSpec(parts[0], int(parts[1]))
     except ValueError as error:
         raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def _season(value):
+    parts = value.split(":")
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError("시즌은 이름:시즌ID[,시즌ID] 형식입니다.")
+    try:
+        first, *rest = (int(i) for i in parts[1].split(","))
+        return SeasonSpec(parts[0], first, tuple(rest))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def _salary_range(value):
+    parts = value.split(":")
+    if len(parts) != 2 or not all(p.isdigit() for p in parts):
+        raise argparse.ArgumentTypeError("급여 범위는 최저:최고 형식입니다.")
+    return int(parts[0]), int(parts[1])
 
 
 def live_fetch(session, *, pacer=None):
@@ -1121,6 +1338,16 @@ def main(argv=None):
         "--nation", action="append", type=_nation, default=[], help="이름:국적ID"
     )
     parser.add_argument(
+        "--season",
+        action="append",
+        type=_season,
+        default=[],
+        help="이름:시즌ID[,시즌ID]",
+    )
+    parser.add_argument("--catalog-index", type=Path, help="저장한 공식 spid.json")
+    parser.add_argument("--salary-range", type=_salary_range, help="확인용 급여 범위")
+    parser.add_argument("--trait", help="확인용 특성 이름(strTrait1)")
+    parser.add_argument(
         "--run", action="store_true", help="별도 승인된 범위에서만 실행"
     )
     parser.add_argument("--run-id")
@@ -1160,24 +1387,40 @@ def main(argv=None):
         help="포지션까지 나눠도 200장인 칸을 OVR 범위로 더 나눈다",
     )
     args = parser.parse_args(argv)
-    teams = [*args.club, *args.nation]
+    teams = [*args.club, *args.nation, *args.season]
     if not teams:
-        parser.error("--club 또는 --nation을 하나 이상 명시해야 합니다.")
+        parser.error("--club, --nation, --season 중 하나 이상 명시해야 합니다.")
     if args.list_stats and (args.catalog_only or args.prices_only or args.nation):
         parser.error(
             "--list-stats는 --catalog-only, --prices-only, --nation과 함께 쓸 수 없습니다."
         )
+    try:
+        catalog = (
+            None
+            if args.catalog_index is None
+            else catalog_index(
+                json.loads(args.catalog_index.read_text(encoding="utf-8"))
+            )
+        )
+        options = dict(
+            catalog=catalog, salary_range=args.salary_range, trait=args.trait
+        )
+        # 계획 계산이 옵션 조합을 요청 전에 검사한다.
+        planned = plan(
+            teams,
+            max_attempts=args.max_attempts,
+            catalog_only=args.catalog_only,
+            prices_only=args.prices_only,
+            split_ovr=args.split_ovr,
+            list_stats=args.list_stats,
+            **options,
+        )
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     if not args.run:
         print(
             json.dumps(
-                plan(
-                    teams,
-                    max_attempts=args.max_attempts,
-                    catalog_only=args.catalog_only,
-                    prices_only=args.prices_only,
-                    split_ovr=args.split_ovr,
-                    list_stats=args.list_stats,
-                ),
+                planned,
                 ensure_ascii=False,
                 indent=2,
             )
@@ -1209,6 +1452,7 @@ def main(argv=None):
             list_stats=args.list_stats,
             timing_version=2,
             season_policy=load_season_policy(),
+            **options,
         )
         report = run.execute()
     print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -26,6 +26,7 @@ from FRS.utils.crawling.merge_realdata import FILES, ORDER
 from FRS.utils.crawling.realdata_catalog import (
     PRICE_FILES,
     PRICES_COLLECTED,
+    SEASON_ELIGIBILITY_BASIS,
     CatalogStopped,
     validate_run_id,
 )
@@ -70,6 +71,9 @@ def _prices(processed_root, prices_id):
         or report.get("auto_activation") is not False
     ):
         raise RefreshRefused(f"{prices_id}: 완료한 가격 갱신 실행이 아닙니다.")
+    if report.get("eligibility_basis") == SEASON_ELIGIBILITY_BASIS:
+        # 시즌 가격 실행에는 팀컬러 소속이 없어 합치면 자격이 모두 사라진다.
+        raise RefreshRefused(f"{prices_id}: 시즌 가격 실행은 아직 합치지 않습니다.")
     hashes = report.get("processed_hashes")
     if not isinstance(hashes, dict) or set(hashes) != {
         f"{name}.jsonl" for name in PRICE_FILES

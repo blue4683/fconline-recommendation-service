@@ -102,6 +102,18 @@ class MaterialProvider(Protocol):
     def load(self, batches: BatchSelection) -> dict: ...
 
 
+def load_scope(material, batches, *, teams=None, spids=None):
+    """공급기가 범위 읽기를 지원하면 클럽이나 카드 범위만, 아니면 전부 읽는다.
+
+    범위를 좁혀도 스냅샷은 같다. 후보와 지정 검사는 요청 클럽의 소속 카드만 본다.
+    """
+    method, wanted = ("load_cards", spids) if teams is None else ("load_teams", teams)
+    # 클래스에 정의한 메서드만 쓴다. 감싼 객체가 임의 속성을 만들어도 따라가지 않는다.
+    if getattr(type(material), method, None) is None:
+        return material.load(batches)
+    return getattr(material, method)(batches, wanted)
+
+
 @dataclass(frozen=True)
 class SyntheticMaterial:
     """내부 생성 자료만 보관한다. HTTP 입력 payload를 이 타입으로 받지 않는다."""

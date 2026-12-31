@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from FRS.agent.real_material import ObservedMaterial
+from FRS.agent.release import is_release_id
 from FRS.core.candidate_search.mongo import create_candidate_indexes
 
 # ObservedMaterial.load()의 키 → MongoDB 컬렉션
@@ -28,9 +29,26 @@ class LoadRefused(RuntimeError):
     pass
 
 
+def _run_material(processed_root, run_id):
+    if is_release_id(run_id):
+        raise LoadRefused(
+            f"{run_id}: 묶음은 적재하지 않습니다. 묶음의 원본 실행을 각각 적재합니다."
+        )
+    return ObservedMaterial(processed_root, run_id)
+
+
+def create_card_indexes(database):
+    """카드 번호로 좁혀 읽는 색인. player_card는 후보 색인이 이미 같은 키다."""
+    for name in COLLECTIONS.values():
+        if name != "player_card":
+            database[name].create_index(
+                [("batch_id", 1), ("spid", 1)], name="observed_card_lookup"
+            )
+
+
 def load_plan(processed_root, run_id):
     """네트워크·DB 없이 적재할 건수만 계산한다."""
-    material = ObservedMaterial(processed_root, run_id)
+    material = _run_material(processed_root, run_id)
     data = material.load(material.batches)
     return dict(
         run_id=run_id,
@@ -49,13 +67,14 @@ def _existing(database, run_id):
 
 
 def load_observed_run(database, processed_root, run_id, *, clock=None):
-    material = ObservedMaterial(processed_root, run_id)
+    material = _run_material(processed_root, run_id)
     data = material.load(material.batches)
     if _existing(database, run_id) or database[LOAD_LOG].count_documents(
         {"run_id": run_id}, limit=1
     ):
         raise LoadRefused(f"{run_id}는 이미 적재됐습니다. 덮어쓰지 않습니다.")
     create_candidate_indexes(database)
+    create_card_indexes(database)
     written = []
     try:
         for key, name in COLLECTIONS.items():

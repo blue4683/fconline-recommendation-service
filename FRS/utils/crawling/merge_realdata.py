@@ -75,8 +75,8 @@ def _sources(processed_root, run_ids):
             material = ObservedMaterial(processed_root, run_id)
         except RealMaterialError as error:
             raise MergeRefused(f"{run_id}: {error}") from None
-        if material.report.get("source_mode") == "derived":
-            raise MergeRefused(f"{run_id}: 파생 배치는 다시 합치지 않습니다.")
+        if material.report.get("source_mode") is not None:
+            raise MergeRefused(f"{run_id}: 파생 배치나 묶음은 다시 합치지 않습니다.")
         sources.append((run_id, material, material.load(material.batches)))
     return sources
 

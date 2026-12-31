@@ -18,7 +18,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -56,6 +56,12 @@ LIST_CAP = 200
 # 포지션까지 나눠도 200장인 칸을 나누는 OVR 범위다(2026-10-22 사용자 결정 1-나). 저장된
 # 공식 폼의 기본값과 같아야 하며, 범위 칸은 이 안에서 반씩 나눈다.
 OVR_MIN, OVR_MAX = 0, 200
+# OVR 한 값까지 200장인 칸을 더 나누는 조건(2026-12-31 시험 수집의 26 LIVE). 앞의 것부터
+# 나눈다. 값은 (최소 필드, 최대 필드, 저장된 폼의 전체 범위, 카드가 몰린 구간)이다.
+DETAIL_FIELDS = dict(
+    birth=("n4BirthYearMin", "n4BirthYearMax", (1900, 2010), (1980, 2010)),
+    height=("n4HeightMin", "n4HeightMax", (140, 250), (165, 200)),
+)
 BANDS = ((4, 20), (21, 25), (26, 30), (31, 35), (36, 99))
 SALARY_MIN, SALARY_MAX = BANDS[0][0], BANDS[-1][1]
 ABILITY_URL = "https://fconline.nexon.com/datacenter/PlayerAbility"
@@ -263,9 +269,11 @@ class Cell:
     high: int
     position: str | None = None
     ovr: tuple[int, int] | None = None
+    birth: tuple[int, int] | None = None
+    height: tuple[int, int] | None = None
 
     def key(self):
-        return (self.club.name, self.low, self.high, self.position, self.ovr)
+        return (*self.group(), self.ovr, self.birth, self.height)
 
     def group(self):
         """OVR로 나눈 칸끼리 묶는 키(같은 팀·급여·포지션)."""
@@ -278,7 +286,23 @@ class Cell:
         if self.ovr is not None:
             # OVR 분할 전 실행의 기록 형식을 바꾸지 않도록 범위 칸에만 남긴다.
             described.update(ovr_low=self.ovr[0], ovr_high=self.ovr[1])
+        for name in DETAIL_FIELDS:
+            span = getattr(self, name)
+            if span is not None:
+                described.update({f"{name}_low": span[0], f"{name}_high": span[1]})
         return described
+
+    def range_views(self, detail):
+        """범위 조건마다 (이름, 같은 조건끼리 묶는 키, 이 칸의 범위)를 낸다."""
+        yield "ovr", self.group(), self.ovr or (OVR_MIN, OVR_MAX)
+        if detail:
+            outer = (*self.group(), self.ovr)
+            yield "birth", outer, self.birth or DETAIL_FIELDS["birth"][2]
+            yield (
+                "height",
+                (*outer, self.birth),
+                self.height or DETAIL_FIELDS["height"][2],
+            )
 
 
 def initial_cells(clubs, *, official=None, salary_range=None, single=False):
@@ -337,22 +361,40 @@ def check_season_options(teams, *, catalog_only, official, salary_range, trait):
         raise ValueError("특성 이름이 필요합니다.")
 
 
-def split_cell(cell, positions=(), *, split_ovr=False):
+def _midpoint(low, high, dense):
+    """카드가 몰린 구간 안에서 자른다. 빈 반쪽을 나누는 요청을 줄인다."""
+    start, end = max(low, dense[0]), min(high, dense[1])
+    mid = (start + end) // 2 if start <= end else (low + high) // 2
+    return min(max(mid, low), high - 1)
+
+
+def split_cell(cell, positions=(), *, split_ovr=False, split_detail=False):
     """정확히 200장이라 잘렸을 수 있는 칸만 나눈다. 더 나눌 수 없으면 CannotSplit.
 
-    순서: 급여 범위 → 급여 한 값의 포지션 → (`split_ovr`일 때) 포지션 칸의 OVR 범위.
+    순서: 급여 범위 → 급여 한 값의 포지션 → (`split_ovr`일 때) 포지션 칸의 OVR 범위 →
+    (`split_detail`일 때) OVR 한 값의 출생 연도, 키.
     """
     if cell.position is not None:
         if not split_ovr:
             raise CannotSplit("포지션까지 나눈 칸은 더 나눌 수 없습니다.")
         low, high = cell.ovr or (OVR_MIN, OVR_MAX)
-        if low == high:
+        if low < high:
+            mid = (low + high) // 2
+            return tuple(
+                Cell(cell.club, cell.low, cell.high, cell.position, span)
+                for span in ((low, mid), (mid + 1, high))
+            )
+        if not split_detail:
             raise CannotSplit("OVR 한 값까지 나눈 칸은 더 나눌 수 없습니다.")
-        mid = (low + high) // 2
-        return tuple(
-            Cell(cell.club, cell.low, cell.high, cell.position, span)
-            for span in ((low, mid), (mid + 1, high))
-        )
+        for name, (_, _, full, dense) in DETAIL_FIELDS.items():
+            low, high = getattr(cell, name) or full
+            if low < high:
+                mid = _midpoint(low, high, dense)
+                return tuple(
+                    replace(cell, **{name: span})
+                    for span in ((low, mid), (mid + 1, high))
+                )
+        raise CannotSplit("출생 연도·키 한 값까지 나눈 칸은 더 나눌 수 없습니다.")
     if cell.low < cell.high:
         mid = (cell.low + cell.high) // 2
         return (
@@ -411,6 +453,16 @@ def build_form(template, cell, *, level=5, position_field=None):
                 "OVR 분할에는 n4OvrMin=0·n4OvrMax=200인 저장된 폼이 필요합니다."
             )
         form.update(n4OvrMin=str(cell.ovr[0]), n4OvrMax=str(cell.ovr[1]))
+    for name, (low_key, high_key, full, _) in DETAIL_FIELDS.items():
+        span = getattr(cell, name)
+        if span is None:
+            continue
+        if (template.get(low_key), template.get(high_key)) != tuple(map(str, full)):
+            raise ValueError(
+                f"{name} 분할에는 {low_key}={full[0]}·{high_key}={full[1]}인 "
+                "저장된 폼이 필요합니다."
+            )
+        form.update({low_key: str(span[0]), high_key: str(span[1])})
     return form
 
 
@@ -489,6 +541,7 @@ class RealDataRun:
         catalog_only=False,
         prices_only=False,
         split_ovr=False,
+        split_detail=False,
         list_stats=False,
         clock=_now,
         timing_version=1,
@@ -561,6 +614,7 @@ class RealDataRun:
         self.catalog_only = catalog_only
         self.prices_only = prices_only
         self.split_ovr = split_ovr
+        self.split_detail = split_detail
         self.list_stats = list_stats
         self.card_stats = {}  # spid -> {저장 이름: 값}
         self.card_entries = {}  # spid -> 회차 순서의 응답 기록
@@ -574,8 +628,15 @@ class RealDataRun:
                 Cell(self.cells[0].club, 1, 1, self.positions[0], (OVR_MIN, OVR_MAX)),
                 position_field=position_field,
             )
-        # 같은 팀·급여·포지션 칸 안에서 요청한 OVR 범위와 받은 카드
-        self.ovr_seen = {}  # group -> [(범위, spid 집합)]
+        if split_detail:
+            if not split_ovr:
+                raise ValueError(
+                    "출생 연도·키 분할은 OVR 분할 다음 단계라 OVR 분할이 필요합니다."
+                )
+            full = {name: spec[2] for name, spec in DETAIL_FIELDS.items()}
+            build_form(self.template, Cell(self.cells[0].club, 1, 1, **full))
+        # 범위 조건마다 요청한 범위와 받은 카드
+        self.range_seen = {}  # (조건, 묶음) -> [(범위, spid 집합)]
         self.run_id, self.max_attempts = run_id, max_attempts
         self.fetch_body, self.clock = fetch, clock
         raw_path.mkdir(parents=True, exist_ok=False)
@@ -618,6 +679,8 @@ class RealDataRun:
             self.state["nations"] = nations
         if split_ovr:
             self.state["split_ovr"] = True
+        if split_detail:
+            self.state["split_detail"] = True
         if self.official:
             record = json.dumps(
                 {str(k): sorted(v) for k, v in sorted(self.official.items())},
@@ -750,11 +813,14 @@ class RealDataRun:
                 raise CatalogStopped(
                     "season_filter", "요청하지 않은 시즌의 카드가 응답에 있습니다."
                 )
-            self.check_ovr_cell(cell, rows)
+            self.check_range_cell(cell, rows)
             if len(rows) == LIST_CAP:
                 try:
                     children = split_cell(
-                        cell, self.positions, split_ovr=self.split_ovr
+                        cell,
+                        self.positions,
+                        split_ovr=self.split_ovr,
+                        split_detail=self.split_detail,
                     )
                 except CannotSplit as error:
                     # 잘림 가능 칸은 버리지 않고 표시해 둔다(설계 §10).
@@ -767,7 +833,7 @@ class RealDataRun:
                 queue[0:0] = children
                 continue
             self.accept(cell, rows, entry)
-        self.check_ovr_coverage()
+        self.check_range_coverage()
         self.state["split_log"] = self.split_log
         self.state["truncated_cells"] = self.truncated
         self.state["price_conflicts"] = [
@@ -776,32 +842,34 @@ class RealDataRun:
         ]
         self.flush()
 
-    def check_ovr_cell(self, cell, rows):
-        """겹치지 않는 OVR 범위가 같은 카드를 돌려주면 서버가 조건을 무시한 것이다."""
+    def check_range_cell(self, cell, rows):
+        """겹치지 않는 범위 칸이 같은 카드를 돌려주면 서버가 조건을 무시한 것이다."""
         if not self.split_ovr or cell.position is None:
             return
-        span = cell.ovr or (OVR_MIN, OVR_MAX)
         spids = {row.spid for row in rows}
-        seen = self.ovr_seen.setdefault(cell.group(), [])
-        for (low, high), known in seen:
-            if (high < span[0] or span[1] < low) and known & spids:
-                raise CatalogStopped(
-                    "ovr_filter", "서로 다른 OVR 범위 칸이 같은 카드를 돌려줬습니다."
-                )
-        seen.append((span, spids))
-
-    def check_ovr_coverage(self):
-        """나눈 OVR 칸의 카드는 모두 그 안의 더 좁은 범위 칸에서 다시 보여야 한다."""
-        for group, seen in self.ovr_seen.items():
-            for (low, high), spids in seen:
-                inner = set()
-                for (a, b), known in seen:
-                    if low <= a and b <= high and (a, b) != (low, high):
-                        inner |= known
-                if inner and not spids <= inner:
+        for name, group, span in cell.range_views(self.split_detail):
+            seen = self.range_seen.setdefault((name, group), [])
+            for (low, high), known in seen:
+                if (high < span[0] or span[1] < low) and known & spids:
                     raise CatalogStopped(
-                        "ovr_filter",
-                        f"{group}: OVR {low}~{high} 칸의 카드가 나눈 칸에 없습니다.",
+                        f"{name}_filter",
+                        f"서로 다른 {name} 범위 칸이 같은 카드를 돌려줬습니다.",
+                    )
+            seen.append((span, spids))
+
+    def check_range_coverage(self):
+        """나눈 범위 칸의 카드는 모두 그 안의 더 좁은 범위 칸에서 다시 보여야 한다."""
+        for (name, group), seen in self.range_seen.items():
+            for (low, high), spids in seen:
+                narrower = [
+                    known
+                    for (a, b), known in seen
+                    if low <= a and b <= high and (a, b) != (low, high)
+                ]
+                if narrower and not spids <= set().union(*narrower):
+                    raise CatalogStopped(
+                        f"{name}_filter",
+                        f"{group}: {name} {low}~{high} 칸의 카드가 나눈 칸에 없습니다.",
                     )
 
     def accept(self, cell, rows, entry):
@@ -1203,12 +1271,15 @@ def plan(
     catalog_only=False,
     prices_only=False,
     split_ovr=False,
+    split_detail=False,
     list_stats=False,
     catalog=None,
     salary_range=None,
     trait=None,
 ):
     clubs = tuple(clubs)
+    if split_detail and not split_ovr:
+        raise ValueError("--split-detail은 --split-ovr와 함께 씁니다.")
     check_season_options(
         clubs,
         catalog_only=catalog_only,
@@ -1228,7 +1299,12 @@ def plan(
         eligibility_basis=eligibility_basis(c.club for c in cells),
         initial_list_requests=len(cells),
         split_rule="only_when_exactly_200_rows",
-        split_order=["salary", "position", *(["ovr"] if split_ovr else [])],
+        split_order=[
+            "salary",
+            "position",
+            *(["ovr"] if split_ovr else []),
+            *(["birth_year", "height"] if split_detail else []),
+        ],
         parity_requests=len(tuple(dict.fromkeys(c.club for c in cells))),
         ability_requests=0
         if catalog_only or prices_only
@@ -1391,6 +1467,11 @@ def main(argv=None):
         action="store_true",
         help="포지션까지 나눠도 200장인 칸을 OVR 범위로 더 나눈다",
     )
+    parser.add_argument(
+        "--split-detail",
+        action="store_true",
+        help="OVR 한 값까지 200장인 칸을 출생 연도, 키로 더 나눈다",
+    )
     args = parser.parse_args(argv)
     teams = [*args.club, *args.nation, *args.season]
     if not teams:
@@ -1417,6 +1498,7 @@ def main(argv=None):
             catalog_only=args.catalog_only,
             prices_only=args.prices_only,
             split_ovr=args.split_ovr,
+            split_detail=args.split_detail,
             list_stats=args.list_stats,
             **options,
         )
@@ -1454,6 +1536,7 @@ def main(argv=None):
             catalog_only=args.catalog_only,
             prices_only=args.prices_only,
             split_ovr=args.split_ovr,
+            split_detail=args.split_detail,
             list_stats=args.list_stats,
             timing_version=2,
             season_policy=load_season_policy(),

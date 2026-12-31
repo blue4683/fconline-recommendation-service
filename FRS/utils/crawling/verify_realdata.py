@@ -19,11 +19,12 @@ import hashlib
 import json
 import re
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from bs4 import BeautifulSoup
 
+from FRS.core.freshness import SeasonPolicy, specification
 from FRS.core.reinforcement import reinforcement_delta
 from FRS.schema.models import (
     CardPrice,
@@ -90,6 +91,42 @@ def timing_version(state):
     version = state.get("timing_version", 1)
     require(type(version) is int and version in (1, 2), "지원하지 않는 요청 시각 형식")
     return version
+
+
+def season_policy(state, report):
+    """실행 때 기록한 시즌 정책. 없으면 7일 규칙으로 끝난 실행이다."""
+    recorded = state.get("freshness_policy")
+    keys = ("freshness_policy_version", "freshness_policy_hash")
+    if recorded is None:
+        require(not any(k in report for k in keys), "신선도 정책 기록이 다릅니다")
+        return None
+    try:
+        policy = SeasonPolicy(recorded["season_policy"])
+    except (KeyError, TypeError, ValueError):
+        raise VerificationError("기록한 시즌 정책을 읽을 수 없습니다") from None
+    digest = specification(policy)["policy_hash"]
+    require(
+        recorded.get("version") == report.get(keys[0]) == 2
+        and recorded.get("policy_hash") == report.get(keys[1]) == digest,
+        "신선도 정책 기록이 다릅니다",
+    )
+    return policy
+
+
+def expected_deadline(state, spid, observed):
+    """수집기의 계산을 거치지 않고 기록한 정책에서 급여·능력치 기한을 구한다."""
+    recorded = state.get("freshness_policy")
+    if recorded is None:
+        return observed + timedelta(days=7)
+    policy = recorded["season_policy"]
+    entry = policy["volatile"].get(str(spid // 1_000_000))
+    if entry is None:
+        return datetime(9999, 12, 31, tzinfo=timezone.utc)
+    deadline = observed + timedelta(days=policy["volatile_max_days"])
+    patched = _time(policy["last_roster_patch"] + "T00:00:00+09:00")
+    if entry["trigger"] == "roster_patch" and observed < patched:
+        deadline = min(deadline, patched)
+    return deadline
 
 
 def check_intervals(state, responses):
@@ -194,6 +231,7 @@ def check_records(raw_path, processed_path):
         "완료한 실행만 검증합니다",
     )
     require(timing_version(state) == timing_version(report), "요청 시각 형식 불일치")
+    season_policy(state, report)
     require("pending" not in state, "결과를 모르는 요청이 남아 있습니다")
     require(
         state["eligibility_basis"] == report["eligibility_basis"]
@@ -328,6 +366,7 @@ def replay(
             list_stats=list_stats(state),
             clock=clock,
             timing_version=timing_version(state),
+            season_policy=season_policy(state, report),
         )
         holder["run"] = run
         replayed = run.execute()
@@ -696,7 +735,9 @@ def check_list_stats(state, report, bodies, processed_path, leaves):
             len(entries) == len(ROUND_COLUMNS)
             and card.version == salary.version == version
             and card.observed_at == salary.observed_at == observed
-            and card.valid_until == salary.valid_until == observed + timedelta(days=7),
+            and card.valid_until
+            == salary.valid_until
+            == expected_deadline(state, spid, observed),
             f"{spid}: 카드 출처·관측 시각·기한이 원본과 다릅니다",
         )
         identity = source["identity"]

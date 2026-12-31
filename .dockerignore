@@ -5,6 +5,7 @@
 !FRS/**/
 !FRS/**/*.py
 !FRS/schema/*.json
+!FRS/core/season_policy.v1.json
 # 합성 시연 실행기
 !scripts/
 !scripts/demo_agent.py

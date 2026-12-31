@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from FRS.core.candidate_search.search import BatchSelection
+from FRS.core.freshness import apply_roster_patch
 from FRS.schema.models import (
     CardPrice,
     CardSalary,
@@ -33,12 +34,24 @@ class RealMaterialError(ValueError):
     pass
 
 
+def expire_patched(records, season_policy):
+    """로스터 패치 전 관측의 기한을 줄인 사본. 정책이 없으면 그대로 돌려준다."""
+    if season_policy is None:
+        return records
+    return {
+        key: tuple(apply_roster_patch(row, season_policy) for row in rows)
+        for key, rows in records.items()
+    }
+
+
 class ObservedMaterial:
     """`MaterialProvider` 프로토콜을 따른다. 읽기 전용이며 네트워크를 쓰지 않는다."""
 
     data_mode = "observed"
 
-    def __init__(self, processed_root, run_id):
+    def __init__(self, processed_root, run_id, *, season_policy=None):
+        """`season_policy`는 서비스 공급에만 준다. 병합·적재는 원본 기한을 그대로 쓴다."""
+        self.season_policy = season_policy
         if not isinstance(run_id, str) or re.fullmatch(RUN_ID_PATTERN, run_id) is None:
             raise RealMaterialError("실행 ID가 실데이터 실행 형식이 아닙니다.")
         self.run_id = run_id
@@ -96,7 +109,8 @@ class ObservedMaterial:
             raise RealMaterialError("명시한 배치가 이 실행과 일치하지 않습니다.")
         if self._rows is None:
             # 해시를 확인한 bytes를 그대로 해석해 확인 뒤 교체된 파일을 읽지 않는다.
-            self._rows = self._parse(self._read_verified(keep=True))
+            rows = self._parse(self._read_verified(keep=True))
+            self._rows = expire_patched(rows, self.season_policy)
         else:
             self.verify_hashes()
         return dict(self._rows)

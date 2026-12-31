@@ -19,7 +19,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from FRS.core.freshness import Resource
+from FRS.core.freshness import Resource, load_season_policy, specification
 from FRS.schema.models import (
     CardPrice,
     CardSalary,
@@ -369,6 +369,7 @@ class RealDataRun:
         list_stats=False,
         clock=_now,
         timing_version=1,
+        season_policy=None,
     ):
         validate_run_id(run_id)
         if catalog_only and prices_only:
@@ -378,6 +379,8 @@ class RealDataRun:
         if type(timing_version) is not int or timing_version not in (1, 2):
             raise ValueError("지원하는 요청 시각 형식은 1 또는 2입니다.")
         self.timing_version = timing_version
+        # 없으면 2026-10-19의 7일 규칙이다. 끝난 실행의 재생이 그대로 통과해야 한다.
+        self.season_policy = season_policy
         if type(max_attempts) is not int or not 1 <= max_attempts <= MAX_ATTEMPTS_LIMIT:
             raise CatalogStopped(
                 "invalid_run", f"요청 상한은 1~{MAX_ATTEMPTS_LIMIT}의 정수여야 합니다."
@@ -467,6 +470,12 @@ class RealDataRun:
             self.state["mode"] = LIST_STATS
         if timing_version == 2:
             self.state["timing_version"] = 2
+        if season_policy is not None:
+            self.state["freshness_policy"] = dict(
+                version=2,
+                season_policy=season_policy.to_dict(),
+                policy_hash=specification(season_policy)["policy_hash"],
+            )
         self.flush()
 
     def flush(self):
@@ -646,7 +655,12 @@ class RealDataRun:
                     version=entry["sha256"],
                     type=cell.club.kind,
                     name=cell.club.name,
-                    **_policy_values(Resource.TEAM_COLOR, row.observed_at, at),
+                    **_policy_values(
+                        Resource.TEAM_COLOR,
+                        row.observed_at,
+                        at,
+                        season=self.season_policy,
+                    ),
                 ),
             )
             for price in row.prices:
@@ -714,7 +728,11 @@ class RealDataRun:
                 version=entry["sha256"],
             )
             try:
-                parsed = adopt_ability(parse_ability(body, context), at=self.clock())
+                parsed = adopt_ability(
+                    parse_ability(body, context),
+                    at=self.clock(),
+                    season=self.season_policy,
+                )
             except ParseError as error:
                 raise CatalogStopped("parsing", f"{spid}: {error}") from None
             if parsed.salary.salary != self.rows[spid].salary:
@@ -806,7 +824,9 @@ class RealDataRun:
                 )
                 salary = CardSalary(**meta, reinforce_level=5, salary=row.salary)
                 parsed = adopt_ability(
-                    ParsedAbility(card, salary, None), at=self.clock()
+                    ParsedAbility(card, salary, None),
+                    at=self.clock(),
+                    season=self.season_policy,
                 )
             except (ParseError, ValidationError) as error:
                 raise CatalogStopped("parsing", f"{spid}: {error}") from None
@@ -882,7 +902,13 @@ class RealDataRun:
                 version=row.version,
                 reinforce_level=5,
                 salary=row.salary,
-                **_policy_values(Resource.SALARY, row.observed_at, at),
+                **_policy_values(
+                    Resource.SALARY,
+                    row.observed_at,
+                    at,
+                    spid=spid,
+                    season=self.season_policy,
+                ),
             )
             for spid, row in sorted(self.rows.items())
         ]
@@ -967,6 +993,12 @@ class RealDataRun:
         )
         if self.timing_version == 2:
             report["timing_version"] = 2
+        if self.season_policy is not None:
+            recorded = self.state["freshness_policy"]
+            report.update(
+                freshness_policy_version=recorded["version"],
+                freshness_policy_hash=recorded["policy_hash"],
+            )
         if self.prices_only:
             report["mode"] = "prices_only"
         if self.list_stats:
@@ -1176,6 +1208,7 @@ def main(argv=None):
             split_ovr=args.split_ovr,
             list_stats=args.list_stats,
             timing_version=2,
+            season_policy=load_season_policy(),
         )
         report = run.execute()
     print(json.dumps(report, ensure_ascii=False, indent=2))

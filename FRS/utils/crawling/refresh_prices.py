@@ -50,6 +50,8 @@ def _base(processed_root, base_id):
         material = ObservedMaterial(processed_root, base_id)
     except RealMaterialError as error:
         raise RefreshRefused(f"{base_id}: {error}") from None
+    if material.report.get("source_mode") == "release":
+        raise RefreshRefused(f"{base_id}: 묶음은 가격 갱신의 대상이 아닙니다.")
     if material.report.get("derivation") == DERIVATION:
         raise RefreshRefused(
             f"{base_id}: 가격 갱신 파생 배치는 기준으로 쓰지 않습니다."

@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from FRS.agent.candidate_graph import CandidateSquadAgent
 from FRS.agent.candidates import prepare_candidates
 from FRS.agent.extraction import ExtractionError
+from FRS.agent.material import load_scope
 from FRS.agent.rule_phrasing import club_names, needs_names
 from FRS.api.agent_cards import (
     CardUnavailable,
@@ -44,6 +45,7 @@ from FRS.api.agent_runtime import (
     utc_now,
 )
 from FRS.api.log import log_event, log_failure
+from FRS.schema.scope import PRIORITY_CLUBS
 
 
 class RunStopped(RuntimeError):
@@ -121,6 +123,12 @@ class GuardedMaterial:
     def load(self, batches):
         self.lease.check()
         rows = self.material.load(batches)
+        self.lease.check()
+        return rows
+
+    def load_teams(self, batches, names):
+        self.lease.check()
+        rows = load_scope(self.material, batches, teams=names)
         self.lease.check()
         return rows
 
@@ -234,7 +242,7 @@ def requested_names(service, body, material):
     )
     if not needs_names(body.message, preparation):
         return None
-    records = material.load(service.batches)
+    records = load_scope(material, service.batches, teams=PRIORITY_CLUBS)
     return club_names(records["cards"], records["team_colors"], service.batches)
 
 
@@ -393,14 +401,14 @@ def create_agent_app(
             )
         return JSONResponse(service.objectives())
 
-    def read_card(build):
+    def read_card(build, **scope):
         service = app.state.service
         if service is None:
             return JSONResponse(
                 {"detail": {"code": "agent_unavailable"}}, status_code=503
             )
         try:
-            records = service.material.load(service.batches)
+            records = load_scope(service.material, service.batches, **scope)
             return JSONResponse(build(service, records))
         except CardUnavailable as exc:
             return JSONResponse(
@@ -416,7 +424,8 @@ def create_agent_app(
         return read_card(
             lambda service, records: search_cards(
                 records, club, q, level, season_labels(service.material), clock()
-            )
+            ),
+            teams=(club,),
         )
 
     @app.get("/cards/{spid}")
@@ -424,7 +433,8 @@ def create_agent_app(
         return read_card(
             lambda service, records: card_detail(
                 records, spid, level, season_labels(service.material), clock()
-            )
+            ),
+            spids=(spid,),
         )
 
     @app.get("/cards/{spid}/team-color")
@@ -434,7 +444,8 @@ def create_agent_app(
         return read_card(
             lambda _, records: card_team_color(
                 records, spid, level, club, members8, members11, clock()
-            )
+            ),
+            spids=(spid,),
         )
 
     @app.post("/recommend/squad/stream")

@@ -9,6 +9,13 @@ import json
 import re
 from pathlib import Path
 
+from FRS.agent.release import (
+    RESOURCE_NAMES,
+    ReleaseError,
+    is_release_id,
+    read_release,
+    release_path,
+)
 from FRS.core.candidate_search.search import BatchSelection
 from FRS.core.freshness import apply_roster_patch
 from FRS.schema.models import (
@@ -18,6 +25,7 @@ from FRS.schema.models import (
     ReinforceStats,
     SourceKind,
     TeamColor,
+    TeamColorType,
 )
 
 RUN_ID_PATTERN = r"real-data-[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -44,34 +52,120 @@ def expire_patched(records, season_policy):
     }
 
 
+class CardIndex:
+    """카드 번호별 행과 클럽별 소속 카드. 요청한 카드의 행만 꺼낸다."""
+
+    def __init__(self, rows):
+        self.by_spid = {key: {} for key in rows}
+        for key, records in rows.items():
+            for row in records:
+                self.by_spid[key].setdefault(row.spid, []).append(row)
+        # 만료·unknown 소속도 소속 카드로 둔다. 후보 검색이 사유와 함께 제외한다.
+        self.members = {}
+        for row in rows["team_colors"]:
+            if row.type == TeamColorType.CLUB:
+                self.members.setdefault(row.name, set()).add(row.spid)
+
+    def spids(self, names):
+        return set().union(*(self.members.get(name, ()) for name in names))
+
+    def pick(self, spids):
+        ordered = sorted(spids)
+        return {
+            key: tuple(row for spid in ordered for row in found.get(spid, ()))
+            for key, found in self.by_spid.items()
+        }
+
+
+def _completed_report(path, run_id):
+    report_path = path / "report.json"
+    if not report_path.is_file():
+        raise RealMaterialError("완료 보고서가 없습니다.")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if (
+        report.get("status") != "completed"
+        or report.get("run_id") != run_id
+        or report.get("auto_activation") is not False
+    ):
+        raise RealMaterialError("완료된 실행의 보고서가 아닙니다.")
+    hashes = report.get("processed_hashes")
+    if not isinstance(hashes, dict) or set(hashes) != {
+        f"{name}.jsonl" for _, name in _FILES.values()
+    }:
+        raise RealMaterialError("보고서의 가공 파일 해시 목록이 다릅니다.")
+    return report
+
+
 class ObservedMaterial:
-    """`MaterialProvider` 프로토콜을 따른다. 읽기 전용이며 네트워크를 쓰지 않는다."""
+    """`MaterialProvider` 프로토콜을 따른다. 읽기 전용이며 네트워크를 쓰지 않는다.
+
+    `run_id`에는 완료 실행 ID나 공개 묶음 ID를 준다. 묶음은 자료마다 다른 실행을 쓴다.
+    """
 
     data_mode = "observed"
 
     def __init__(self, processed_root, run_id, *, season_policy=None):
         """`season_policy`는 서비스 공급에만 준다. 병합·적재는 원본 기한을 그대로 쓴다."""
         self.season_policy = season_policy
-        if not isinstance(run_id, str) or re.fullmatch(RUN_ID_PATTERN, run_id) is None:
+        processed_root = Path(processed_root)
+        if is_release_id(run_id):
+            self._open_release(processed_root, run_id)
+        elif isinstance(run_id, str) and re.fullmatch(RUN_ID_PATTERN, run_id):
+            self.run_id = run_id
+            self.path = processed_root / run_id
+            self.report = _completed_report(self.path, run_id)
+            self.manifest_path = self.path / "report.json"
+            # 자료별 (실행 ID, 파일, 해시). 단일 실행은 모두 같은 실행이다.
+            self.sources = {
+                name: (run_id, self.path, self.report["processed_hashes"][name_file])
+                for _, name in _FILES.values()
+                for name_file in (f"{name}.jsonl",)
+            }
+        else:
             raise RealMaterialError("실행 ID가 실데이터 실행 형식이 아닙니다.")
-        self.run_id = run_id
-        self.path = Path(processed_root) / run_id
-        report_path = self.path / "report.json"
-        if not report_path.is_file():
-            raise RealMaterialError("완료 보고서가 없습니다.")
-        self.report = json.loads(report_path.read_text(encoding="utf-8"))
-        if (
-            self.report.get("status") != "completed"
-            or self.report.get("run_id") != run_id
-            or self.report.get("auto_activation") is not False
-        ):
-            raise RealMaterialError("완료된 실행의 보고서가 아닙니다.")
-        self._rows = None
+        self._rows = self._index = None
         self.verify_hashes()
+
+    def _open_release(self, processed_root, release_id):
+        releases = processed_root.parent / "releases"
+        try:
+            release = read_release(releases, release_id)
+        except ReleaseError as error:
+            raise RealMaterialError(str(error)) from None
+        self.run_id = release_id
+        self.manifest_path = release_path(releases, release_id)
+        reports, self.sources = {}, {}
+        for name in RESOURCE_NAMES:
+            run_id = release["resources"][name]["run_id"]
+            digest = release["resources"][name]["sha256"]
+            if re.fullmatch(RUN_ID_PATTERN, run_id) is None:
+                raise RealMaterialError("묶음의 실행 ID 형식이 다릅니다.")
+            path = processed_root / run_id
+            if run_id not in reports:
+                reports[run_id] = _completed_report(path, run_id)
+            if reports[run_id]["processed_hashes"][f"{name}.jsonl"] != digest:
+                raise RealMaterialError(f"{name}의 해시가 묶음과 다릅니다.")
+            self.sources[name] = (run_id, path, digest)
+        # 시즌 코드 파일 같은 카드 부속 자료는 카드 실행에서 읽는다.
+        self.path = self.sources["player_card"][1]
+        self.report = dict(
+            run_id=release_id,
+            status="completed",
+            source_mode="release",
+            auto_activation=False,
+            eligibility_basis=reports[self.sources["team_color"][0]].get(
+                "eligibility_basis"
+            ),
+            processed_hashes={
+                f"{name}.jsonl": self.sources[name][2] for name in RESOURCE_NAMES
+            },
+        )
 
     @property
     def batches(self):
-        return BatchSelection(**{name: self.run_id for _, name in _FILES.values()})
+        return BatchSelection(
+            **{name: run_id for name, (run_id, *_) in self.sources.items()}
+        )
 
     @property
     def material_id(self):
@@ -83,19 +177,14 @@ class ObservedMaterial:
         self._read_verified(keep=False)
 
     def _read_verified(self, *, keep):
-        """해시가 보고서와 같은지 확인한다. keep이면 검사한 bytes를 반환한다."""
-        expected = self.report.get("processed_hashes")
-        if not isinstance(expected, dict) or set(expected) != {
-            f"{name}.jsonl" for _, name in _FILES.values()
-        }:
-            raise RealMaterialError("보고서의 가공 파일 해시 목록이 다릅니다.")
+        """해시가 보고서(묶음)와 같은지 확인한다. keep이면 검사한 bytes를 반환한다."""
         contents = {}
-        for name, digest in expected.items():
-            data = (self.path / name).read_bytes()
+        for name, (_, path, digest) in self.sources.items():
+            data = (path / f"{name}.jsonl").read_bytes()
             if hashlib.sha256(data).hexdigest() != digest:
-                raise RealMaterialError(f"{name}의 해시가 보고서와 다릅니다.")
+                raise RealMaterialError(f"{name}.jsonl의 해시가 보고서와 다릅니다.")
             if keep:
-                contents[name] = data
+                contents[f"{name}.jsonl"] = data
         return contents
 
     def load(self, batches: BatchSelection) -> dict:
@@ -115,6 +204,24 @@ class ObservedMaterial:
             self.verify_hashes()
         return dict(self._rows)
 
+    def forget_rows(self):
+        """읽어 둔 행을 버린다. 해시 확인은 계속 할 수 있다."""
+        self._rows = self._index = None
+
+    def load_teams(self, batches: BatchSelection, names) -> dict:
+        """이 클럽들에 소속 관측이 있는 카드의 행만 돌려준다."""
+        index = self._indexed(batches)
+        return index.pick(index.spids(names))
+
+    def load_cards(self, batches: BatchSelection, spids) -> dict:
+        return self._indexed(batches).pick(set(spids))
+
+    def _indexed(self, batches):
+        rows = self.load(batches)
+        if self._index is None:
+            self._index = CardIndex(rows)
+        return self._index
+
     def _parse(self, contents):
         result = {}
         for key, (model, name) in _FILES.items():
@@ -125,7 +232,7 @@ class ObservedMaterial:
                 if line
             )
             if any(
-                row.source != SourceKind.WEB or row.batch_id != self.run_id
+                row.source != SourceKind.WEB or row.batch_id != self.sources[name][0]
                 for row in rows
             ):
                 raise RealMaterialError("관측 출처/배치 계약과 일치하지 않습니다.")

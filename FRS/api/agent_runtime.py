@@ -28,6 +28,7 @@ from FRS.agent.ollama_transport import LOCAL_ORIGIN
 from FRS.agent.presentation import stat_score_policy
 from FRS.agent.quote_extraction import OllamaQuoteExtractor, quote_spec
 from FRS.agent.real_material import RUN_ID_PATTERN, ObservedMaterial
+from FRS.agent.release import is_release_id
 from FRS.agent.rule_selection import RuleIDSelector
 from FRS.api.agent_contract import WireModel
 from FRS.api.agent_projection import SelectionProvenance
@@ -208,12 +209,11 @@ class AgentSettings(WireModel):
                 raise ValueError("합성 모드에서는 관측 DB 공급기를 사용할 수 없습니다.")
             if self.observed_at is None:
                 raise ValueError("합성 자료의 관측 시각을 명시해야 합니다.")
-        elif (
-            self.observed_at is not None
-            or re.fullmatch(RUN_ID_PATTERN, self.run_id) is None
+        elif self.observed_at is not None or not (
+            re.fullmatch(RUN_ID_PATTERN, self.run_id) or is_release_id(self.run_id)
         ):
             # 관측 시각은 자료에서 읽는다. 설정값으로 바꾸지 않는다.
-            raise ValueError("관측 자료는 실데이터 실행 ID만 명시합니다.")
+            raise ValueError("관측 자료는 실데이터 실행 ID나 묶음 ID만 명시합니다.")
         return self
 
     @classmethod

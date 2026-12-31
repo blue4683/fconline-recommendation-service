@@ -17,8 +17,12 @@
 import argparse
 import hashlib
 import json
+import multiprocessing
+import os
+import pickle
 import re
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -34,6 +38,7 @@ from FRS.schema.models import (
     TeamColor,
 )
 from FRS.utils.crawling.ability_parser import ParseContext, keyword_map
+from FRS.utils.crawling.player_list_parser import parse_player_list
 from FRS.utils.crawling.realdata_catalog import (
     ABILITY_URL,
     BANDS,
@@ -54,6 +59,7 @@ from FRS.utils.crawling.realdata_catalog import (
     RealDataRun,
     SeasonSpec,
     ability_form,
+    list_context,
     validate_run_id,
 )
 from FRS.utils.crawling.request_timing import SECOND_NS, SendStamp, TimedBody
@@ -233,6 +239,85 @@ def read_catalog_record(raw_path, state):
     return {int(key): set(value) for key, value in record.items()}
 
 
+# 목록 파싱이 검증 시간의 대부분이라 여러 프로세스에 나눈다(2026-12-31 실측 98%).
+# 응답이 적으면 프로세스를 띄우는 시간이 더 길다.
+PARALLEL_MIN_BODIES = 16
+PARALLEL_MAX_WORKERS = 8
+
+
+def _parse_both(body, context, independent):
+    """작업 프로세스에서 주 파서와 독립 파서를 따로 실행한다.
+
+    실패는 None으로 넘긴다. 본 검증이 같은 자리에서 직접 다시 읽고 같은 이유로 실패한다.
+    결과는 pickle 바이트로 돌려준다. 읽은 객체를 그대로 모두 들고 있으면 메모리가 크게 는다.
+    """
+    primary = None
+    if b"area_playerunit_" in body:  # 수집기는 행 없는 응답을 주 파서로 읽지 않는다.
+        try:
+            primary = parse_player_list(body, context)
+        except Exception:
+            primary = None
+    rows = None
+    if independent:
+        try:
+            rows = _list_rows(body)
+        except Exception:
+            rows = None
+    return tuple(
+        None if value is None else pickle.dumps(value, pickle.HIGHEST_PROTOCOL)
+        for value in (primary, rows)
+    )
+
+
+def parse_ahead(state, bodies, workers=None):
+    """목록 응답을 미리 읽어 (주 파서, 독립 파서) 조회 함수를 돌려준다.
+
+    결과는 본문 해시와 읽는 조건으로만 찾는다. 없는 응답은 그 자리에서 직접 읽으므로
+    작업 수는 검증 결과를 바꾸지 않는다.
+    """
+    jobs = {}
+    for entry, body in zip(state["responses"], bodies, strict=True):
+        if entry["resource"] != "player_list":
+            continue
+        try:
+            level = int(entry["form"]["n1Strong"])
+            context = list_context(state["run_id"], entry, entry["form"], level)
+        except (KeyError, ValueError):
+            continue  # 잘못된 기록은 재생 검증이 거부한다.
+        independent = list_stats(state) and level == 5
+        if not independent and b"area_playerunit_" not in body:
+            continue
+        jobs[entry["sha256"], context.model_dump_json()] = (body, context, independent)
+    if workers is None:
+        workers = min(os.cpu_count() or 1, PARALLEL_MAX_WORKERS)
+        if len(jobs) < PARALLEL_MIN_BODIES:
+            workers = 1
+    primary, independent_rows = {}, {}
+    if workers > 1 and jobs:
+        # 모든 OS에서 새 인터프리터로 띄운다. fork는 부모의 스레드·상태를 그대로 복제한다.
+        spawn = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=workers, mp_context=spawn) as pool:
+            results = pool.map(_parse_both, *zip(*jobs.values(), strict=True))
+            for key, (parsed, rows) in zip(jobs, results, strict=True):
+                if parsed is not None:
+                    primary[key] = parsed
+                if rows is not None:
+                    independent_rows[key[0]] = rows
+
+    def parse_list(body, context):
+        key = (hashlib.sha256(body).hexdigest(), context.model_dump_json())
+        found = primary.get(key)
+        if found is None:
+            return parse_player_list(body, context)
+        return pickle.loads(found)
+
+    def list_rows(body):
+        found = independent_rows.get(hashlib.sha256(body).hexdigest())
+        return _list_rows(body) if found is None else pickle.loads(found)
+
+    return parse_list, list_rows
+
+
 def check_records(raw_path, processed_path):
     """1단계. manifest·원본·보고서의 형식과 해시를 대조하고 원본 본문을 돌려준다."""
     state = json.loads((raw_path / "manifest.json").read_text(encoding="utf-8"))
@@ -323,6 +408,7 @@ def replay(
     position_field,
     allow_empty_cells,
     catalog=None,
+    parse_list=None,
 ):
     """2단계. 저장한 응답으로 수집기를 다시 실행해 요청·가공 결과가 같은지 본다."""
     responses = state["responses"]
@@ -392,6 +478,7 @@ def replay(
             season_policy=season_policy(state, report),
             catalog=catalog,
             salary_range=state.get("salary_range"),
+            parse_list=parse_list,
         )
         holder["run"] = run
         replayed = run.execute()
@@ -602,6 +689,7 @@ def check_independently(
     position_field,
     allow_empty_cells=False,
     catalog_record=None,
+    list_rows=None,
 ):
     """3단계. 주 파서 없이 원본에서 읽은 값으로 분할·카드·능력치·파생을 대조한다."""
     names = _club_names(state)
@@ -711,7 +799,9 @@ def check_independently(
     elif list_stats(state):
         require(not abilities, "능력치 목록 수집에 상세 요청이 있습니다")
         require(not truncated, "잘린 칸이 있는 실행입니다")
-        check_list_stats(state, report, bodies, processed_path, leaf_requests)
+        check_list_stats(
+            state, report, bodies, processed_path, leaf_requests, list_rows
+        )
     else:
         check_profiles(report, abilities, catalog, memberships, names, processed_path)
     check_memberships_and_prices(state, report, processed_path, memberships)
@@ -807,7 +897,7 @@ def _list_rows(body):
     return rows
 
 
-def check_list_stats(state, report, bodies, processed_path, leaves):
+def check_list_stats(state, report, bodies, processed_path, leaves, list_rows=None):
     """회차별 요청 폼과 원본 목록 값으로 만든 카드를 대조한다."""
     lists = [
         (entry, body)
@@ -822,7 +912,8 @@ def check_list_stats(state, report, bodies, processed_path, leaves):
         [item for items in rounds for item in items] == lists,
         "회차 순서가 다르거나 알 수 없는 열을 요청했습니다",
     )
-    first_rows = [_list_rows(body) for _, body in leaves]
+    read = list_rows or _list_rows
+    first_rows = [read(body) for _, body in leaves]
     cards = {}  # spid -> 원본에서 모은 값
     for number, (columns, items) in enumerate(zip(ROUND_COLUMNS, rounds)):
         if number:
@@ -840,7 +931,7 @@ def check_list_stats(state, report, bodies, processed_path, leaves):
                 f"{number + 1}회차 요청이 1회차 최종 칸과 다릅니다",
             )
         for index, (entry, body) in enumerate(items if number else leaves):
-            rows = _list_rows(body)
+            rows = read(body) if number else first_rows[index]
             require(len(rows) < LIST_CAP, "200장 응답이 있습니다")
             require(
                 set(rows) == set(first_rows[index]), "회차마다 카드 집합이 다릅니다"
@@ -960,10 +1051,13 @@ def verify(
     positions=(),
     position_field=None,
     allow_empty_cells=False,
+    workers=None,
 ):
+    """저장한 원본으로 실행 하나를 검증한다. `workers`는 파싱 프로세스 수다."""
     raw_path, processed_path = Path(raw_path), Path(processed_path)
     state, report, bodies = check_records(raw_path, processed_path)
     official = read_catalog_record(raw_path, state)
+    parse_list, list_rows = parse_ahead(state, bodies, workers)
     replay(
         state,
         report,
@@ -973,6 +1067,7 @@ def verify(
         position_field=position_field,
         allow_empty_cells=allow_empty_cells,
         catalog=official,
+        parse_list=parse_list,
     )
     leaves = check_independently(
         state,
@@ -982,6 +1077,7 @@ def verify(
         position_field,
         allow_empty_cells=allow_empty_cells,
         catalog_record=official,
+        list_rows=list_rows,
     )
     return dict(
         run_id=state["run_id"],
@@ -1005,6 +1101,9 @@ def main(argv=None):
     parser.add_argument("--position-field", help="수집 때 쓴 포지션 필터 필드 이름")
     parser.add_argument("--position", action="append", default=[])
     parser.add_argument("--allow-empty-cells", action="store_true")
+    parser.add_argument(
+        "--workers", type=int, help="파싱 프로세스 수(기본: CPU 수, 최대 8)"
+    )
     args = parser.parse_args(argv)
     try:
         result = verify(
@@ -1013,6 +1112,7 @@ def main(argv=None):
             positions=args.position,
             position_field=args.position_field,
             allow_empty_cells=args.allow_empty_cells,
+            workers=args.workers,
         )
     except VerificationError as error:
         print(json.dumps(dict(verified=False, reason=str(error)), ensure_ascii=False))

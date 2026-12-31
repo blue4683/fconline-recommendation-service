@@ -29,6 +29,15 @@ from FRS.utils.crawling.realdata_catalog import (
 )
 
 OBSERVED = datetime(2026, 10, 21, tzinfo=timezone.utc)
+
+
+def site_position(form):
+    """실제 사이트처럼 쉼표로 나눠 첫 조각과 끝 조각을 버린다. 빈 값은 조건 없음이고,
+    남는 값이 없으면 어느 카드와도 맞지 않는다(2026-12-31 실측)."""
+    value = form.get("strPosition", "")
+    return "" if not value else ",".join(value.split(",")[1:-1]) or "?"
+
+
 CLUB = ClubSpec("가상클럽", 13, 9)
 NATION = NationSpec("가상국가", 27)
 CLUB_CARD, NATION_CARD = 123000001, 123000002
@@ -86,7 +95,7 @@ class Server:
             return html.replace("<span>20</span>", "<span>21</span>").encode()
         low, high = int(form["n4SalaryMin"]), int(form["n4SalaryMax"])
         grade = int(form["n1Strong"])
-        key = (low, high, form.get("strPosition", ""))
+        key = (low, high, site_position(form))
         size = self.sizes.get(key, 1 if (low, high) == (21, 25) else 0)
         if size == 0:
             return EMPTY_LIST_HTML
@@ -161,7 +170,7 @@ def test_build_form_overrides_only_search_keys_and_needs_a_known_position_field(
         build_form(template(), Cell(CLUB, 5, 5, "ST"), position_field="strPosition")[
             "strPosition"
         ]
-        == "ST"
+        == ",ST,"
     )
 
 
@@ -612,7 +621,7 @@ class OvrServer:
             return html.replace("<span>20</span>", f"<span>{pay}</span>").encode()
         low, high = int(form["n4SalaryMin"]), int(form["n4SalaryMax"])
         lo, hi = int(form["n4OvrMin"]), int(form["n4OvrMax"])
-        position = form["strPosition"]
+        position = site_position(form)
         found = [
             (spid, pay)
             for spid, pay, pos, ovr in self.cards
@@ -657,7 +666,7 @@ def test_ovr_split_reaches_every_card_of_a_full_position_cell(make, tmp_path):
         for r, f in server.calls
         if r == "player_list" and (f["n4OvrMin"], f["n4OvrMax"]) != ("0", "200")
     ]
-    assert spans == [("0", "100", "ST"), ("101", "200", "ST")]
+    assert spans == [("0", "100", ",ST,"), ("101", "200", ",ST,")]
 
 
 def test_without_split_ovr_the_position_cell_stays_truncated(make, tmp_path):

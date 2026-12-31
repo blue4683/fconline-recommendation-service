@@ -443,7 +443,9 @@ def build_form(template, cell, *, level=5, position_field=None):
             )
         if position_field not in template:
             raise ValueError("포지션 필드가 저장된 공식 폼에 없습니다.")
-        form[position_field] = cell.position
+        # 사이트는 `strSeason`처럼 앞뒤에 쉼표를 둔 목록으로 읽는다. 쉼표 없이 보내면
+        # 첫 값과 끝 값이 빠진다(2026-12-31 `full-a-s04`에서 확인).
+        form[position_field] = f",{cell.position},"
     if cell.ovr is not None:
         if (template.get("n4OvrMin"), template.get("n4OvrMax")) != (
             str(OVR_MIN),
@@ -637,6 +639,8 @@ class RealDataRun:
             build_form(self.template, Cell(self.cells[0].club, 1, 1, **full))
         # 범위 조건마다 요청한 범위와 받은 카드
         self.range_seen = {}  # (조건, 묶음) -> [(범위, spid 집합)]
+        self.position_parents = {}  # (묶음, 급여) -> 나누기 전 칸의 spid
+        self.position_seen = {}  # (묶음, 급여) -> 포지션 칸의 spid
         self.run_id, self.max_attempts = run_id, max_attempts
         self.fetch_body, self.clock = fetch, clock
         raw_path.mkdir(parents=True, exist_ok=False)
@@ -814,6 +818,9 @@ class RealDataRun:
                     "season_filter", "요청하지 않은 시즌의 카드가 응답에 있습니다."
                 )
             self.check_range_cell(cell, rows)
+            if cell.position is not None:
+                key = (cell.club.name, cell.low)
+                self.position_seen.setdefault(key, set()).update(r.spid for r in rows)
             if len(rows) == LIST_CAP:
                 try:
                     children = split_cell(
@@ -830,10 +837,15 @@ class RealDataRun:
                 self.split_log.append(
                     dict(cell.describe(), rows=len(rows), into=len(children))
                 )
+                if cell.position is None and children[0].position is not None:
+                    self.position_parents[(cell.club.name, cell.low)] = {
+                        row.spid for row in rows
+                    }
                 queue[0:0] = children
                 continue
             self.accept(cell, rows, entry)
         self.check_range_coverage()
+        self.check_position_coverage()
         self.check_grouped_seasons()
         self.state["split_log"] = self.split_log
         self.state["truncated_cells"] = self.truncated
@@ -842,6 +854,17 @@ class RealDataRun:
             for (spid, level), prices in sorted(self.price_conflicts.items())
         ]
         self.flush()
+
+    def check_position_coverage(self):
+        """급여 한 값을 포지션으로 나누면, 나누기 전 칸의 카드가 모두 다시 보여야 한다."""
+        for (name, salary), parent in self.position_parents.items():
+            absent = parent - self.position_seen.get((name, salary), set())
+            if absent:
+                raise CatalogStopped(
+                    "position_filter",
+                    f"{name} 급여 {salary}: 나누기 전 칸의 카드 {len(absent)}장이 "
+                    "포지션 칸에 없습니다.",
+                )
 
     def check_grouped_seasons(self):
         """함께 검색한 시즌 가운데 카드가 하나도 없는 시즌이 있으면 멈춘다.

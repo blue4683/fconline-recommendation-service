@@ -4,7 +4,7 @@ import json
 
 import pytest
 from test_list_stats import row_html
-from test_realdata_catalog import EMPTY_LIST_HTML
+from test_realdata_catalog import EMPTY_LIST_HTML, site_position
 from test_season_collector import collect, index, season_template
 
 from FRS.utils.crawling.realdata_catalog import (
@@ -93,7 +93,7 @@ class DetailServer:
             )
             for spid, (position, ovr, birth, height) in sorted(self.cards.items())
             if int(form["n4SalaryMin"]) <= 5 <= int(form["n4SalaryMax"])
-            and form["strPosition"] in ("", position)
+            and site_position(form) in ("", position)
             and within("ovr", ovr + bonus)
             and within("birth", birth)
             and within("height", height)

@@ -10,6 +10,10 @@
 - 관측 시각·기한·버전은 원래 값을 유지하고 `batch_id`만 새 배치 ID로 바꾼다.
   엔진은 지금처럼 쓰인 관측의 가장 이른 기한으로 만료를 판정한다.
 
+`--slice-plan`을 주면 시즌 조각 실행(docs/full-collection-pipeline.md FP-4)을 합친다.
+우선순위로 고르지 않는다. 모든 조각이 검증을 통과하고 계획한 시즌의 급여 4~99가 빈틈과
+겹침 없이 모였을 때만 합치며, 같은 카드가 두 조각에 있으면 거부한다.
+
 원본 실행은 읽기만 하고, 새 넥슨 요청·DB 쓰기는 없다. 기본 CLI는 계획만 출력한다.
 """
 
@@ -23,12 +27,20 @@ from pathlib import Path
 from FRS.agent.real_material import ObservedMaterial, RealMaterialError
 from FRS.utils.crawling.realdata_catalog import (
     ELIGIBILITY_BASIS,
+    LIST_STATS,
     MIXED_ELIGIBILITY_BASIS,
+    SALARY_MAX,
+    SALARY_MIN,
+    SEASON_ELIGIBILITY_BASIS,
     CatalogStopped,
+    season_coverage,
     validate_run_id,
 )
+from FRS.utils.crawling.verify_pilot import VerificationError
+from FRS.utils.crawling.verify_realdata import read_catalog_record, verify
 
 DERIVATION = "merge_priority_order"
+SLICE_DERIVATION = "merge_season_slices"
 # ObservedMaterial.load()의 키 → 가공 파일 이름. 줄 순서는 아래 정렬 키로 고정한다.
 FILES = {
     "cards": "player_card",
@@ -63,8 +75,8 @@ def _sources(processed_root, run_ids):
             material = ObservedMaterial(processed_root, run_id)
         except RealMaterialError as error:
             raise MergeRefused(f"{run_id}: {error}") from None
-        if material.report.get("source_mode") == "derived":
-            raise MergeRefused(f"{run_id}: 파생 배치는 다시 합치지 않습니다.")
+        if material.report.get("source_mode") is not None:
+            raise MergeRefused(f"{run_id}: 파생 배치나 묶음은 다시 합치지 않습니다.")
         sources.append((run_id, material, material.load(material.batches)))
     return sources
 
@@ -164,6 +176,197 @@ def merge(processed_root, run_ids, merged_id, *, clock=None):
     return report
 
 
+def read_slice_plan(path):
+    """조각 계획에서 합칠 시즌 ID 집합과 포지션 필터를 읽는다."""
+    plan_data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if (
+        not isinstance(plan_data, dict)
+        or plan_data.get("plan_version") != 1
+        or plan_data.get("mode") != LIST_STATS
+        or not plan_data.get("slices")
+    ):
+        raise MergeRefused("능력치 목록 수집의 조각 계획이 아닙니다.")
+    return (
+        {int(i) for item in plan_data["slices"] for i in item["seasons"]},
+        tuple(plan_data.get("positions", ())),
+        plan_data.get("position_field"),
+    )
+
+
+def _check_ranges(units, planned):
+    """계획한 시즌마다 급여 전체가 빈틈·겹침 없이 모였는지 본다."""
+    if set(units) != planned:
+        raise MergeRefused(
+            f"계획과 시즌이 다릅니다. 없음 {sorted(planned - set(units))}, "
+            f"계획 밖 {sorted(set(units) - planned)}"
+        )
+    for season_id, spans in sorted(units.items()):
+        edge = SALARY_MIN
+        for low, high in sorted(spans):
+            if low != edge:
+                raise MergeRefused(
+                    f"시즌 {season_id}: 급여 {edge}부터 비거나 겹칩니다."
+                )
+            edge = high + 1
+        if edge != SALARY_MAX + 1:
+            raise MergeRefused(f"시즌 {season_id}: 급여 {edge}부터 조각이 없습니다.")
+
+
+def _slices(processed_root, raw_root, planned, run_ids, positions, position_field):
+    if not run_ids or len(set(run_ids)) != len(run_ids):
+        raise MergeRefused("조각 실행을 겹치지 않게 명시해야 합니다.")
+    sources, units, official = [], {}, {}
+    for run_id in run_ids:
+        validate_run_id(run_id)
+        raw, processed = Path(raw_root) / run_id, Path(processed_root) / run_id
+        try:
+            verify(raw, processed, positions=positions, position_field=position_field)
+            state = json.loads((raw / "manifest.json").read_text(encoding="utf-8"))
+            if state.get("mode") != LIST_STATS or not state.get("seasons"):
+                raise MergeRefused(f"{run_id}: 시즌 능력치 목록 실행이 아닙니다.")
+            record = read_catalog_record(raw, state)
+            material = ObservedMaterial(processed_root, run_id)
+            data = material.load(material.batches)
+        except (VerificationError, RealMaterialError, OSError) as error:
+            raise MergeRefused(f"{run_id}: {error}") from None
+        span = tuple(state.get("salary_range", (SALARY_MIN, SALARY_MAX)))
+        for season_id, cards in record.items():
+            if official.setdefault(season_id, cards) != cards:
+                raise MergeRefused(f"시즌 {season_id}: 조각마다 공식 카드가 다릅니다.")
+            units.setdefault(season_id, []).append(span)
+        sources.append((run_id, material, data))
+    _check_ranges(units, planned)
+    return sources, official
+
+
+def merge_slices(
+    processed_root,
+    raw_root,
+    planned,
+    run_ids,
+    merged_id,
+    *,
+    positions=(),
+    position_field=None,
+    clock=None,
+    write=True,
+):
+    """검증한 시즌 조각을 모두 합친 파생 배치를 만든다. `write=False`는 검사만 한다."""
+    processed_root = Path(processed_root)
+    validate_run_id(merged_id)
+    if merged_id in run_ids:
+        raise MergeRefused("새 배치 ID는 원본 실행 ID와 달라야 합니다.")
+    target = processed_root / merged_id
+    if write and target.exists():
+        raise MergeRefused(f"{merged_id}가 이미 있습니다. 덮어쓰지 않습니다.")
+    sources, official = _slices(
+        processed_root, raw_root, planned, run_ids, positions, position_field
+    )
+    merged = {key: [] for key in FILES}
+    seen = {}
+    for run_id, _, data in sources:
+        for card in data["cards"]:
+            if seen.setdefault(card.spid, run_id) != run_id:
+                # 조각 사이에 급여가 바뀌면 두 조각에 나온다. 어느 쪽도 고르지 않는다.
+                raise MergeRefused(f"카드 {card.spid}가 두 조각에 있습니다.")
+        for key in FILES:
+            merged[key] += data[key]
+    summary = dict(
+        run_id=merged_id,
+        status="completed",
+        source_mode="derived",
+        derivation=SLICE_DERIVATION,
+        planned_seasons=sorted(planned),
+        priority=list(run_ids),
+        position_field=position_field,
+        positions=list(positions),
+        eligibility_basis=SEASON_ELIGIBILITY_BASIS,
+        catalog_cards=len(merged["cards"]),
+        profile_cards=len(merged["cards"]),
+        cards_by_club={},
+        coverage="full",
+        seasons=season_coverage(official, seen),
+        network_requests=0,
+        auto_activation=False,
+    )
+    if not write:
+        return summary
+    target.mkdir(parents=True)
+    for key, rows in merged.items():
+        lines = "".join(
+            row.model_copy(update={"batch_id": merged_id}).model_dump_json() + "\n"
+            for row in sorted(rows, key=ORDER[key])
+        )
+        (target / f"{FILES[key]}.jsonl").write_text(
+            lines, encoding="utf-8", newline="\n"
+        )
+    report = dict(
+        summary,
+        sources=[
+            dict(
+                run_id=run_id,
+                report_sha256=_sha256(material.path / "report.json"),
+                processed_hashes=material.report["processed_hashes"],
+            )
+            for run_id, material, _ in sources
+        ],
+        created_at=(clock or (lambda: datetime.now(timezone.utc)))().isoformat(),
+        processed_hashes={
+            f"{name}.jsonl": _sha256(target / f"{name}.jsonl")
+            for name in sorted(FILES.values())
+        },
+    )
+    (target / "report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
+    )
+    return report
+
+
+def verify_slices(processed_root, raw_root, merged_id):
+    """같은 조각으로 다시 합쳐 가공 파일 바이트가 같은지 본다."""
+    import tempfile
+
+    processed_root = Path(processed_root)
+    report = json.loads(
+        (processed_root / merged_id / "report.json").read_text(encoding="utf-8")
+    )
+    if (
+        report.get("run_id") != merged_id
+        or report.get("derivation") != SLICE_DERIVATION
+    ):
+        raise MergeRefused("조각을 합쳐 만든 파생 배치의 보고서가 아닙니다.")
+    ObservedMaterial(processed_root, merged_id)
+    run_ids = report["priority"]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for run_id in run_ids:
+            (root / run_id).mkdir()
+            for path in (processed_root / run_id).iterdir():
+                (root / run_id / path.name).write_bytes(path.read_bytes())
+        again = merge_slices(
+            root,
+            raw_root,
+            set(report["planned_seasons"]),
+            run_ids,
+            merged_id,
+            positions=report["positions"],
+            position_field=report["position_field"],
+        )
+    for key in ("sources", "seasons", "catalog_cards", "processed_hashes"):
+        if again[key] != report[key]:
+            raise MergeRefused(f"다시 합친 {key}가 다릅니다.")
+    for name, digest in report["processed_hashes"].items():
+        if _sha256(processed_root / merged_id / name) != digest:
+            raise MergeRefused(f"{name}이 다릅니다.")
+    return dict(
+        merged_id=merged_id,
+        verified=True,
+        sources=run_ids,
+        catalog_cards=report["catalog_cards"],
+        network_requests=0,
+    )
+
+
 def verify_merged(processed_root, merged_id):
     """원본 실행으로 같은 순서의 합치기를 다시 해 가공 파일 바이트가 같은지 본다."""
     import tempfile
@@ -232,6 +435,7 @@ def main(argv=None):
         default=[],
         help="합칠 완료 실행 ID. 앞에 둔 실행의 관측이 우선한다",
     )
+    parser.add_argument("--slice-plan", type=Path, help="시즌 조각 계획(JSON)")
     parser.add_argument("--merged-id", required=True)
     parser.add_argument("--root", type=Path, default=Path("."))
     action = parser.add_mutually_exclusive_group()
@@ -241,9 +445,30 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     processed_root = args.root / "data/processed"
+    raw_root = args.root / "data/raw"
     try:
         if args.verify:
-            result = verify_merged(processed_root, args.merged_id)
+            report_path = processed_root / args.merged_id / "report.json"
+            derivation = json.loads(report_path.read_text(encoding="utf-8")).get(
+                "derivation"
+            )
+            result = (
+                verify_slices(processed_root, raw_root, args.merged_id)
+                if derivation == SLICE_DERIVATION
+                else verify_merged(processed_root, args.merged_id)
+            )
+        elif args.slice_plan:
+            planned, positions, position_field = read_slice_plan(args.slice_plan)
+            result = merge_slices(
+                processed_root,
+                raw_root,
+                planned,
+                args.source,
+                args.merged_id,
+                positions=positions,
+                position_field=position_field,
+                write=args.run,
+            )
         elif args.run:
             result = merge(processed_root, args.source, args.merged_id)
         else:

@@ -19,7 +19,10 @@ from FRS.utils.db.load_observed import (
 
 
 def _matches(document, selector):
-    return all(document.get(k) == v for k, v in selector.items())
+    return all(
+        document.get(k) in v["$in"] if isinstance(v, dict) else document.get(k) == v
+        for k, v in selector.items()
+    )
 
 
 class FakeCollection:

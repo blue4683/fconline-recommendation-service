@@ -18,6 +18,7 @@
 
 ### 데이터·관측
 
+- [전체 카드 수집 파이프라인](full-collection-pipeline.md)
 - [저장 스키마](stage-1-a-schema.md)
 - [신선도·갱신(D8)](stage-1-f-freshness-policy.md)
 - [가격·자격 근거](stage-1-f-observation-policy.md)
@@ -45,6 +46,7 @@
 - [능력치 점수 목적(실험)](stat-score-objective.md)
 - [골키퍼 급여 배분과 팀컬러 표시](gk-concession-team-color.md)
 - [선수 조건과 자연스러운 문장 입력](player-conditions-contract.md)
+- [사용 불가 판정·가성비·제외/고정/보유·팀컬러 반영](squad-options-contract.md)
 - [다요소 설계(초안)](multi-factor-performance-design.md)
 - [선호 평가](multi-factor-preference-evaluation.md)
 

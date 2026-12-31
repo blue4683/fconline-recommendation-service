@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import type { SquadV2 } from '../contracts/webAgentV2';
 import type { AnyFinalResult, Outcome } from '../services/agentSession';
 import type { Phase } from '../services/useRecommendation';
 import { bigIntRatioPercent, formatTime, groupDigits, koreanUnits } from '../utils/format';
@@ -95,6 +96,15 @@ const view = computed<{
 const squad = computed(() => (final.value && !props.expired ? final.value.squad : null));
 const conditions = computed(() => final.value?.conditions ?? null);
 
+const squadV2 = computed(() => (squad.value && 'outfield_ovr' in squad.value ? (squad.value as SquadV2) : null));
+/** 팀컬러 적용 OVR로 고른 결과는 그 합계를 먼저 보인다. */
+const teamTotal = computed(() => {
+  const result = final.value;
+  if (!result || !('objective' in result) || result.objective.ovr_basis !== 'team_color') return null;
+  return squadV2.value?.team_color?.total_ovr ?? null;
+});
+const purchase = computed(() => squadV2.value?.purchase_price ?? null);
+
 const salaryPercent = computed(() => {
   if (!squad.value || !conditions.value) return 0;
   return bigIntRatioPercent(squad.value.total_salary, conditions.value.salary_cap);
@@ -133,19 +143,23 @@ const timeStampText = computed(() => {
       </div>
 
       <div class="kpi-cell">
-        <span class="data-label">OVR 합계</span>
-        <strong class="cell-main display-num" data-testid="summary-ovr">{{ squad.total_ovr }}</strong>
+        <span class="data-label">{{ teamTotal === null ? 'OVR 합계' : '팀컬러 적용 OVR 합계' }}</span>
+        <strong class="cell-main display-num" data-testid="summary-ovr">{{ teamTotal ?? squad.total_ovr }}</strong>
+        <span v-if="teamTotal !== null" class="cell-sub mono">기본 {{ squad.total_ovr }}</span>
         <span v-if="isV2 && final?.squad && 'outfield_ovr' in final.squad" class="cell-sub mono">
           필드 · GK <span data-testid="summary-ovr-split">{{ final.squad.outfield_ovr }} · {{ final.squad.gk_ovr }}</span>
         </span>
       </div>
 
       <div class="kpi-cell">
-        <span class="data-label">스쿼드 가치 (BP)</span>
+        <span class="data-label">{{ purchase === null ? '스쿼드 가치 (BP)' : '구매 비용 (BP)' }}</span>
         <strong class="cell-main display-num" data-testid="summary-price">
-          {{ koreanUnits(squad.total_price) }} BP
+          {{ koreanUnits(purchase ?? squad.total_price) }} BP
         </strong>
-        <span class="cell-sub mono">{{ groupDigits(squad.total_price) }} · {{ timeStampText }}</span>
+        <span v-if="purchase !== null" class="cell-sub mono" data-testid="summary-value">
+          스쿼드 가치 {{ koreanUnits(squad.total_price) }} BP
+        </span>
+        <span class="cell-sub mono">{{ groupDigits(purchase ?? squad.total_price) }} · {{ timeStampText }}</span>
       </div>
     </div>
 

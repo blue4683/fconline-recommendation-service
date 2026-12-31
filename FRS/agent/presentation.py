@@ -11,7 +11,12 @@ from datetime import datetime
 
 from FRS.agent.graph import AgentRunResult
 from FRS.core.request_normalization import ConditionNormalizationResult
-from FRS.core.squad_recommend.objective import GK_PRIORITY
+from FRS.core.squad_recommend.adjustments import text_form
+from FRS.core.squad_recommend.objective import (
+    GK_PRIORITY,
+    OVR_CONCESSION,
+    OVR_VALUE,
+)
 from FRS.core.squad_recommend.player_conditions import weak_foot
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.solver import EngineResult
@@ -76,12 +81,38 @@ _STAT_PRICE_INCOMPLETE = (
 )
 
 
+# 가성비(web-agent.v2). 점수가 없고 OVR 합을 양보 폭 안에서 비용과 바꾼다.
+_VALUE_SUCCESS = {
+    "optimal": "{basis} OVR 합을 최댓값보다 3점까지 양보해 총비용을 최소로 한 11명을 "
+    "검증했고 단계별 최적성을 확인했습니다.",
+    "feasible": "{basis} OVR 합을 양보 폭 안에서 비용과 바꾼 11명을 검증했습니다. "
+    "OVR 최댓값이나 최소 비용의 일부는 확인하지 못했습니다.",
+}
+
+
 # 선수 조건이 있는 요청에만 덧붙인다. 조건이 없으면 문구와 사양 해시가 그대로다.
 _RULE_NOTE = " 대상 자리는 약발(양발 중 낮은 값) 조건을 확인했습니다."
 _FOCUS_NOTE = (
     " 공격 점수를 우선해 필드 점수는 최댓값보다 최대 15점 낮을 수 있으며, 공격 급여·"
     "비용이 늘어난다고 보장하지 않습니다."
 )
+
+
+# 점수 방식의 빈 자리가 능력치 부재 때문이면 "스쿼드가 없다"고 말하지 않는다.
+_MISSING_DATA = "능력치 자료가 부족해 이 방식으로는 확인하지 못했습니다."
+
+
+def missing_data_presentation_spec():
+    spec = dict(
+        base=presentation_spec()["presentation_version"],
+        condition="score_objective_infeasible_with_empty_slot_missing_feature",
+        status="unchanged",
+        message=_MISSING_DATA,
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
 
 
 def player_presentation_spec():
@@ -140,6 +171,58 @@ def multi_factor_presentation_spec():
         success=dict(_MF_SUCCESS),
         price_optimization_incomplete=_MF_PRICE_INCOMPLETE,
         observed_price_note=_OBSERVED_PRICE_NOTE,
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
+def ovr_value_presentation_spec():
+    """가성비 출력 사양. 다른 목적의 출력 사양 해시는 바꾸지 않는다."""
+    spec = dict(
+        base=presentation_spec()["presentation_version"],
+        objective=OVR_VALUE,
+        rows="ovr_rows_only",
+        concession=OVR_CONCESSION,
+        value="max_ovr_and_concession_on_success_only",
+        basis=dict(_MF_BASIS),
+        success=dict(_VALUE_SUCCESS),
+        observed_price_note=_OBSERVED_PRICE_NOTE,
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
+_ADJUSTMENT_NOTE = " 고정·제외를 줄이거나 예산을 늘려 보세요."
+
+
+def adjustments_presentation_spec(base):
+    """지정이 있는 요청의 출력 사양. 지정이 없으면 base를 그대로 쓴다."""
+    spec = dict(
+        base=base,
+        conditions="adjustments_from_snapshot_query_as_text_identifiers",
+        rows="owned_flag_on_owned_rows_only",
+        squad="purchase_price_when_owned_cards_exist",
+        infeasible_note=_ADJUSTMENT_NOTE,
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
+_TEAM_COLOR_NOTE = " 강화 팀컬러의 전체 능력치 보너스를 더한 OVR 합으로 골랐습니다."
+
+
+def team_color_presentation_spec(base):
+    """팀컬러를 적용한 OVR로 고른 요청의 출력 사양."""
+    spec = dict(
+        base=base,
+        basis="team_color_applied_ovr_from_independent_revalidation",
+        note=_TEAM_COLOR_NOTE,
     )
     return {
         **spec,
@@ -206,15 +289,20 @@ def present_agent_result(
         "ovr": presentation_spec,
         GK_PRIORITY: multi_factor_presentation_spec,
         STAT_SCORE: stat_score_presentation_spec,
+        OVR_VALUE: ovr_value_presentation_spec,
     }
     if objective not in specs:
         raise ValueError("지원하는 추천 방식이 필요합니다.")
     multi_factor = objective == GK_PRIORITY
     stat_mode = objective == STAT_SCORE
+    value_mode = objective == OVR_VALUE
     source, messages = _MODES[data_mode]
     price_status = None
     policy_id = None
     player = {}
+    adjusted = False
+    missing_data = False
+    team_color = False
     payload = dict(
         kind="code_presentation",
         data_mode=data_mode,
@@ -249,14 +337,24 @@ def present_agent_result(
             # 점수가 가능해에 그치면 사용액 단계도 실행하지 않는다.
             if price_status != "optimal":
                 answer += _STAT_PRICE_INCOMPLETE
+        elif value_mode and status in _VALUE_SUCCESS:
+            answer = _VALUE_SUCCESS[status].format(basis=_MF_BASIS[data_mode])
+            if data_mode == "observed":
+                answer += _OBSERVED_PRICE_NOTE
         elif status == "optimal" and price_status == "incomplete":
             answer += _PRICE_INCOMPLETE
+        if missing_data and status == "infeasible":
+            answer = _MISSING_DATA
         if status in ("optimal", "feasible"):
             if player.get("rules"):
                 answer += _RULE_NOTE
             if player.get("focus"):
                 answer += _FOCUS_NOTE
+            if team_color:
+                answer += _TEAM_COLOR_NOTE
         body = {**payload, "status": status, "code": code, "answer": answer}
+        if status == "infeasible" and adjusted:
+            body["answer"] += _ADJUSTMENT_NOTE
         if status not in ("optimal", "feasible"):
             body["squad"] = None
         return CodePresentation(_canonical(body))
@@ -316,6 +414,18 @@ def present_agent_result(
             payload["conditions"]["player_rules"] = player["rules"]
         if player.get("focus"):
             payload["conditions"]["focus"] = player["focus"]
+        adjustments = contents["query"].get("adjustments")
+        if adjustments:
+            adjusted = True
+            payload["conditions"]["adjustments"] = text_form(adjustments)
+            payload["presentation_version"] = adjustments_presentation_spec(
+                payload["presentation_version"]
+            )["presentation_version"]
+        team_color = "team_color_basis" in contents["metadata"]
+        if team_color:
+            payload["presentation_version"] = team_color_presentation_spec(
+                payload["presentation_version"]
+            )["presentation_version"]
         if engine.status in ("internal_error", "data_expired"):
             return finish(engine.status)
         if multi_factor:
@@ -368,6 +478,16 @@ def present_agent_result(
             "valid_until": contents["metadata"]["valid_until"],
         }
         counts = Counter(candidate.slot for candidate in prepared.candidates)
+        if (multi_factor or stat_mode) and engine.status == "infeasible":
+            empty = {s for s in FORMATION_SLOTS[query["formation"]] if not counts[s]}
+            missing_data = any(
+                row["slot"] in empty and row["reason"] == "missing_feature"
+                for row in contents["exclusions"]
+            )
+            if missing_data:
+                payload["presentation_version"] = missing_data_presentation_spec()[
+                    "presentation_version"
+                ]
         payload["coverage"] = [
             {"slot": slot, "count": counts[slot]}
             for slot in FORMATION_SLOTS[prepared.query.formation]
@@ -404,6 +524,8 @@ def present_agent_result(
                 total_ovr=report.total_ovr,
                 performance=report.performance,
             )
+            if report.purchase_price is not None:
+                payload["squad"]["purchase_price"] = str(report.purchase_price)
             if player.get("rules"):
                 feet = {
                     (c.slot, c.spid): weak_foot(c.observations.player_card)
@@ -417,6 +539,20 @@ def present_agent_result(
                 payload["squad"].update(
                     total_score_units=report.total_score_units,
                     total_score=score_text(report.total_score_units),
+                )
+            reached = report.total_ovr
+            if team_color:
+                reached = report.team_color_ovr
+                payload["ovr_basis"] = "team_color"
+            if value_mode:
+                top = engine.max_ovr
+                if top is None or not top - OVR_CONCESSION <= reached <= top:
+                    raise ValueError
+                payload["objective"] = dict(
+                    id=OVR_VALUE,
+                    policy=None,
+                    stages=[],
+                    value=dict(max_ovr=top, concession=OVR_CONCESSION),
                 )
             if multi_factor:
                 payload["objective"]["stages"] = [

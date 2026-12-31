@@ -8,9 +8,17 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
+from FRS.core.squad_recommend.adjustments import (
+    adjustments_spec,
+    cost_of,
+    is_owned,
+)
 from FRS.core.squad_recommend.objective import (
+    OVR_VALUE,
     MultiFactorObjective,
+    OvrValueObjective,
     objective_from_spec,
+    ovr_value_spec,
 )
 from FRS.core.squad_recommend.performance import PerformanceQuery, score_performance
 from FRS.core.squad_recommend.placement import PlacementQuery, placement
@@ -30,6 +38,7 @@ from FRS.core.squad_recommend.stat_score import (
     off_position_allowed,
     stat_score_spec,
 )
+from FRS.core.team_color import basis_applies, basis_spec, squad_team_color
 from FRS.schema.models import (
     CardId,
     CardPrice,
@@ -87,6 +96,7 @@ class ValidatedPlayer(SquadPick):
     raw_ovr: int
     placement_type: str
     score_units: int | None = None
+    owned: bool = False
 
     @model_serializer(mode="wrap")
     def _omit_unused_score(self, handler):
@@ -94,6 +104,8 @@ class ValidatedPlayer(SquadPick):
         data = handler(self)
         if self.score_units is None:
             data.pop("score_units", None)
+        if not self.owned:
+            data.pop("owned", None)
         return data
 
 
@@ -108,12 +120,20 @@ class ValidationReport(BaseModel):
     total_ovr: int | None = None
     performance: float | None = None
     total_score_units: int | None = None
+    # 보유 지정이 있을 때만 싣는 실제 구매 비용. total_price는 참고가격 합이다.
+    purchase_price: int | None = None
+    # 팀컬러를 적용한 OVR로 고른 결과에만 싣는다.
+    team_color_ovr: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unused_score(self, handler):
         data = handler(self)
         if self.total_score_units is None:
             data.pop("total_score_units", None)
+        if self.purchase_price is None:
+            data.pop("purchase_price", None)
+        if self.team_color_ovr is None:
+            data.pop("team_color_ovr", None)
         return data
 
 
@@ -132,6 +152,7 @@ class PreparedSnapshot:
     candidates: tuple[SnapshotCandidate, ...]
     valid_until: datetime | None
     objective: MultiFactorObjective | StatScoreObjective | None = None
+    team_color: bool = False
 
 
 def _key(candidate):
@@ -188,9 +209,13 @@ def _salary_provenance_valid(card, salary, reinforcement):
     )
 
 
+def _scored(objective):
+    """후보에 점수가 있는 목적인지 본다. 가성비는 OVR만 쓴다."""
+    return objective is not None and not isinstance(objective, OvrValueObjective)
+
+
 def _read(snapshot, when):
-    if not isinstance(snapshot, RequestSnapshot):
-        raise SnapshotError("invalid_snapshot")
+    """스냅샷 bytes의 내용을 검증한다. 만료는 호출자가 매번 확인한다."""
     data = snapshot.to_dict()
     query = SnapshotQuery.model_validate(data["query"])
     if when < query.t0:
@@ -203,6 +228,10 @@ def _read(snapshot, when):
                 if spec != stat_score_spec():
                     raise ValueError("objective_mismatch")
                 objective = StatScoreObjective()
+            elif spec.get("objective") == OVR_VALUE:
+                if spec != ovr_value_spec():
+                    raise ValueError("objective_mismatch")
+                objective = OvrValueObjective()
             else:
                 objective = objective_from_spec(spec)
         except (ValueError, TypeError, KeyError, AttributeError) as error:
@@ -211,9 +240,17 @@ def _read(snapshot, when):
         SnapshotCandidate.model_validate(row) for row in data["candidates"]
     )
     stat_mode = isinstance(objective, StatScoreObjective)
+    scored_mode = _scored(objective)
     if query.player and query.player.focus and not stat_mode:
         raise SnapshotError("player_focus_without_stat_score")
     keys, used, identities = set(), {}, {}
+    adjustments = query.adjustments
+    pinned_people = {
+        c.observations.player_card.person_id
+        for c in candidates
+        if adjustments is not None
+        and any((item.slot, item.spid) == (c.slot, c.spid) for item in adjustments.pin)
+    }
     for candidate in candidates:
         key = _key(candidate)
         if key in keys:
@@ -258,11 +295,22 @@ def _read(snapshot, when):
         if (
             not _salary_provenance_valid(card, salary, reinforcement)
             or salary.salary > query.salary_cap
-            or price.price > query.price_cap
+            or cost_of(query, candidate.spid, candidate.reinforce_level, price.price)
+            > query.price_cap
         ):
             raise SnapshotError("invalid_candidate_cost")
         if color.type != "club" or color.name != query.team_color:
             raise SnapshotError("club_mismatch")
+        if adjustments is not None:
+            # 제출된 후보가 제외·고정을 지켰는지 원관측으로 다시 확인한다.
+            pin = adjustments.pinned_slot(candidate.slot)
+            if adjustments.excluded(spid=card.spid, person_id=card.person_id) or (
+                (pin.spid, pin.reinforce_level)
+                != (candidate.spid, candidate.reinforce_level)
+                if pin is not None
+                else card.person_id in pinned_people
+            ):
+                raise SnapshotError("adjustment_mismatch")
         if rule_exclusion(query.player, card, candidate.slot) is not None:
             raise SnapshotError("player_rule_mismatch")
         pair = dict(
@@ -291,7 +339,7 @@ def _read(snapshot, when):
             or candidate.ovr_position != score.ovr_position
         ):
             raise SnapshotError("performance_mismatch")
-        if objective is None:
+        if not scored_mode:
             if (candidate.score_units, candidate.score_input_version) != (None, None):
                 raise SnapshotError("multi_factor_mismatch")
         else:
@@ -326,28 +374,50 @@ def _read(snapshot, when):
         expected["objective"] = data["metadata"]["objective"]
     if query.player is not None:
         expected["player_conditions"] = player_conditions_spec()
+    if query.adjustments is not None:
+        expected["adjustments"] = adjustments_spec()
+    team_color = "team_color_basis" in data["metadata"]
+    if team_color:
+        if _scored(objective) or not basis_applies(
+            query.team_color, query.allowed_reinforcements
+        ):
+            raise SnapshotError("snapshot_metadata_mismatch")
+        expected["team_color_basis"] = basis_spec()
     if data["metadata"] != expected:
         raise SnapshotError("snapshot_metadata_mismatch")
-    if deadlines and when >= min(deadlines):
-        raise SnapshotExpired("data_expired")
     return PreparedSnapshot(
         query,
         snapshot.snapshot_id,
         candidates,
         min(deadlines) if deadlines else None,
         objective,
+        team_color,
     )
 
 
 def prepare_snapshot(snapshot, *, when):
-    """모든 유효 후보의 관측/계약/메타를 재검증한다. 원본 저장소를 조회하지 않는다."""
+    """모든 유효 후보의 관측/계약/메타를 재검증한다. 원본 저장소를 조회하지 않는다.
+
+    bytes가 바뀌지 않는 같은 스냅샷 객체는 내용 검증을 한 번만 하고, 시각 조건은
+    호출할 때마다 확인한다. 검증에 실패한 결과는 남기지 않는다.
+    """
     when = _aware(when)
-    try:
-        return _read(snapshot, when)
-    except SnapshotError:
-        raise
-    except (ValueError, TypeError, KeyError, AttributeError) as error:
-        raise SnapshotError("invalid_snapshot") from error
+    if not isinstance(snapshot, RequestSnapshot):
+        raise SnapshotError("invalid_snapshot")
+    prepared = snapshot._verified
+    if prepared is None:
+        try:
+            prepared = _read(snapshot, when)
+        except SnapshotError:
+            raise
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
+            raise SnapshotError("invalid_snapshot") from error
+        object.__setattr__(snapshot, "_verified", prepared)
+    elif when < prepared.query.t0:
+        raise SnapshotError("time_before_snapshot")
+    if prepared.valid_until is not None and when >= prepared.valid_until:
+        raise SnapshotExpired("data_expired")
+    return prepared
 
 
 def validate_squad(snapshot, selection: SquadSelection, *, when):
@@ -403,11 +473,21 @@ def validate_squad(snapshot, selection: SquadSelection, *, when):
                 raw_ovr=candidate.raw_ovr,
                 placement_type=candidate.placement_type,
                 score_units=candidate.score_units,
+                owned=is_owned(prepared.query, pick.spid, pick.reinforce_level),
             )
         )
     total_price = sum(p.price for p in players)
     total_salary = sum(p.salary for p in players)
-    if total_price > prepared.query.price_cap:
+    purchase = sum(0 if p.owned else p.price for p in players)
+    adjustments = prepared.query.adjustments
+    for pin in () if adjustments is None else adjustments.pin:
+        if not any(
+            (p.slot, p.spid, p.reinforce_level)
+            == (pin.slot, pin.spid, pin.reinforce_level)
+            for p in players
+        ):
+            errors.append("pin_missing")
+    if purchase > prepared.query.price_cap:
         errors.append("over_budget")
     if total_salary > prepared.query.salary_cap:
         errors.append("over_salary")
@@ -424,7 +504,16 @@ def validate_squad(snapshot, selection: SquadSelection, *, when):
         total_salary=total_salary,
         total_ovr=total_ovr,
         performance=total_ovr / 2,
-        total_score_units=None
-        if prepared.objective is None
-        else sum(p.score_units for p in ordered),
+        purchase_price=purchase
+        if adjustments is not None and adjustments.owned
+        else None,
+        team_color_ovr=squad_team_color(
+            prepared.query.team_color,
+            [(p.reinforce_level, p.raw_ovr) for p in ordered],
+        )[0]["total_ovr"]
+        if prepared.team_color
+        else None,
+        total_score_units=sum(p.score_units for p in ordered)
+        if _scored(prepared.objective)
+        else None,
     )

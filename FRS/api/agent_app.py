@@ -15,11 +15,15 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, StreamingResponse
 
 from FRS.agent.candidate_graph import CandidateSquadAgent
+from FRS.agent.candidates import prepare_candidates
 from FRS.agent.extraction import ExtractionError
+from FRS.agent.material import load_scope
+from FRS.agent.rule_phrasing import club_names, needs_names
 from FRS.api.agent_cards import (
     CardUnavailable,
     card_detail,
     card_team_color,
+    search_cards,
     season_labels,
 )
 from FRS.api.agent_contract import WEB_CONTRACT_V2
@@ -41,6 +45,7 @@ from FRS.api.agent_runtime import (
     utc_now,
 )
 from FRS.api.log import log_event, log_failure
+from FRS.schema.scope import PRIORITY_CLUBS
 
 
 class RunStopped(RuntimeError):
@@ -121,6 +126,12 @@ class GuardedMaterial:
         self.lease.check()
         return rows
 
+    def load_teams(self, batches, names):
+        self.lease.check()
+        rows = load_scope(self.material, batches, teams=names)
+        self.lease.check()
+        return rows
+
 
 def requested_objective(service, body):
     """v2가 점수 방식을 고른 경우에만 서비스가 고정한 목적을 쓴다. v1은 항상 OVR이다."""
@@ -178,13 +189,19 @@ def log_readiness(service, clock):
             reason=reason,
             settings=names,
         )
-    if service.objective_reason == "policy_mismatch":
+    if service.objective_reason in ("policy_mismatch", "missing_abilities"):
+        detail = (
+            {"abilities": list(service.missing_abilities)}
+            if service.missing_abilities
+            else {}
+        )
         log_event(
             "objective_unavailable",
             level=logging.WARNING,
             app="agent",
             reason=service.objective_reason,
             settings=["AGENT_SCORING_POLICY_PATH", "AGENT_SCORING_POLICY_VERSION"],
+            **detail,
         )
 
 
@@ -210,8 +227,28 @@ def used_model(service, result):
     return result.outcome != "input_issues"
 
 
+def requested_adjustments(body):
+    """v2 요청의 지정. v1 요청에는 항목이 없다."""
+    found = getattr(body, "adjustments", None)
+    return None if found is None else found.to_core()
+
+
+def requested_names(service, body, material):
+    """제외 문장을 읽을 클럽 카드 이름표. v2의 해당 문장에만 자료를 읽는다."""
+    if body.contract_version != WEB_CONTRACT_V2:
+        return None
+    preparation = prepare_candidates(
+        body.message, fixed_salary_cap=service.fixed_salary_cap
+    )
+    if not needs_names(body.message, preparation):
+        return None
+    records = load_scope(material, service.batches, teams=PRIORITY_CLUBS)
+    return club_names(records["cards"], records["team_colors"], service.batches)
+
+
 def execute(service, body, lease, clock, t0):
     objective = requested_objective(service, body)
+    adjustments = requested_adjustments(body)
 
     def guarded_clock():
         lease.check()
@@ -222,9 +259,11 @@ def execute(service, body, lease, clock, t0):
         extractor = None
         if service.quote_extractor is not None:
             extractor = GuardedExtractor(service.quote_extractor, lease)
+        material = GuardedMaterial(service.material, lease)
+        names = requested_names(service, body, material)
         result = CandidateSquadAgent(
             GuardedSelector(service.selector, lease),
-            material=GuardedMaterial(service.material, lease),
+            material=material,
             batches=service.batches,
             clock=guarded_clock,
             fixed_salary_cap=service.fixed_salary_cap,
@@ -234,6 +273,9 @@ def execute(service, body, lease, clock, t0):
             player_data_mode=service.data_mode
             if body.contract_version == WEB_CONTRACT_V2
             else None,
+            adjustments=adjustments,
+            names=names,
+            team_color_basis=body.contract_version == WEB_CONTRACT_V2,
         ).run(body.message, t0=t0)
         lease.check()
         if result.outcome == "free_text_unavailable":
@@ -257,6 +299,8 @@ def execute(service, body, lease, clock, t0):
             contract=body.contract_version,
             objective=objective,
             free_rules=True,
+            adjustments=adjustments,
+            names=names,
         )
     except RunStopped:
         return error_outcome("request_deadline")
@@ -357,14 +401,14 @@ def create_agent_app(
             )
         return JSONResponse(service.objectives())
 
-    def read_card(build):
+    def read_card(build, **scope):
         service = app.state.service
         if service is None:
             return JSONResponse(
                 {"detail": {"code": "agent_unavailable"}}, status_code=503
             )
         try:
-            records = service.material.load(service.batches)
+            records = load_scope(service.material, service.batches, **scope)
             return JSONResponse(build(service, records))
         except CardUnavailable as exc:
             return JSONResponse(
@@ -374,12 +418,23 @@ def create_agent_app(
             log_failure("card_failed", exc, app="agent")
             return JSONResponse({"detail": {"code": "internal_error"}}, status_code=500)
 
+    # /cards/{spid}보다 먼저 등록해야 "search"를 카드 번호로 읽지 않는다.
+    @app.get("/cards/search")
+    async def card_search(club: str, q: str, level: int = 5):
+        return read_card(
+            lambda service, records: search_cards(
+                records, club, q, level, season_labels(service.material), clock()
+            ),
+            teams=(club,),
+        )
+
     @app.get("/cards/{spid}")
     async def card(spid: int, level: int = 5):
         return read_card(
             lambda service, records: card_detail(
                 records, spid, level, season_labels(service.material), clock()
-            )
+            ),
+            spids=(spid,),
         )
 
     @app.get("/cards/{spid}/team-color")
@@ -389,7 +444,8 @@ def create_agent_app(
         return read_card(
             lambda _, records: card_team_color(
                 records, spid, level, club, members8, members11, clock()
-            )
+            ),
+            spids=(spid,),
         )
 
     @app.post("/recommend/squad/stream")
@@ -429,6 +485,13 @@ def create_agent_app(
         record.update(
             request_id=body.request_id, objective=getattr(body, "objective", "ovr")
         )
+        adjustments = requested_adjustments(body)
+        if adjustments is not None:
+            # 카드 ID는 남기지 않고 건수만 남긴다.
+            record["adjustments"] = {
+                name: len(getattr(adjustments, name))
+                for name in ("exclude", "pin", "owned")
+            }
         state = readiness()
         if state["status"] != "ready":
             return reject("agent_unavailable", 503, state["reason"])

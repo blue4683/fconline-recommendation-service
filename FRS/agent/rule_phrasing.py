@@ -31,8 +31,10 @@ from FRS.agent.quote_extraction import (
     needs_free_text,
 )
 from FRS.core.request_normalization import ExtractedConditions, SourceSpan
+from FRS.core.squad_recommend.adjustments import EXCLUDE_LIMIT, Adjustments
 from FRS.core.squad_recommend.player_conditions import PlayerConditions
 from FRS.core.squad_recommend.stat_score import StatScoreObjective
+from FRS.schema.models import TeamColorType
 from FRS.schema.scope import PRIORITY_CLUBS
 
 RULE_ISSUE_PREFIX = "rule"
@@ -113,6 +115,120 @@ _MESSAGES = dict(
 )
 
 
+# 가성비는 화면에서 고르는 방식이라 문장으로는 받지 않는다. v2에만 안내하며,
+# v1 응답에 실리는 규칙 사양(rule_version)에는 넣지 않는다.
+_VALUE_WORD = "가성비"
+VALUE_OBJECTIVE_MESSAGE = (
+    "문장에서는 추천 방식을 고르지 않습니다. '가성비' 표현을 빼고 추천 방식에서 "
+    "가성비를 골라 주세요."
+)
+
+# 선수 제외 문장(선수 조정 계약 §8). 이름표가 필요해 v2에서만 읽으며,
+# v1 규칙 사양(rule_version)에는 넣지 않는다.
+_EXCLUDE_TAIL = r"(?:은|는|을|를)?\s*(?:빼고|빼줘|제외하고|제외)"
+_COMMAND_LEAD = (
+    r"(?:은|는|을|를|이|가|도)?\s*(?:[0-9]+\s*강(?:은|는|을|를|으로)?\s*)?(?:꼭\s*)?"
+)
+_PIN_TAIL = rf"{_COMMAND_LEAD}(?:넣어\s*(?:줘|주세요)?|고정(?:해\s*줘)?)"
+_OWNED_TAIL = rf"{_COMMAND_LEAD}(?:있어|있음|있는데|있고|보유(?:\s*중)?)"
+_PLAYER_COMMAND = re.compile(r"빼|제외|넣어|고정|있|보유")
+_NAME_SPLIT = re.compile(r"[\s.]+")
+_EXCLUDE_MESSAGES = dict(
+    ambiguous_player=(
+        "'{name}'에 해당하는 선수가 여러 명입니다: {candidates}. 전체 이름을 적어 주세요."
+    ),
+    pin_button="문장으로는 선수를 고정하지 않습니다. 선수 지정의 '고정'을 눌러 주세요.",
+    owned_button=(
+        "문장으로는 보유 선수를 지정하지 않습니다. 선수 지정의 '보유'를 눌러 주세요."
+    ),
+    too_many_exclusions=f"제외는 {EXCLUDE_LIMIT}건까지 지정할 수 있습니다.",
+)
+
+
+def exclude_phrasing_spec():
+    spec = dict(
+        version=1,
+        tails=dict(exclude=_EXCLUDE_TAIL, pin=_PIN_TAIL, owned=_OWNED_TAIL),
+        names="full_name_or_one_token_of_requested_club_matching_one_person",
+        messages=_EXCLUDE_MESSAGES,
+    )
+    return {**spec, "phrasing_version": hashlib.sha256(canonical(spec)).hexdigest()}
+
+
+def needs_names(original, preparation):
+    """이름표를 읽어야 하는 문장인지. 아니면 자료에 접근하지 않는다."""
+    return needs_free_text(preparation) and bool(_PLAYER_COMMAND.search(original))
+
+
+def club_names(cards, team_colors, batches):
+    """클럽별 (인물 ID, 이름). 지정 검사와 같은 배치·소속 행을 읽는다."""
+    members = {}
+    for row in team_colors:
+        if row.batch_id == batches.team_color and row.type == TeamColorType.CLUB:
+            members.setdefault(row.spid, set()).add(row.name)
+    found = {club: set() for club in PRIORITY_CLUBS}
+    for card in cards:
+        if card.batch_id == batches.player_card:
+            for club in members.get(card.spid, ()):
+                if club in found:
+                    found[club].add((card.person_id, card.name))
+    return {club: tuple(sorted(rows)) for club, rows in found.items()}
+
+
+def _merged(adjustments, person_ids):
+    """문장의 인물 제외를 요청 지정에 합친다. 상한을 넘으면 None이다."""
+    if not person_ids:
+        return adjustments
+    base = adjustments or Adjustments()
+    items = [item.model_dump() for item in base.exclude]
+    for person_id in person_ids:
+        item = dict(scope="person", id=person_id)
+        if item not in items:
+            items.append(item)
+    if len(items) > EXCLUDE_LIMIT:
+        return None
+    return Adjustments(exclude=items, pin=base.pin, owned=base.owned)
+
+
+def _player_commands(original, rows):
+    """이름이 앞에 붙은 제외·고정·보유 표현을 찾는다. (제외 구간, 제외 인물, 문제)"""
+    keys, full = {}, {}
+    for person_id, name in rows:
+        squashed = " ".join(name.split())
+        full[person_id] = squashed
+        for key in {squashed, *(t for t in _NAME_SPLIT.split(name) if len(t) > 1)}:
+            keys.setdefault(key, set()).add(person_id)
+    if not keys:
+        return [], (), []
+    name = "|".join(
+        r"\s+".join(map(re.escape, key.split(" ")))
+        for key in sorted(keys, key=len, reverse=True)
+    )
+    spans, excluded, issues = [], [], []
+    for kind, tail in (
+        ("exclude", _EXCLUDE_TAIL),
+        ("pin_button", _PIN_TAIL),
+        ("owned_button", _OWNED_TAIL),
+    ):
+        pattern = re.compile(rf"{_START}(?P<name>{name}){tail}{_END}")
+        for match in pattern.finditer(original):
+            if kind != "exclude":
+                issues.append((kind, _EXCLUDE_MESSAGES[kind]))
+                continue
+            spoken = " ".join(match["name"].split())
+            people = keys[spoken]
+            spans.append(match.span())
+            if len(people) == 1:
+                excluded.extend(people)
+                continue
+            candidates = ", ".join(sorted(full[p] for p in people))
+            message = _EXCLUDE_MESSAGES["ambiguous_player"].format(
+                name=spoken, candidates=candidates
+            )
+            issues.append(("ambiguous_player", message))
+    return spans, tuple(dict.fromkeys(excluded)), list(dict.fromkeys(issues))
+
+
 @dataclass(frozen=True)
 class RuleReading:
     request: str
@@ -122,13 +238,15 @@ class RuleReading:
     player_issues: tuple[PreparationIssue, ...]
     leftovers: tuple[tuple[int, int], ...]
     mentions_player: bool
+    excluded: tuple[int, ...] = ()
+    command_issues: tuple[PreparationIssue, ...] = ()
 
     @property
     def readable(self):
         return (
             not self.player_issues
             and not self.leftovers
-            and (self.values > 0 or self.player is not None)
+            and (self.values > 0 or self.player is not None or bool(self.excluded))
         )
 
 
@@ -141,6 +259,7 @@ class RuleDecision:
     request: str = ""
     evidence: ExtractedConditions | None = None
     player: PlayerConditions | None = None
+    adjustments: Adjustments | None = None  # 문장의 제외를 합친 지정
 
 
 def _meaning(field, text):
@@ -157,7 +276,8 @@ def _issue(code, field, message=None):
     return PreparationIssue(code=code, field=field, message=message or _MESSAGES[code])
 
 
-def read_rules(original: str) -> RuleReading:
+def read_rules(original: str, names=None) -> RuleReading:
+    """names는 club_names의 결과이며 없으면 선수 이름 표현을 읽지 않는다."""
     masked, located = original, []
 
     def claim(field, start, end, quote_start=None):
@@ -205,6 +325,15 @@ def read_rules(original: str) -> RuleReading:
     for match in list(_CLUB.finditer(masked)):
         claim("team_color", match.start(), match.end())
 
+    clubs = {_CLUBS[text] for _, field, text in located if field == "team_color"}
+    excluded, commands = (), []
+    # 클럽이 하나로 정해져야 그 클럽 카드의 이름으로 읽는다.
+    if names is not None and len(clubs) == 1:
+        spans, excluded, commands = _player_commands(original, names[clubs.pop()])
+        for start, end in spans:
+            mentions = True
+            claim("player", start, end)
+
     located.sort()
     spans = leftover_spans(
         original,
@@ -219,7 +348,8 @@ def read_rules(original: str) -> RuleReading:
     meanings = [_meaning(field, quote) for field, quote, _ in values]
     evidence = {field: [] for field in FIELDS}
     request = original
-    if any(text != quote for text, (_, quote, _) in zip(meanings, values)):
+    # 제외 표현이 남은 원문은 정규화가 읽지 못하므로 조건만 다시 적는다.
+    if excluded or any(text != quote for text, (_, quote, _) in zip(meanings, values)):
         request, position = ", ".join(meanings), 0
         for (field, _quote, _start), text in zip(values, meanings, strict=True):
             end = position + len(text)
@@ -241,6 +371,8 @@ def read_rules(original: str) -> RuleReading:
         tuple(issues),
         tuple(spans),
         mentions,
+        excluded,
+        tuple(_issue(code, "adjustments", message) for code, message in commands),
     )
 
 
@@ -289,7 +421,15 @@ def _still_unread(issue, leftovers):
     )
 
 
-def decide(original, preparation, *, data_mode, objective=None):
+def decide(
+    original,
+    preparation,
+    *,
+    data_mode,
+    objective=None,
+    names=None,
+    adjustments=None,
+):
     """정형 경로가 읽지 못한 문장에만 적용한다. 그 밖은 None이다.
 
     data_mode는 선수 조건을 받는 요청(web-agent.v2)의 자료 모드이며, 받지 않는
@@ -297,9 +437,23 @@ def decide(original, preparation, *, data_mode, objective=None):
     """
     if not needs_free_text(preparation):
         return None
-    reading = read_rules(original)
+    reading = read_rules(original, names if data_mode is not None else None)
+    if reading.command_issues:
+        return RuleDecision(
+            "ask",
+            tuple((RULE_ISSUE_PREFIX, issue) for issue in reading.command_issues),
+        )
+    if data_mode is not None and any(
+        _VALUE_WORD in original[first:last] for first, last in reading.leftovers
+    ):
+        issue = _issue("value_objective", "original", VALUE_OBJECTIVE_MESSAGE)
+        return RuleDecision("ask", ((RULE_ISSUE_PREFIX, issue),))
     if reading.readable:
         issues = _gate(reading.player, data_mode, objective)
+        merged = _merged(adjustments, reading.excluded)
+        if reading.excluded and merged is None:
+            message = _EXCLUDE_MESSAGES["too_many_exclusions"]
+            issues.append(_issue("too_many_exclusions", "adjustments", message))
         if issues:
             return RuleDecision(
                 "ask", tuple((RULE_ISSUE_PREFIX, issue) for issue in issues)
@@ -309,6 +463,7 @@ def decide(original, preparation, *, data_mode, objective=None):
             request=reading.request,
             evidence=reading.evidence,
             player=reading.player,
+            adjustments=merged,
         )
     if reading.mentions_player:
         found = [*reading.player_issues, *_leftover_issues(original, reading)]

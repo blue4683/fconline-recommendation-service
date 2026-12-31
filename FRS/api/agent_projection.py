@@ -17,12 +17,16 @@ from FRS.agent.candidates import (
 )
 from FRS.agent.graph import agent_spec
 from FRS.agent.presentation import (
+    adjustments_presentation_spec,
+    missing_data_presentation_spec,
     multi_factor_presentation_spec,
+    ovr_value_presentation_spec,
     player_presentation_spec,
     present_agent_result,
     presentation_spec,
     stat_score_policy,
     stat_score_presentation_spec,
+    team_color_presentation_spec,
 )
 from FRS.agent.quote_extraction import (
     MODEL_ISSUE_PREFIX,
@@ -31,17 +35,27 @@ from FRS.agent.quote_extraction import (
     needs_free_text,
     quote_spec,
 )
-from FRS.agent.rule_phrasing import decide
+from FRS.agent.rule_phrasing import (
+    VALUE_OBJECTIVE_MESSAGE,
+    decide,
+    exclude_phrasing_spec,
+)
 from FRS.api.agent_contract import WEB_CONTRACT, WEB_CONTRACT_V2, WebFinal, WebFinalV2
 from FRS.core.request_normalization import (
     SupportedConditions,
     conditions_spec,
     normalize_conditions,
 )
-from FRS.core.squad_recommend.objective import GK_PRIORITY, MultiFactorObjective
+from FRS.core.squad_recommend.adjustments import adjustments_spec
+from FRS.core.squad_recommend.objective import (
+    GK_PRIORITY,
+    OVR_VALUE,
+    MultiFactorObjective,
+    OvrValueObjective,
+)
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
-from FRS.core.team_color import rules_version, squad_team_color
+from FRS.core.team_color import basis_applies, rules_version, squad_team_color
 
 ERROR_MESSAGES = {
     "selection_provider_error": "조건 추출 모델을 사용할 수 없습니다. 잠시 후 새 요청을 보내 주세요.",
@@ -99,6 +113,11 @@ _RULE_KINDS = {
     "player_conditions_unsupported": "unsupported",
     "weak_foot_synthetic": "unsupported",
     "focus_requires_stat_score": "unsupported",
+    "value_objective": "unsupported",
+    "ambiguous_player": "ambiguous",
+    "pin_button": "unsupported",
+    "owned_button": "unsupported",
+    "too_many_exclusions": "invalid",
 }
 _QUOTE_KINDS = {
     "quote_not_found": "invalid",
@@ -133,13 +152,26 @@ def projection_v2_spec():
         base=projection_spec()["projection_version"],
         web_contract=WEB_CONTRACT_V2,
         output=WebFinalV2.model_json_schema(),
-        objectives=["ovr", GK_PRIORITY, STAT_SCORE],
+        objectives=["ovr", GK_PRIORITY, STAT_SCORE, OVR_VALUE],
+        ovr_value_presentation=ovr_value_presentation_spec()["presentation_version"],
+        value_objective_guide=VALUE_OBJECTIVE_MESSAGE,
+        exclude_phrasing=exclude_phrasing_spec()["phrasing_version"],
+        adjustments=adjustments_spec(),
+        adjustments_presentation=adjustments_presentation_spec(
+            presentation_spec()["presentation_version"]
+        )["presentation_version"],
         multi_factor_presentation=multi_factor_presentation_spec()[
             "presentation_version"
         ],
         stat_score_presentation=stat_score_presentation_spec()["presentation_version"],
+        missing_data_presentation=missing_data_presentation_spec()[
+            "presentation_version"
+        ],
         objective_source="service_pinned_policy_cross_checked_with_snapshot",
         team_color_rules=rules_version(),
+        team_color_objective=team_color_presentation_spec(
+            presentation_spec()["presentation_version"]
+        )["presentation_version"],
         player_presentation=player_presentation_spec()["presentation_version"],
         rule_kinds=dict(_RULE_KINDS),
         expiry="data_expired_drops_squad_and_stage_summary",
@@ -151,6 +183,7 @@ _OBJECTIVE_IDS = {
     type(None): "ovr",
     MultiFactorObjective: GK_PRIORITY,
     StatScoreObjective: STAT_SCORE,
+    OvrValueObjective: OVR_VALUE,
 }
 _FINAL = {WEB_CONTRACT: WebFinal, WEB_CONTRACT_V2: WebFinalV2}
 
@@ -205,6 +238,7 @@ class WebOutcome:
                 body.update(status="data_expired", squad=None, answer=EXPIRED)
                 if self.contract == WEB_CONTRACT_V2:
                     body["objective"]["stages"] = []
+                    body["objective"].pop("value", None)
                 return canonical(final.model_validate(body).model_dump(mode="json"))
         elif body["status"] in ("optimal", "feasible"):
             raise ValueError("성공 결과의 원래 스냅샷이 없습니다.")
@@ -232,6 +266,8 @@ def project_result(
     contract=WEB_CONTRACT,
     objective=None,
     free_rules=False,
+    adjustments=None,
+    names=None,
 ):
     """복구/모델 호출 없이 원문-준비-도메인 결과의 결합을 검사한다.
 
@@ -241,7 +277,8 @@ def project_result(
         if data_mode not in DATA_MODES:
             raise ValueError("명시한 자료 모드가 필요합니다.")
         if contract not in _FINAL or (
-            contract == WEB_CONTRACT and objective is not None
+            contract == WEB_CONTRACT
+            and (objective is not None or adjustments is not None)
         ):
             raise ValueError("요청 계약과 방식이 일치하지 않습니다.")
         if type(objective) not in _OBJECTIVE_IDS:
@@ -257,6 +294,8 @@ def project_result(
             contract=contract,
             objective=objective,
             free_rules=free_rules,
+            adjustments=adjustments,
+            names=names,
         )
     except (ValueError, TypeError, KeyError, ValidationError):
         return error_outcome()
@@ -288,7 +327,7 @@ def _final(body, snapshot, *, contract, objective, presented=None):
             version=objective.policy.version,
             status=objective.policy.status,
         )
-    if policy is None and pinned is not None:
+    if objective_id == "ovr" and pinned is not None:
         raise ValueError("OVR 요청에 점수 방식 결과가 섞였습니다.")
     # 스냅샷에 고정된 정책이 서비스 정책과 다르면 결과를 쓰지 않는다.
     if pinned is not None and (pinned["id"], pinned["policy"]) != (
@@ -306,6 +345,10 @@ def _final(body, snapshot, *, contract, objective, presented=None):
         policy=policy,
         stages=[] if pinned is None else pinned["stages"],
     )
+    if pinned is not None and "value" in pinned:
+        body["objective"]["value"] = pinned["value"]
+    if (presented or {}).get("ovr_basis"):
+        body["objective"]["ovr_basis"] = presented["ovr_basis"]
     squad = body["squad"]
     if squad is not None:
         for row in squad["rows"]:
@@ -342,6 +385,8 @@ def _project(
     contract,
     objective,
     free_rules,
+    adjustments,
+    names,
 ):
     if (
         type(result) is not CandidateRunResult
@@ -409,6 +454,8 @@ def _project(
             preparation,
             data_mode=data_mode if contract == WEB_CONTRACT_V2 else None,
             objective=objective,
+            names=names,
+            adjustments=adjustments,
         )
         if free_rules
         else None
@@ -495,10 +542,45 @@ def _project(
     ):
         raise ValueError("요청의 전체 출현 근거가 일치하지 않습니다.")
     player = decision.player if ruled else None
+    if ruled:
+        adjustments = decision.adjustments
     if agent.build is not None and agent.build.snapshot is not None:
         expected = None if player is None else player.model_dump(mode="json")
         if agent.build.snapshot.to_dict()["query"].get("player") != expected:
             raise ValueError("원문의 선수 조건과 스냅샷이 다릅니다.")
+        # 지정은 원문에 없으므로 요청 값과 직접 대조한다.
+        applied = None if adjustments is None else adjustments.model_dump(mode="json")
+        if agent.build.snapshot.to_dict()["query"].get("adjustments") != applied:
+            raise ValueError("요청의 지정과 스냅샷이 다릅니다.")
+        contents = agent.build.snapshot.to_dict()
+        expected = (
+            contract == WEB_CONTRACT_V2
+            and type(objective) in (type(None), OvrValueObjective)
+            and basis_applies(
+                contents["query"]["team_color"],
+                contents["query"]["allowed_reinforcements"],
+            )
+        )
+        if ("team_color_basis" in contents["metadata"]) != expected:
+            raise ValueError("팀컬러 기준과 요청이 다릅니다.")
+    if agent.build is not None and agent.build.adjustment_issues:
+        if (
+            adjustments is None
+            or agent.build.snapshot is not None
+            or agent.build.engine is not None
+        ):
+            raise ValueError("지정 문제의 실행 상태가 일치하지 않습니다.")
+        issues = [
+            dict(
+                field="adjustments",
+                kind="invalid",
+                code=code,
+                message=message,
+                occurrence=None,
+            )
+            for code, message in agent.build.adjustment_issues
+        ]
+        return _clarification(issues, versions)
     presented = present_agent_result(
         agent,
         clock=clock,

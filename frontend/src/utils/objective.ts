@@ -20,6 +20,7 @@ export const OBJECTIVE_COPY: Record<
     totalName: '능력치 점수 합',
     policyName: '점수 사양',
   },
+  ovr_value: { name: '가성비', short: '가성비', scoreName: '', totalName: '', policyName: '' },
 };
 
 /** 배치 유형 표시. 모르는 값은 서버 문자열을 그대로 보인다. */

@@ -11,6 +11,7 @@ import {
 import {
   CONTRACT_VERSION_V2,
   parseEnvelopeV2,
+  type Adjustments,
   type FinalResultV2,
   type ObjectiveId,
   type StreamRequestV2,
@@ -46,8 +47,15 @@ export function buildRequest(message: string, requestId: string = newRequestId()
 }
 
 /** v2 요청. 방식은 사용자가 화면에서 고른 값이며 원문에서 추론하지 않는다. */
-export function buildRequestV2(message: string, objective: ObjectiveId, requestId: string = newRequestId()): StreamRequestV2 {
-  return { contract_version: CONTRACT_VERSION_V2, request_id: requestId, message, objective };
+export function buildRequestV2(
+  message: string,
+  objective: ObjectiveId,
+  requestId: string = newRequestId(),
+  adjustments?: Adjustments,
+): StreamRequestV2 {
+  const request: StreamRequestV2 = { contract_version: CONTRACT_VERSION_V2, request_id: requestId, message, objective };
+  // 지정이 없으면 항목 자체를 싣지 않아 기존 요청과 같다.
+  return adjustments ? { ...request, adjustments } : request;
 }
 
 /**

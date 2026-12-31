@@ -98,6 +98,9 @@ class CandidateSquadAgent:
         quote_extractor: QuoteExtractor | None = None,
         free_rules: bool = False,
         player_data_mode: str | None = None,
+        adjustments=None,
+        names=None,
+        team_color_basis: bool = False,
     ):
         if quote_extractor is not None and not callable(
             getattr(quote_extractor, "extract_quotes", None)
@@ -106,6 +109,9 @@ class CandidateSquadAgent:
         self._quote_extractor = quote_extractor
         self._free_rules = free_rules
         self._player_data_mode = player_data_mode
+        self._adjustments = adjustments
+        self._names = names
+        self._team_color_basis = team_color_basis
         if not callable(getattr(selector, "select", None)):
             raise TypeError("후보 ID selector를 명시해야 합니다.")
         self._selector, self._material = selector, material
@@ -130,6 +136,8 @@ class CandidateSquadAgent:
                 preparation,
                 data_mode=self._player_data_mode,
                 objective=self._objective,
+                names=self._names,
+                adjustments=self._adjustments,
             )
             if self._free_rules
             else None
@@ -137,7 +145,11 @@ class CandidateSquadAgent:
         if decision is not None:
             if decision.kind == "run":
                 result = self._graph(
-                    decision.request, decision.evidence, t0, decision.player
+                    decision.request,
+                    decision.evidence,
+                    t0,
+                    decision.player,
+                    decision.adjustments,
                 )
                 return CandidateRunResult(
                     version,
@@ -183,7 +195,7 @@ class CandidateSquadAgent:
             )
         # 선택이 전체 후보를 덮었음을 확인한 뒤 줄임 표현만 정식 표기로 바꾼다.
         request, extracted = canonical_request(preparation.registry)
-        result = self._graph(request, extracted, t0)
+        result = self._graph(request, extracted, t0, None, self._adjustments)
         return CandidateRunResult(
             version,
             "agent_result",
@@ -212,7 +224,9 @@ class CandidateSquadAgent:
                 stages=("prepare", "quote", "validate"),
                 quoted=raw,
             )
-        result = self._graph(decoded.request, decoded.evidence, t0)
+        result = self._graph(
+            decoded.request, decoded.evidence, t0, None, self._adjustments
+        )
         return CandidateRunResult(
             version,
             "agent_result",
@@ -222,7 +236,7 @@ class CandidateSquadAgent:
             quoted=raw,
         )
 
-    def _graph(self, request, extracted, t0, player=None):
+    def _graph(self, request, extracted, t0, player, adjustments):
         graph = SquadAgent(
             AgentDependencies(
                 _FixedExtractor(request, extracted),
@@ -232,6 +246,8 @@ class CandidateSquadAgent:
                 self._fixed_salary_cap,
                 self._objective,
                 player,
+                adjustments,
+                self._team_color_basis,
             )
         )
         return graph.run(request, t0=t0)

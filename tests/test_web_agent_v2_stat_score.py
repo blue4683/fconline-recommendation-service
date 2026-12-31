@@ -95,7 +95,7 @@ def test_observed_listing_offers_stat_score_without_policy_files(
     processed, objective_settings
 ):
     items = listing(make_service(processed, objective_settings))
-    assert list(items) == ["ovr", GK_PRIORITY, STAT]
+    assert list(items) == ["ovr", GK_PRIORITY, STAT, "ovr_value"]
     assert items[STAT] == dict(
         id=STAT, available=True, reason=None, policy=STAT_POLICY, parameters=None
     )
@@ -120,7 +120,7 @@ def test_unready_server_marks_every_objective():
     items = objectives_listing(None, "agent_unavailable")["objectives"]
     assert [(i["available"], i["reason"], i["policy"]) for i in items] == [
         (False, "agent_unavailable", None)
-    ] * 3
+    ] * 4
 
 
 def test_stat_score_final_keeps_engine_scores_and_off_position(service):
@@ -276,4 +276,6 @@ def test_stat_score_is_not_selected_from_the_request_text(service):
         side_effect=lambda registry: json.dumps(selection(registry))
     )
     shown = final(post(service, body("ovr", message=SOURCE)))
-    assert shown["objective"] == dict(id="ovr", policy=None, stages=[])
+    assert shown["objective"] == dict(
+        id="ovr", policy=None, stages=[], ovr_basis="team_color"
+    )

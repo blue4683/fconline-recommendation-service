@@ -18,6 +18,15 @@ from pydantic import (
 
 from FRS.core.request_normalization import SupportedConditions
 from FRS.core.request_normalization.conditions import GAME_REQUIRED_FIELDS
+from FRS.core.squad_recommend.adjustments import (
+    EXCLUDE_LIMIT,
+    OWNED_LIMIT,
+    PIN_LIMIT,
+    Adjustments,
+    ExcludeItem,
+    OwnedItem,
+    PinItem,
+)
 from FRS.core.squad_recommend.player_conditions import GROUP_SLOTS
 from FRS.schema.models import Position
 from FRS.schema.scope import FORMATION_SLOTS, PRIORITY_CLUBS
@@ -76,15 +85,68 @@ class WebFocus(WireModel):
     group: Literal["attackers", "attackers_and_second_line"]
 
 
+class WebExcludeItem(WireModel):
+    scope: Literal["person", "card"]
+    id: Identifier
+
+
+class WebOwnedItem(WireModel):
+    spid: Identifier
+    reinforce_level: Grade
+
+
+class WebPinItem(WebOwnedItem):
+    slot: Text
+
+
+class WebAdjustments(WireModel):
+    """요청과 응답이 함께 쓰는 지정. 빈 목록은 싣지 않는다."""
+
+    exclude: Annotated[list[WebExcludeItem], Field(max_length=EXCLUDE_LIMIT)] = []
+    pin: Annotated[list[WebPinItem], Field(max_length=PIN_LIMIT)] = []
+    owned: Annotated[list[WebOwnedItem], Field(max_length=OWNED_LIMIT)] = []
+
+    @model_validator(mode="after")
+    def distinct(self):
+        self.to_core()
+        return self
+
+    @model_serializer(mode="wrap")
+    def omit_empty(self, handler):
+        return {key: value for key, value in handler(self).items() if value}
+
+    def to_core(self):
+        """식별자를 정수로 바꾼다. 지정이 하나도 없으면 None이다."""
+        found = Adjustments(
+            exclude=tuple(
+                ExcludeItem(scope=item.scope, id=int(item.id)) for item in self.exclude
+            ),
+            pin=tuple(
+                PinItem(
+                    slot=item.slot,
+                    spid=int(item.spid),
+                    reinforce_level=item.reinforce_level,
+                )
+                for item in self.pin
+            ),
+            owned=tuple(
+                OwnedItem(spid=int(item.spid), reinforce_level=item.reinforce_level)
+                for item in self.owned
+            ),
+        )
+        return None if found.empty else found
+
+
 class WebConditionsV2(WebConditions):
     player_rules: Annotated[list[WebPlayerRule], Field(min_length=1, max_length=1)] | (
         None
     ) = None
     focus: WebFocus | None = None
+    adjustments: WebAdjustments | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent(self, handler):
-        return _without_absent(handler(self), ("player_rules", "focus"))
+        return _without_absent(handler(self), ("player_rules", "focus", "adjustments"))
 
 
 class WebIssue(WireModel):
@@ -218,7 +280,9 @@ class WebFinal(WireModel):
 
 # web-agent.v2: 요청마다 고른 추천 방식과 다요소 점수를 더한다. v1 모델은 바꾸지 않는다.
 WEB_CONTRACT_V2 = "web-agent.v2"
-Objective = Literal["ovr", "gk_priority_multi_factor", "stat_score"]
+Objective = Literal["ovr", "gk_priority_multi_factor", "stat_score", "ovr_value"]
+# 점수 정책으로 고르는 방식. 나머지는 OVR만 쓴다.
+SCORED_OBJECTIVES = ("gk_priority_multi_factor", "stat_score")
 # 방식별 (선수당, 11명 합) 점수 상한. 웹과 같은 값이며 넘으면 자르지 않고 거부한다.
 SCORE_LIMITS = {
     "gk_priority_multi_factor": (10000, 110000),
@@ -272,10 +336,13 @@ class WebRowV2(WebRow):
     team_color_ovr: Annotated[int, Field(ge=0, le=240)] | None = None
     # 약발 조건이 있는 응답만 싣는다. 관측이 없으면 null이므로 생략과 구분한다.
     weak_foot: Annotated[int, Field(ge=1, le=5)] | None = None
+    owned: Literal[True] | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent(self, handler):
-        data = _without_absent(handler(self), ("team_color_bonus", "team_color_ovr"))
+        data = _without_absent(
+            handler(self), ("team_color_bonus", "team_color_ovr", "owned")
+        )
         if "weak_foot" not in self.model_fields_set:
             data.pop("weak_foot", None)
         return data
@@ -296,10 +363,13 @@ class WebSquadV2(WebSquad):
     total_score_units: Annotated[int, Field(ge=0, le=223300)] | None
     total_score: ScoreText | None
     team_color: WebTeamColor | None = None
+    purchase_price: (
+        Annotated[str, Field(max_length=36, pattern=r"^(0|[1-9][0-9]*)$")] | None
+    ) = None
 
     @model_serializer(mode="wrap")
     def omit_absent(self, handler):
-        return _without_absent(handler(self), ("team_color",))
+        return _without_absent(handler(self), ("team_color", "purchase_price"))
 
     @model_validator(mode="after")
     def team_color_sums(self):
@@ -363,16 +433,33 @@ class WebStage(WireModel):
     value: Annotated[int, Field(ge=0, le=110000)] | None
 
 
+class WebValue(WireModel):
+    # 팀컬러를 적용한 합이면 11명 × 240까지다.
+    max_ovr: Annotated[int, Field(ge=0, le=2640)]
+    concession: Literal[3]
+
+
 class WebObjective(WireModel):
     id: Objective
     policy: WebPolicy | None
     stages: list[WebStage]
+    value: WebValue | None = None
+    ovr_basis: Literal["team_color"] | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent(self, handler):
+        return _without_absent(handler(self), ("value", "ovr_basis"))
 
     @model_validator(mode="after")
     def by_objective(self):
-        if self.id == "ovr" and (self.policy is not None or self.stages):
+        scored = self.id in SCORED_OBJECTIVES
+        if not scored and (self.policy is not None or self.stages):
             raise ValueError("OVR 방식에는 정책·단계가 없어야 합니다.")
-        if self.id != "ovr" and self.policy is None:
+        if scored and self.ovr_basis is not None:
+            raise ValueError("팀컬러 기준은 OVR 방식에만 있습니다.")
+        if self.id != "ovr_value" and self.value is not None:
+            raise ValueError("가성비가 아닌 방식에 OVR 양보 요약이 있습니다.")
+        if scored and self.policy is None:
             raise ValueError("점수 방식에는 정책 출처가 필요합니다.")
         if self.id == "stat_score" and self.stages:
             raise ValueError("능력치 점수 방식에는 단계가 없어야 합니다.")
@@ -389,14 +476,22 @@ class WebFinalV2(WebFinal):
         if self.versions.get("web_contract") != WEB_CONTRACT_V2:
             raise ValueError("웹 버전이 일치하지 않습니다.")
         # v1 검사를 v2 버전 표시로 그대로 재사용한다.
+        conditions = (
+            None
+            if self.conditions is None
+            else self.conditions.model_dump(
+                mode="json", exclude={"player_rules", "focus", "adjustments"}
+            )
+        )
+        if self.squad is not None and self.squad.purchase_price is not None:
+            # 보유가 있으면 예산은 구매 비용으로 본다. v1 검사에는 합계를 허용한다.
+            conditions["price_cap"] = str(
+                max(int(conditions["price_cap"]), int(self.squad.total_price))
+            )
         WebFinal.model_validate(
             {
                 **self.model_dump(mode="json", exclude={"objective"}),
-                "conditions": None
-                if self.conditions is None
-                else self.conditions.model_dump(
-                    mode="json", exclude={"player_rules", "focus"}
-                ),
+                "conditions": conditions,
                 "squad": None
                 if self.squad is None
                 else self.squad.model_dump(
@@ -407,6 +502,7 @@ class WebFinalV2(WebFinal):
                         "total_score_units": True,
                         "total_score": True,
                         "team_color": True,
+                        "purchase_price": True,
                         "rows": {
                             "__all__": {
                                 "score_units",
@@ -414,6 +510,7 @@ class WebFinalV2(WebFinal):
                                 "team_color_bonus",
                                 "team_color_ovr",
                                 "weak_foot",
+                                "owned",
                             }
                         },
                     },
@@ -428,8 +525,19 @@ class WebFinalV2(WebFinal):
         ):
             raise ValueError("팀컬러 클럽이 요청과 다릅니다.")
         self._player_conditions()
+        self._adjusted()
         success = self.status in ("optimal", "feasible")
-        scored = self.objective.id != "ovr"
+        scored = self.objective.id in SCORED_OBJECTIVES
+        value = self.objective.value
+        basis = self.objective.ovr_basis
+        if basis and self.squad is not None and self.squad.team_color is None:
+            raise ValueError("팀컬러 기준 결과에 팀컬러 합계가 없습니다.")
+        if self.objective.id == "ovr_value" and (value is not None) != success:
+            raise ValueError("가성비 성공 결과에만 OVR 양보 요약이 있어야 합니다.")
+        if value is not None and self.squad is not None:
+            reached = self.squad.team_color.total_ovr if basis else self.squad.total_ovr
+            if not value.max_ovr - value.concession <= reached <= value.max_ovr:
+                raise ValueError("OVR 합이 양보 폭을 벗어났습니다.")
         multi_factor = self.objective.id == "gk_priority_multi_factor"
         if self.squad is not None and scored != (
             self.squad.total_score_units is not None
@@ -457,6 +565,40 @@ class WebFinalV2(WebFinal):
             # 웹 파서와 같게 세 단계를 엔진 순서대로 한 번씩만 받는다.
             raise ValueError("다요소 성공 결과에는 세 단계 요약이 순서대로 필요합니다.")
         return self
+
+    def _adjusted(self):
+        """지정과 결과 행, 보유 표시, 구매 비용을 대조한다."""
+        if self.squad is None:
+            return
+        adjustments = self.conditions.adjustments
+        found = None if adjustments is None else adjustments.to_core()
+        rows = self.squad.rows
+        owned = found is not None and bool(found.owned)
+        for row in rows:
+            if found is not None and found.excluded(
+                spid=int(row.spid), person_id=int(row.person_id)
+            ):
+                raise ValueError("제외한 선수가 있습니다.")
+            is_owned = found is not None and found.is_owned(
+                int(row.spid), row.reinforce_level
+            )
+            if (row.owned is True) != is_owned:
+                raise ValueError("보유 표시가 지정과 다릅니다.")
+        for pin in () if found is None else found.pin:
+            if not any(
+                (row.slot, int(row.spid), row.reinforce_level)
+                == (pin.slot, pin.spid, pin.reinforce_level)
+                for row in rows
+            ):
+                raise ValueError("고정한 선수가 그 자리에 없습니다.")
+        if (self.squad.purchase_price is not None) != owned:
+            raise ValueError("구매 비용은 보유 지정이 있을 때만 싣습니다.")
+        if owned:
+            paid = sum(int(row.price) for row in rows if not row.owned)
+            if paid != int(self.squad.purchase_price) or paid > int(
+                self.conditions.price_cap
+            ):
+                raise ValueError("구매 비용이 일치하지 않습니다.")
 
     def _player_conditions(self):
         conditions = self.conditions

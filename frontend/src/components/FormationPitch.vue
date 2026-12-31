@@ -12,6 +12,7 @@ const props = defineProps<{
   showScore?: boolean;
   teamColor?: boolean;
   emptyMode?: boolean;
+  pinnedSlots?: readonly string[];
   cardSeasons?: Readonly<Record<string, string | null>>;
 }>();
 
@@ -132,6 +133,9 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
             <span class="card-body">
               <span v-if="seasonLabel(row)" class="season-tag mono" data-testid="pitch-season">{{ seasonLabel(row) }}</span>
               <span class="name" :title="row.name">{{ row.name }}</span>
+              <span v-if="pinnedSlots?.includes(row.slot) || ('owned' in row && row.owned)" class="off-tag" data-testid="pitch-mark">{{
+                [pinnedSlots?.includes(row.slot) ? '고정' : '', 'owned' in row && row.owned ? '보유' : ''].filter(Boolean).join('·')
+              }}</span>
               <span v-if="rowScore(row)" class="sub-score mono">{{ rowScore(row) }}점</span>
               <span v-if="row.placement_type === 'off_position'" class="off-tag" data-testid="pitch-off-position">{{ placementLabel(row.placement_type) }}</span>
             </span>

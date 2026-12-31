@@ -161,6 +161,26 @@ class ScoringPolicy(Frozen):
                 raise ValueError("신체 항목을 제외하면 활성 가중치가 없습니다.")
         return self
 
+    def required_stats(self):
+        """자리가 실제로 쓰는 프로필의 가중치 양수 그룹이 읽는 능력치."""
+        roles = {slot.profile_id for slot in self.slots}
+        groups = {
+            weight.name
+            for role in self.profiles
+            if role.name in roles
+            for weight in role.weights
+            if weight.weight
+        }
+        return tuple(
+            sorted(
+                stat.name
+                for group in self.groups
+                if group.name in groups
+                for stat in group.stats
+                if stat.weight
+            )
+        )
+
     def spec(self):
         """정책 내용과 계산 의미를 함께 해시하며 의미 없는 행 순서는 정규화한다."""
         spec = self.model_dump(mode="json")

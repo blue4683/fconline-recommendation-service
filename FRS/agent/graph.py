@@ -11,6 +11,7 @@ from langsmith import tracing_context
 
 from FRS.agent.deps import AgentDependencies
 from FRS.agent.extraction import ExtractionError
+from FRS.agent.material import load_scope
 from FRS.core.candidate_search.search import BatchSelection
 from FRS.core.request_normalization import (
     ConditionNormalizationResult,
@@ -103,7 +104,11 @@ class SquadAgent:
                 raise ValueError("기준 시각은 시간대 있는 datetime이어야 합니다.")
             if not callable(dependencies.clock):
                 raise TypeError("응답 확인 시계를 명시해야 합니다.")
-            material = dependencies.material.load(batches)
+            material = load_scope(
+                dependencies.material,
+                batches,
+                teams=(state["normalization"].conditions.team_color,),
+            )
             return {
                 "build": build_squad_request(
                     state["original"],
@@ -114,6 +119,8 @@ class SquadAgent:
                     fixed_salary_cap=dependencies.fixed_salary_cap,
                     objective=dependencies.objective,
                     player=dependencies.player,
+                    adjustments=dependencies.adjustments,
+                    team_color_basis=dependencies.team_color_basis,
                     **material,
                 ),
                 "stages": state["stages"] + ("build",),

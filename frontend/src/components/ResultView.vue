@@ -5,7 +5,9 @@ import type { FinalStatus, SquadRow } from '../contracts/webAgentV1';
 import {
   groupSlots,
   isFinalV2,
+  isScored,
   MULTI_FACTOR,
+  OVR_VALUE,
   SCORE_LIMITS,
   scoreText,
   STAT_SCORE,
@@ -22,6 +24,7 @@ import type { CardFetcher, TeamColorFetcher } from '../services/cards';
 import { BONUS_STAT_LABELS, type TeamColorCard } from '../contracts/teamColor';
 import { bigIntRatioPercent, formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
 import { OBJECTIVE_COPY, placementLabel } from '../utils/objective';
+import type { AdjustAction } from '../utils/adjustments';
 import FormationPitch from './FormationPitch.vue';
 import SquadTable from './SquadTable.vue';
 
@@ -31,7 +34,11 @@ const props = defineProps<{
   observedAt?: string | null;
   fetchCard?: CardFetcher | null;
   fetchTeamColor?: TeamColorFetcher | null;
+  /** 선수 지정을 쓸 수 없는 이유. */
+  adjustBlocked?: string | null;
 }>();
+
+const emit = defineEmits<{ adjust: [action: AdjustAction] }>();
 
 /** 팀컬러 적용 전환. 다음 추천에도 유지하도록 부모가 가진다. */
 const teamColorWanted = defineModel<boolean>('teamColor', { default: false });
@@ -48,6 +55,7 @@ const FIELD_LABELS: Record<string, string> = {
   player_rules: '선수 조건',
   focus: '공격 우선 조건',
   original: '원문',
+  adjustments: '선수 지정',
 };
 
 const STATUS_COPY: Record<FinalStatus, { title: string; note: string | null; tone: Tone }> = {
@@ -122,6 +130,11 @@ const FOCUS_NOTE: Partial<Record<FinalStatus, string>> = {
   feasible: '조건은 모두 지켰지만 필드·공격·골키퍼 순서의 최적성은 제한 시간 안에 확인하지 못했습니다.',
 };
 
+const VALUE_NOTE: Partial<Record<FinalStatus, string>> = {
+  optimal: 'OVR 합을 최댓값에서 3점까지 양보해 총비용을 가장 적게 한 조합입니다. 실험 방식이며 실제 경기 성능을 보장하지 않습니다.',
+  feasible: '조건은 모두 지켰지만 비용 최소까지는 제한 시간 안에 확인하지 못했습니다.',
+};
+
 const STAGE_LABELS: Record<StageName, string> = {
   outfield_ovr: '필드 OVR 최대',
   gk_ovr: 'GK OVR',
@@ -182,7 +195,20 @@ const final = computed<AnyFinalResult | null>(() => (props.outcome.kind === 'fin
 const v2 = computed<FinalResultV2 | null>(() => (final.value && isFinalV2(final.value) ? final.value : null));
 const multi = computed(() => v2.value?.objective.id === MULTI_FACTOR);
 /** 선수 점수를 보이는 방식(OVR이 아닌 방식). */
-const scored = computed(() => v2.value !== null && v2.value.objective.id !== 'ovr');
+const scored = computed(() => v2.value !== null && isScored(v2.value.objective.id));
+const teamBasis = computed(() => v2.value?.objective.ovr_basis === 'team_color');
+
+/** 가성비가 최댓값에서 실제로 얼마를 양보했는지. 비교 기준이 없는 절약 금액은 적지 않는다. */
+const valueSummary = computed(() => {
+  const result = v2.value;
+  const value = result?.objective.value;
+  if (!result?.squad || !value || !showSquad.value) return null;
+  const reached = teamBasis.value ? result.squad.team_color!.total_ovr : result.squad.total_ovr;
+  const top = result.status === 'optimal' ? '최고' : '확인한 최고';
+  const gap = value.max_ovr - reached;
+  const label = teamBasis.value ? '팀컬러 적용 OVR 합' : 'OVR 합';
+  return `${label} ${reached} · ${top} ${value.max_ovr}${gap === 0 ? '과 같음' : `보다 ${gap} 낮음`}`;
+});
 const objectiveCopy = computed(() => OBJECTIVE_COPY[v2.value?.objective.id ?? 'ovr']);
 const scoreBarMax = computed(() => SCORE_LIMITS[v2.value?.objective.id === STAT_SCORE ? 'stat_score' : 'gk_priority_multi_factor'].row);
 const showSquad = computed(() => final.value?.squad != null && !props.expired);
@@ -425,6 +451,18 @@ function statLabel(key: string): string {
   return CARD_STAT_LABELS[key] ?? BONUS_STAT_LABELS[key] ?? key;
 }
 
+const pinnedSlots = computed(() => v2.value?.conditions?.adjustments?.pin?.map((p) => p.slot) ?? []);
+
+function adjust(type: 'person' | 'card' | 'pin' | 'owned'): void {
+  const player = selectedPlayer.value;
+  if (!player) return;
+  const { name, spid, person_id, reinforce_level, slot } = player;
+  if (type === 'person') emit('adjust', { type: 'exclude', scope: 'person', id: person_id, name });
+  else if (type === 'card') emit('adjust', { type: 'exclude', scope: 'card', id: spid, name });
+  else if (type === 'pin') emit('adjust', { type: 'pin', slot, spid, reinforce_level, name });
+  else emit('adjust', { type: 'owned', spid, reinforce_level, name });
+}
+
 function selectPlayer(slot: string): void {
   selectedSlot.value = slot;
 }
@@ -466,6 +504,12 @@ const header = computed<{ title: string; note: string | null; tone: Tone; detail
       if (isFinalV2(o.result) && o.result.objective.id === STAT_SCORE && STAT_NOTE[o.result.status]) {
         const notes = o.result.conditions?.focus ? FOCUS_NOTE : STAT_NOTE;
         return { ...copy, note: notes[o.result.status]! };
+      }
+      if (isFinalV2(o.result) && o.result.objective.id === OVR_VALUE && VALUE_NOTE[o.result.status]) {
+        return { ...copy, note: VALUE_NOTE[o.result.status]! };
+      }
+      if (isFinalV2(o.result) && o.result.objective.ovr_basis && o.result.status === 'optimal') {
+        return { ...copy, note: '팀컬러를 적용한 OVR 합이 가장 높은 조합입니다. 실제 경기 성능을 보장하지 않습니다.' };
       }
       if (o.result.data_mode === 'observed' && o.result.status === 'optimal') {
         return { ...copy, note: '관측 자료와 조건에서 OVR 합이 가장 높은 조합입니다. 실제 경기 성능을 보장하지 않습니다.' };
@@ -527,6 +571,8 @@ const focusSummary = computed(() => {
   };
 });
 
+const ADJUSTMENT_LABELS = { exclude: '제외', pin: '고정', owned: '보유' } as const;
+
 function conditionLines(c: ConditionsV2) {
   const extra = [
     ...(c.player_rules ?? []).map((rule) => ({
@@ -534,6 +580,9 @@ function conditionLines(c: ConditionsV2) {
       value: `${groupLabel(c.formation, rule.group)} 약발 ${rule.min} 이상`,
       exact: null,
     })),
+    ...(['exclude', 'pin', 'owned'] as const)
+      .filter((key) => c.adjustments?.[key])
+      .map((key) => ({ label: ADJUSTMENT_LABELS[key], value: `${c.adjustments![key]!.length}건`, exact: null })),
     ...(c.focus ? [{ label: '우선 조건', value: `${groupLabel(c.formation, c.focus.group)} 점수 우선`, exact: null }] : []),
   ];
   return [
@@ -570,7 +619,7 @@ function versionText(v: Record<string, string>): string {
       <div v-if="v2" class="objective-line" data-testid="result-objective">
         <span class="obj-item">
           <strong>{{ objectiveCopy.name }}</strong>
-          <span v-if="scored" class="badge">실험</span>
+          <span v-if="v2.objective.id !== 'ovr'" class="badge">실험</span>
         </span>
         <span v-if="scored && v2.squad?.total_score" class="mono score-badge">
           {{ objectiveCopy.totalName }} <strong data-testid="summary-score">{{ v2.squad.total_score }}</strong>
@@ -579,6 +628,10 @@ function versionText(v: Record<string, string>): string {
           {{ objectiveCopy.policyName }} {{ v2.objective.policy.policy_id }} ({{ v2.objective.policy.version.slice(0, 12) }})
         </span>
       </div>
+
+      <p v-if="valueSummary" class="focus-summary" data-testid="value-summary">
+        <span class="mono">{{ valueSummary }}</span>
+      </p>
 
       <p v-if="focusSummary" class="focus-summary" data-testid="focus-summary">
         <strong>{{ focusSummary.label }}</strong>
@@ -607,7 +660,7 @@ function versionText(v: Record<string, string>): string {
         </div>
         <p data-testid="team-color-summary">{{ colorSummary }}</p>
         <p class="team-color-note">
-          추천은 기본 능력치로 골랐습니다.<template v-if="colorOn"> 팀컬러 OVR은 세부 능력치 보너스를 제외한 값입니다.</template>
+          {{ teamBasis ? '팀컬러를 적용한 OVR로 골랐습니다.' : '추천은 기본 능력치로 골랐습니다.' }}<template v-if="colorOn"> 팀컬러 OVR은 세부 능력치 보너스를 제외한 값입니다.</template>
         </p>
       </div>
 
@@ -621,6 +674,7 @@ function versionText(v: Record<string, string>): string {
           :show-score="scored"
           :team-color="colorOn"
           :card-seasons="cardSeasons"
+          :pinned-slots="pinnedSlots"
           @select="selectPlayer"
         />
 
@@ -637,6 +691,14 @@ function versionText(v: Record<string, string>): string {
               </div>
               <span class="mono ids">spid {{ selectedPlayer.spid }} · id {{ selectedPlayer.person_id }}</span>
             </div>
+
+            <div class="adjust-actions" role="group" :aria-label="`${selectedPlayer.name} 지정`" data-testid="drawer-adjust">
+              <button type="button" :disabled="!!adjustBlocked" data-testid="exclude-person" @click="adjust('person')">제외(모든 시즌)</button>
+              <button type="button" :disabled="!!adjustBlocked" data-testid="exclude-card" @click="adjust('card')">이 카드만 제외</button>
+              <button type="button" :disabled="!!adjustBlocked" data-testid="pin-slot" @click="adjust('pin')">이 자리에 고정</button>
+              <button type="button" :disabled="!!adjustBlocked" data-testid="mark-owned" @click="adjust('owned')">보유</button>
+            </div>
+            <p v-if="adjustBlocked" class="drawer-honesty">{{ adjustBlocked }}</p>
 
             <div class="stat-bars">
               <div class="stat-row">
@@ -670,7 +732,9 @@ function versionText(v: Record<string, string>): string {
               </div>
               <div>
                 <dt>가격</dt>
-                <dd class="mono">{{ koreanUnits(selectedPlayer.price) }} BP ({{ groupDigits(selectedPlayer.price) }})</dd>
+                <dd class="mono">
+                  {{ koreanUnits(selectedPlayer.price) }} BP ({{ groupDigits(selectedPlayer.price) }})<template v-if="'owned' in selectedPlayer && selectedPlayer.owned"> · 보유</template>
+                </dd>
               </div>
               <div>
                 <dt>배치 · 클럽</dt>
@@ -790,6 +854,7 @@ function versionText(v: Record<string, string>): string {
         :squad="final.squad"
         :scores="scored"
         :team-color="colorOn"
+        :pinned-slots="pinnedSlots"
         :score-label="multi ? 'SCORE (EXP)' : 'STAT SCORE (EXP)'"
         :selected-slot="selectedSlot"
         @select="selectPlayer"
@@ -858,6 +923,29 @@ function versionText(v: Record<string, string>): string {
   color: var(--ink-secondary);
   max-width: 72ch;
   font-size: 0.8125rem;
+}
+
+.adjust-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.adjust-actions button {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.adjust-actions button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .detail {

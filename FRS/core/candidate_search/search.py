@@ -171,11 +171,13 @@ def candidate_search(
     team_colors: Iterable[TeamColor],
     supported_clubs=PRIORITY_CLUBS,
     group_cache: dict | None = None,
+    free_spids: frozenset[int] = frozenset(),
 ) -> SearchResult:
     """선택한 기본 카드 배치의 spid마다 첫 제외 사유 하나를 반환한다.
 
     group_cache는 같은 자료를 여러 번 검색할 때 자료·배치·강화별 묶음을 다시
     만들지 않게 한다. 자료가 달라지면 새 사전을 넘겨야 한다.
+    free_spids는 이 강화로 보유한 카드이며 가격 상한을 보지 않는다.
     """
     errors = request_errors(query, supported_clubs)
     if errors:
@@ -252,7 +254,11 @@ def candidate_search(
                 if row.salary > query.salary_cap:
                     failed = Exclusion(spid, resource, "over_cap")
                     break
-            if resource == "card_price" and row.price > query.price_cap:
+            if (
+                resource == "card_price"
+                and row.price > query.price_cap
+                and spid not in free_spids
+            ):
                 failed = Exclusion(spid, resource, "over_cap")
                 break
         if failed:

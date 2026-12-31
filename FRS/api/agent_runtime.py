@@ -28,10 +28,12 @@ from FRS.agent.ollama_transport import LOCAL_ORIGIN
 from FRS.agent.presentation import stat_score_policy
 from FRS.agent.quote_extraction import OllamaQuoteExtractor, quote_spec
 from FRS.agent.real_material import RUN_ID_PATTERN, ObservedMaterial
+from FRS.agent.release import is_release_id
 from FRS.agent.rule_selection import RuleIDSelector
 from FRS.api.agent_contract import WireModel
 from FRS.api.agent_projection import SelectionProvenance
 from FRS.core.candidate_search.search import BatchSelection
+from FRS.core.freshness import load_season_policy
 from FRS.core.request_normalization.conditions import GAME_SALARY_CAP
 from FRS.core.squad_recommend.multi_factor_policy import ScoringPolicy
 from FRS.core.squad_recommend.objective import (
@@ -40,7 +42,9 @@ from FRS.core.squad_recommend.objective import (
     GK_PRIORITY,
     GK_TOLERANCE,
     OUTFIELD_TOLERANCE,
+    OVR_VALUE,
     MultiFactorObjective,
+    OvrValueObjective,
 )
 from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
 from FRS.schema.models import DataStatus
@@ -55,6 +59,7 @@ OBJECTIVE_REASONS = (
     "policy_mismatch",
     "synthetic_material",
     "agent_unavailable",
+    "missing_abilities",
 )
 
 
@@ -100,6 +105,12 @@ def load_objective(settings, data_mode):
         )
     except (OSError, ValueError, TypeError, RecursionError):
         return None, "policy_mismatch"
+
+
+def missing_abilities(policy, cards):
+    """정책이 읽는 능력치 중 자료의 어느 카드에도 없는 것."""
+    stored = set().union(*(card.stats.keys() for card in cards))
+    return tuple(name for name in policy.required_stats() if name not in stored)
 
 
 def stat_score_objective(data_mode):
@@ -154,6 +165,14 @@ def objectives_listing(objective, reason, data_mode=None):
                 policy=None if stat is None else stat_score_policy(),
                 parameters=None,
             ),
+            # OVR만 쓰므로 자료 모드와 무관하게 서버 준비 실패일 때만 막는다.
+            dict(
+                id=OVR_VALUE,
+                available=ovr_reason is None,
+                reason=ovr_reason,
+                policy=None,
+                parameters=None,
+            ),
         ],
     )
 
@@ -190,12 +209,11 @@ class AgentSettings(WireModel):
                 raise ValueError("합성 모드에서는 관측 DB 공급기를 사용할 수 없습니다.")
             if self.observed_at is None:
                 raise ValueError("합성 자료의 관측 시각을 명시해야 합니다.")
-        elif (
-            self.observed_at is not None
-            or re.fullmatch(RUN_ID_PATTERN, self.run_id) is None
+        elif self.observed_at is not None or not (
+            re.fullmatch(RUN_ID_PATTERN, self.run_id) or is_release_id(self.run_id)
         ):
             # 관측 시각은 자료에서 읽는다. 설정값으로 바꾸지 않는다.
-            raise ValueError("관측 자료는 실데이터 실행 ID만 명시합니다.")
+            raise ValueError("관측 자료는 실데이터 실행 ID나 묶음 ID만 명시합니다.")
         return self
 
     @classmethod
@@ -282,6 +300,8 @@ class AgentService:
     objective_reason: str | None = "not_configured"
     # 규칙이 읽지 못한 문장만 받는다. None이면 모델 경로가 없다.
     quote_extractor: object | None = None
+    # missing_abilities일 때 시작 로그에 남기는 능력치 이름이다.
+    missing_abilities: tuple[str, ...] = ()
 
     def __post_init__(self):
         if self.objective is None:
@@ -388,6 +408,8 @@ class AgentService:
 
     def objective_for(self, name):
         """요청한 방식의 (목적, 사용 불가 사유). OVR은 둘 다 None이다."""
+        if name == OVR_VALUE:
+            return OvrValueObjective(), None
         if name == GK_PRIORITY:
             return self.objective, self.objective_reason
         if name == STAT_SCORE:
@@ -469,15 +491,30 @@ def build_service(
                 if mongo_client_factory is None
                 else {"client_factory": mongo_client_factory}
             )
-            material = MongoObservedMaterial(root, settings.run_id, **options)
+            material = MongoObservedMaterial(
+                root,
+                settings.run_id,
+                season_policy=load_season_policy(),
+                **options,
+            )
         else:
-            material = ObservedMaterial(root, settings.run_id)
+            material = ObservedMaterial(
+                root, settings.run_id, season_policy=load_season_policy()
+            )
     objective, reason = load_objective(
         ObjectiveSettings.from_env()
         if objective_settings is None
         else objective_settings,
         settings.data_mode,
     )
+    missing = ()
+    if objective is not None:
+        # 없는 능력치를 OVR이나 기본값으로 대신하지 않고 방식을 끈다.
+        missing = missing_abilities(
+            objective.policy, material.load(material.batches)["cards"]
+        )
+        if missing:
+            objective, reason = None, "missing_abilities"
     rule = settings.selector == "rule"
     # 정형 문장은 ollama 설정에서도 규칙이 처리한다. 모델은 인용 추출에만 쓴다.
     extractor = None if rule else OllamaQuoteExtractor(settings.model)
@@ -489,6 +526,7 @@ def build_service(
         objective=objective,
         objective_reason=reason,
         quote_extractor=extractor,
+        missing_abilities=missing,
     )
     # 규칙 선택기는 시작할 때 모델 상태를 묻지 않는다.
     if rule or service.health(clock())["reason"] == "data_expired":
@@ -512,4 +550,5 @@ def build_service(
         objective=objective,
         objective_reason=reason,
         quote_extractor=extractor,
+        missing_abilities=missing,
     )

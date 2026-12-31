@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue';
+import AdjustmentPanel from './components/AdjustmentPanel.vue';
 import FormationPitch from './components/FormationPitch.vue';
 import ObjectivePicker from './components/ObjectivePicker.vue';
 import ProgressSteps from './components/ProgressSteps.vue';
@@ -13,11 +14,13 @@ import { DEFAULT_OBJECTIVE, type ObjectiveId } from './contracts/webAgentV2';
 import { OBJECTIVE_LISTINGS, mockCardFor, objectivesResponse, SCENARIOS, type ObjectiveListingId, type ScenarioId } from './mocks/fixtures';
 import { createMockTransport } from './mocks/mockTransport';
 import { createCardFetcher, createTeamColorFetcher, type CardFetcher } from './services/cards';
+import { createCardSearcher, type CardSearcher } from './services/cardSearch';
 import { createHealthChecker, type HealthCheck, type HealthChecker } from './services/health';
 import { createObjectivesChecker, type ObjectivesCheck, type ObjectivesChecker } from './services/objectives';
 import { createLiveTransport, normalizeBaseUrl } from './services/liveTransport';
 import type { Transport, TransportMode } from './services/transport';
 import { useRecommendation } from './services/useRecommendation';
+import { actionKey, addAction, toAdjustments, type AdjustAction } from './utils/adjustments';
 
 const props = withDefaults(
   defineProps<{
@@ -26,6 +29,7 @@ const props = withDefaults(
     checkHealth?: HealthChecker;
     checkObjectives?: ObjectivesChecker;
     fetchCard?: CardFetcher;
+    searchCards?: CardSearcher;
     now?: () => number;
     mockDelayMs?: number;
   }>(),
@@ -35,6 +39,7 @@ const props = withDefaults(
     checkHealth: undefined,
     checkObjectives: undefined,
     fetchCard: undefined,
+    searchCards: undefined,
     now: undefined,
     mockDelayMs: 450,
   },
@@ -158,6 +163,36 @@ const cardFetcher = computed<CardFetcher | null>(() => {
   return null;
 });
 
+// 지정 목록은 화면이 들고 있다. 클럽·포메이션이 바뀌어도 지우지 않고 서버가 되묻는다.
+const adjustments = ref<AdjustAction[]>([]);
+const adjustNotice = ref<string | null>(null);
+const lastMessage = ref<string | null>(null);
+
+const adjustBlocked = computed(() => {
+  if (mode.value === 'mock') return '모의 응답 모드에서는 선수 지정을 쓸 수 없습니다. 실제 연결에서 지정하세요.';
+  return mode.value === null ? '연결 방식을 먼저 고르세요.' : null;
+});
+
+const cardSearcher = computed<CardSearcher | null>(() => {
+  if (mode.value !== 'live') return null;
+  if (props.searchCards) return props.searchCards;
+  return baseUrl.value ? createCardSearcher(baseUrl.value) : null;
+});
+
+const lastResult = computed(() => (rec.outcome.value?.kind === 'final' ? rec.outcome.value.result : null));
+
+function onAdjust(action: AdjustAction): void {
+  if (adjustBlocked.value) return;
+  const next = addAction(adjustments.value, action);
+  adjustments.value = next.list;
+  adjustNotice.value = next.notice;
+}
+
+function onRemoveAdjustment(key: string): void {
+  adjustments.value = adjustments.value.filter((a) => actionKey(a) !== key);
+  adjustNotice.value = null;
+}
+
 const running = computed(() => rec.phase.value === 'running');
 const requestStartedAt = ref<number | null>(null);
 
@@ -173,7 +208,13 @@ function onSubmit(message: string): void {
   const transport = transportFor(mode.value);
   if (!transport) return;
   requestStartedAt.value = nowFn();
-  void rec.send(message, transport, objective.value);
+  lastMessage.value = message;
+  const sent = mode.value === 'live' ? toAdjustments(adjustments.value) : undefined;
+  void rec.send(message, transport, objective.value, sent);
+}
+
+function onRerun(): void {
+  if (lastMessage.value !== null && blockedReason.value === null && !running.value) onSubmit(lastMessage.value);
 }
 </script>
 
@@ -264,6 +305,21 @@ function onSubmit(message: string): void {
           />
         </div>
 
+        <AdjustmentPanel
+          v-if="mode"
+          :items="adjustments"
+          :search="cardSearcher"
+          :blocked="adjustBlocked"
+          :notice="adjustNotice"
+          :club="lastResult?.conditions?.team_color ?? null"
+          :slots="lastResult?.squad?.rows.map((r) => r.slot) ?? []"
+          :can-rerun="lastMessage !== null && blockedReason === null && !running && !adjustBlocked"
+          @add="onAdjust"
+          @remove="onRemoveAdjustment"
+          @clear="adjustments = []"
+          @rerun="onRerun"
+        />
+
         <ProgressSteps
           v-if="rec.phase.value !== 'idle'"
           :started="rec.started.value"
@@ -283,6 +339,8 @@ function onSubmit(message: string): void {
           :observed-at="observedAt"
           :fetch-card="cardFetcher"
           :fetch-team-color="teamColorFetcher"
+          :adjust-blocked="adjustBlocked"
+          @adjust="onAdjust"
           v-model:team-color="teamColorOn"
         />
         <div v-else-if="running" class="pending-box" data-testid="pending">

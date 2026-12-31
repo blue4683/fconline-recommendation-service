@@ -19,11 +19,12 @@ import hashlib
 import json
 import re
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from bs4 import BeautifulSoup
 
+from FRS.core.freshness import SeasonPolicy, specification
 from FRS.core.reinforcement import reinforcement_delta
 from FRS.schema.models import (
     CardPrice,
@@ -36,7 +37,9 @@ from FRS.utils.crawling.ability_parser import ParseContext, keyword_map
 from FRS.utils.crawling.realdata_catalog import (
     ABILITY_URL,
     BANDS,
+    CATALOG_INDEX_FILE,
     CATALOG_URL,
+    DETAIL_FIELDS,
     ELIGIBILITY_BASIS,
     LIST_CAP,
     LIST_STATS,
@@ -45,9 +48,11 @@ from FRS.utils.crawling.realdata_catalog import (
     OVR_MIN,
     PRICE_FILES,
     PRICES_COLLECTED,
+    SEASON_ELIGIBILITY_BASIS,
     ClubSpec,
     NationSpec,
     RealDataRun,
+    SeasonSpec,
     ability_form,
     validate_run_id,
 )
@@ -90,6 +95,42 @@ def timing_version(state):
     version = state.get("timing_version", 1)
     require(type(version) is int and version in (1, 2), "지원하지 않는 요청 시각 형식")
     return version
+
+
+def season_policy(state, report):
+    """실행 때 기록한 시즌 정책. 없으면 7일 규칙으로 끝난 실행이다."""
+    recorded = state.get("freshness_policy")
+    keys = ("freshness_policy_version", "freshness_policy_hash")
+    if recorded is None:
+        require(not any(k in report for k in keys), "신선도 정책 기록이 다릅니다")
+        return None
+    try:
+        policy = SeasonPolicy(recorded["season_policy"])
+    except (KeyError, TypeError, ValueError):
+        raise VerificationError("기록한 시즌 정책을 읽을 수 없습니다") from None
+    digest = specification(policy)["policy_hash"]
+    require(
+        recorded.get("version") == report.get(keys[0]) == 2
+        and recorded.get("policy_hash") == report.get(keys[1]) == digest,
+        "신선도 정책 기록이 다릅니다",
+    )
+    return policy
+
+
+def expected_deadline(state, spid, observed):
+    """수집기의 계산을 거치지 않고 기록한 정책에서 급여·능력치 기한을 구한다."""
+    recorded = state.get("freshness_policy")
+    if recorded is None:
+        return observed + timedelta(days=7)
+    policy = recorded["season_policy"]
+    entry = policy["volatile"].get(str(spid // 1_000_000))
+    if entry is None:
+        return datetime(9999, 12, 31, tzinfo=timezone.utc)
+    deadline = observed + timedelta(days=policy["volatile_max_days"])
+    patched = _time(policy["last_roster_patch"] + "T00:00:00+09:00")
+    if entry["trigger"] == "roster_patch" and observed < patched:
+        deadline = min(deadline, patched)
+    return deadline
 
 
 def check_intervals(state, responses):
@@ -176,6 +217,22 @@ def expected_files(state):
     return PRICE_FILES if prices_only(state) else PROCESSED_FILES
 
 
+def read_catalog_record(raw_path, state):
+    """시즌 실행이 대조한 공식 카드 번호. 시즌 실행이 아니면 None이다."""
+    if not state.get("seasons"):
+        return None
+    path = raw_path / CATALOG_INDEX_FILE
+    require(path.is_file(), "공식 카드 목록 기록이 없습니다")
+    require(
+        _sha256(path) == state.get("catalog_index_sha256"),
+        "공식 카드 목록 해시 불일치",
+    )
+    record = json.loads(path.read_text(encoding="utf-8"))
+    requested = {str(i) for ids in state["seasons"].values() for i in ids}
+    require(set(record) == requested, "공식 카드 목록의 시즌이 요청과 다릅니다")
+    return {int(key): set(value) for key, value in record.items()}
+
+
 def check_records(raw_path, processed_path):
     """1단계. manifest·원본·보고서의 형식과 해시를 대조하고 원본 본문을 돌려준다."""
     state = json.loads((raw_path / "manifest.json").read_text(encoding="utf-8"))
@@ -194,12 +251,14 @@ def check_records(raw_path, processed_path):
         "완료한 실행만 검증합니다",
     )
     require(timing_version(state) == timing_version(report), "요청 시각 형식 불일치")
+    season_policy(state, report)
     require("pending" not in state, "결과를 모르는 요청이 남아 있습니다")
+    basis = MIXED_ELIGIBILITY_BASIS if state.get("nations") else ELIGIBILITY_BASIS
+    if state.get("seasons"):
+        basis = SEASON_ELIGIBILITY_BASIS
     require(
-        state["eligibility_basis"] == report["eligibility_basis"]
-        and state["eligibility_basis"]
-        == (MIXED_ELIGIBILITY_BASIS if state.get("nations") else ELIGIBILITY_BASIS),
-        "자격 근거가 클럽 경력·국적 검색 기록과 다릅니다",
+        state["eligibility_basis"] == report["eligibility_basis"] == basis,
+        "자격 근거가 검색 기록과 다릅니다",
     )
     require(report["auto_activation"] is False, "자동 활성화 표시가 있습니다")
     responses = state["responses"]
@@ -263,6 +322,7 @@ def replay(
     positions,
     position_field,
     allow_empty_cells,
+    catalog=None,
 ):
     """2단계. 저장한 응답으로 수집기를 다시 실행해 요청·가공 결과가 같은지 본다."""
     responses = state["responses"]
@@ -325,9 +385,13 @@ def replay(
             allow_empty_cells=allow_empty_cells,
             prices_only=prices_only(state),
             split_ovr=state.get("split_ovr", False),
+            split_detail=state.get("split_detail", False),
             list_stats=list_stats(state),
             clock=clock,
             timing_version=timing_version(state),
+            season_policy=season_policy(state, report),
+            catalog=catalog,
+            salary_range=state.get("salary_range"),
         )
         holder["run"] = run
         replayed = run.execute()
@@ -358,9 +422,11 @@ def replay(
             "salary_parity",
             "price_conflicts",
             "processed_hashes",
+            "coverage",
+            "seasons",
         ):
             require(
-                _canonical(replayed[key]) == _canonical(report.get(key, 0)),
+                _canonical(replayed.get(key, 0)) == _canonical(report.get(key, 0)),
                 f"재생한 보고서의 {key}가 다릅니다",
             )
         if list_stats(state):
@@ -384,11 +450,22 @@ def replay(
 
 def _team_ids(form):
     # 국적 조건이 생기기 전 실행의 폼에도 n4NationId=0이 들어 있다.
-    return (form["n4LeagueId"], form["n4TeamId"], form.get("n4NationId", "0"))
+    return (
+        form["n4LeagueId"],
+        form["n4TeamId"],
+        form.get("n4NationId", "0"),
+        form.get("strSeason", ""),
+    )
 
 
 def _team(name, key):
-    league, team, nation = key
+    league, team, nation, season = key
+    if season:
+        require(
+            league == team == nation == "0", f"{name}: 시즌 칸에 다른 조건이 있습니다"
+        )
+        first, *rest = (int(i) for i in season.strip(",").split(","))
+        return SeasonSpec(name, first, tuple(rest))
     if league == team == "0":
         return NationSpec(name, int(nation))
     require(nation == "0", f"{name}: 클럽 칸에 국적 조건이 있습니다")
@@ -399,6 +476,28 @@ def _club_names(state):
     lists = [e for e in state["responses"] if e["resource"] == "player_list"]
     ids = list(dict.fromkeys(_team_ids(e["form"]) for e in lists))
     return dict(zip(ids, state["clubs"], strict=True))
+
+
+def collapse_positions(leaves, split_rows):
+    """포지션 칸은 가장 안쪽 분할이다. 나누기 전 칸의 카드가 모두 있어야 하나로 합친다.
+
+    한 카드가 여러 포지션 칸에 나올 수 있어 칸끼리 겹치는 것은 정상이다.
+    """
+    groups = {}
+    for cell in list(leaves):
+        if cell[3] is not None:
+            parent = (*cell[:3], None, *cell[4:])
+            groups.setdefault(parent, set()).update(leaves.pop(cell))
+    for parent, found in groups.items():
+        require(
+            parent in split_rows and parent not in leaves,
+            f"{parent[:3]}: 포지션 칸의 나누기 전 칸 기록이 다릅니다",
+        )
+        require(
+            split_rows[parent] <= found,
+            f"{parent[:3]}: 나누기 전 칸의 카드가 포지션 칸에 없습니다",
+        )
+        leaves[parent] = found
 
 
 def check_ovr_leaves(state, leaves, split_rows):
@@ -423,8 +522,9 @@ def check_ovr_leaves(state, leaves, split_rows):
             edge = high + 1
         require(edge == OVR_MAX + 1, f"{group}: OVR 범위를 다 덮지 않습니다")
     for cell, rows in split_rows.items():
-        if cell[3] is None:
-            continue  # 급여 칸 분할은 포지션 칸의 잘림 때문에 포함 관계를 보장하지 않는다.
+        # OVR로 나누지 않은 칸(급여 범위를 나눈 칸 포함)은 여기서 볼 것이 없다.
+        if cell[:4] not in groups:
+            continue
         low, high = cell[4] or (OVR_MIN, OVR_MAX)
         inner = set()
         for (low2, high2), found in groups.get(cell[:4], ()):
@@ -433,16 +533,88 @@ def check_ovr_leaves(state, leaves, split_rows):
         require(rows <= inner, f"{cell[:4]}: 나눈 OVR 칸의 카드가 아래 칸에 없습니다")
 
 
+def collapse_detail(state, leaves, split_rows, index, full, name):
+    """출생 연도·키로 나눈 마지막 칸을 나누기 전 칸으로 합친다. 범위가 전체를 빈틈·겹침
+    없이 덮고, 카드가 겹치지 않으며, 나눈 칸의 카드가 모두 그 안에 있어야 한다."""
+
+    def parent(cell):
+        return (*cell[:index], None, *cell[index + 1 :])
+
+    groups = {}
+    for cell in list(leaves):
+        if cell[index] is not None:
+            groups.setdefault(parent(cell), []).append((cell[index], leaves.pop(cell)))
+    require(
+        bool(groups) <= bool(state.get("split_detail")),
+        f"{name} 분할을 쓰지 않은 실행에 {name} 범위 칸이 있습니다",
+    )
+    for group, items in groups.items():
+        items.sort()
+        edge = full[0]
+        seen = set()
+        for (low, high), rows in items:
+            require(
+                low == edge and low <= high, f"{group}: {name} 칸이 비거나 겹칩니다"
+            )
+            require(not seen & rows, f"{group}: {name} 칸끼리 같은 카드가 있습니다")
+            seen |= rows
+            edge = high + 1
+        require(edge == full[1] + 1, f"{group}: {name} 범위를 다 덮지 않습니다")
+        require(group not in leaves, f"{group}: 나눈 칸이 마지막 칸에도 있습니다")
+        leaves[group] = seen
+    for cell, rows in split_rows.items():
+        items = groups.get(parent(cell))
+        if items is None:
+            continue
+        low, high = cell[index] or full
+        inner = set()
+        for (low2, high2), found in items:
+            if low <= low2 and high2 <= high:
+                inner |= found
+        require(
+            rows <= inner, f"{cell[:4]}: 나눈 {name} 칸의 카드가 아래 칸에 없습니다"
+        )
+
+
+def check_coverage(report, official, catalog_cards, *, partial=False):
+    """보고서의 시즌별 누락·목록 밖 카드를 원본의 카드 번호로 다시 센다."""
+    require(
+        report["coverage"] == ("partial" if partial else "full"),
+        "시즌 대조 범위 기록이 다릅니다",
+    )
+    for season_id, known in official.items():
+        collected = {s for s in catalog_cards if s // 1_000_000 == season_id}
+        expected = dict(official=len(known), collected=len(collected))
+        if not partial:
+            expected["missing"] = sorted(known - collected)
+        expected["unlisted"] = sorted(collected - known)
+        require(
+            report["seasons"][str(season_id)] == expected,
+            f"{season_id}: 시즌 카드 대조 기록이 다릅니다",
+        )
+
+
 def check_independently(
-    state, report, bodies, processed_path, position_field, allow_empty_cells=False
+    state,
+    report,
+    bodies,
+    processed_path,
+    position_field,
+    allow_empty_cells=False,
+    catalog_record=None,
 ):
     """3단계. 주 파서 없이 원본에서 읽은 값으로 분할·카드·능력치·파생을 대조한다."""
     names = _club_names(state)
 
     def logged(item):
-        # OVR 범위는 범위 칸의 기록에만 있다. 없으면 범위 없는 칸이다.
-        ovr = (item["ovr_low"], item["ovr_high"]) if "ovr_low" in item else None
-        return (item["club"], item["low"], item["high"], item["position"], ovr)
+        # 범위는 그 조건으로 나눈 칸의 기록에만 있다. 없으면 범위 없는 칸이다.
+        ranges = (
+            (item[f"{name}_low"], item[f"{name}_high"])
+            if f"{name}_low" in item
+            else None
+            for name in ("ovr", *DETAIL_FIELDS)
+        )
+        return (item["club"], item["low"], item["high"], item["position"], *ranges)
 
     split = {logged(s) for s in state["split_log"]}
     truncated = {logged(t) for t in state["truncated_cells"]}
@@ -455,7 +627,9 @@ def check_independently(
     lists = [e for e in state["responses"] if e["resource"] == "player_list"]
     # 포지션 칸이 아니면 폼의 포지션 값은 저장된 템플릿 값 그대로다.
     blank = lists[0]["form"].get(position_field) if position_field else None
-    full = (lists[0]["form"].get("n4OvrMin"), lists[0]["form"].get("n4OvrMax"))
+    range_keys = [("n4OvrMin", "n4OvrMax")] + [s[:2] for s in DETAIL_FIELDS.values()]
+    # 첫 요청은 나누기 전 칸이므로 그 폼의 값이 범위 없음이다.
+    full = [tuple(map(lists[0]["form"].get, keys)) for keys in range_keys]
     for entry, body in zip(state["responses"], bodies, strict=True):
         form = entry["form"]
         if entry["resource"] == "ability":
@@ -467,13 +641,18 @@ def check_independently(
         if list_stats(state) and _columns(form) != ROUND_COLUMNS[0]:
             continue  # 2~5회차는 check_list_stats가 1회차 칸과 대조한다.
         position = form.get(position_field) if position_field else None
-        span = (form.get("n4OvrMin"), form.get("n4OvrMax"))
+        if position is not None and position != blank:
+            position = position.strip(",")
+        ranges = []
+        for keys, default in zip(range_keys, full, strict=True):
+            span = tuple(map(form.get, keys))
+            ranges.append(None if span == default else (int(span[0]), int(span[1])))
         cell = (
             names[_team_ids(form)],
             int(form["n4SalaryMin"]),
             int(form["n4SalaryMax"]),
             None if position == blank else position,
-            None if span == full else (int(span[0]), int(span[1])),
+            *ranges,
         )
         rows = set(ROW_ID.findall(body))
         if not rows and not allow_empty_cells:
@@ -492,17 +671,34 @@ def check_independently(
         leaves[cell] = rows
         leaf_requests.append((entry, body))
         catalog |= {int(spid) for spid in rows}
-        memberships |= {(cell[0], int(spid)) for spid in rows}
+        season = _team_ids(form)[3]
+        if season:
+            wanted = {int(i) for i in season.strip(",").split(",")}
+            require(
+                {int(spid) // 1_000_000 for spid in rows} <= wanted,
+                f"{cell[0]}: 요청하지 않은 시즌의 카드가 있습니다",
+            )
+        else:
+            memberships |= {(cell[0], int(spid)) for spid in rows}
     for club in state["clubs"]:
         # 포지션으로 나눈 칸은 같은 급여 한 값을 공유하므로 급여 범위로만 덮음을 본다.
         spans = sorted({(low, high) for name, low, high, *_ in leaves if name == club})
-        edge = BANDS[0][0]
+        # 조각 실행은 기록한 급여 범위만 덮는다.
+        first, last = state.get("salary_range", (BANDS[0][0], BANDS[-1][1]))
+        edge = first
         for low, high in spans:
             require(low == edge and low <= high, f"{club}: 급여 칸이 비거나 겹칩니다")
             edge = high + 1
-        require(edge == BANDS[-1][1] + 1, f"{club}: 급여 범위를 다 덮지 않습니다")
+        require(edge == last + 1, f"{club}: 급여 범위를 다 덮지 않습니다")
+    leaf_count = len(leaves)
+    # 가장 안쪽 조건(포지션, 키, 출생 연도)부터 합친 뒤 OVR 칸을 확인한다.
+    collapse_positions(leaves, split_rows)
+    for index, name in ((6, "height"), (5, "birth")):
+        collapse_detail(state, leaves, split_rows, index, DETAIL_FIELDS[name][2], name)
     check_ovr_leaves(state, leaves, split_rows)
     require(len(catalog) == report["catalog_cards"], "목록 카드 수가 다릅니다")
+    if catalog_record is not None:
+        check_coverage(report, catalog_record, catalog, partial="salary_range" in state)
     if prices_only(state):
         require(not abilities, "가격 갱신 실행에 능력치 요청이 있습니다")
         salaries = read_jsonl(processed_path / "catalog_salary.jsonl", CardSalary)
@@ -519,7 +715,7 @@ def check_independently(
     else:
         check_profiles(report, abilities, catalog, memberships, names, processed_path)
     check_memberships_and_prices(state, report, processed_path, memberships)
-    return len(leaves)
+    return leaf_count
 
 
 def check_profiles(report, abilities, catalog, memberships, names, processed_path):
@@ -552,7 +748,7 @@ def check_profiles(report, abilities, catalog, memberships, names, processed_pat
         require(card.stats == shown, f"{spid}: 능력치 직접 표시 숫자와 다릅니다")
         nations = {
             int(nation)
-            for (league, team, nation), name in names.items()
+            for (league, team, nation, _), name in names.items()
             if league == team == "0" and (name, spid) in memberships
         }
         if nations:
@@ -696,7 +892,9 @@ def check_list_stats(state, report, bodies, processed_path, leaves):
             len(entries) == len(ROUND_COLUMNS)
             and card.version == salary.version == version
             and card.observed_at == salary.observed_at == observed
-            and card.valid_until == salary.valid_until == observed + timedelta(days=7),
+            and card.valid_until
+            == salary.valid_until
+            == expected_deadline(state, spid, observed),
             f"{spid}: 카드 출처·관측 시각·기한이 원본과 다릅니다",
         )
         identity = source["identity"]
@@ -765,6 +963,7 @@ def verify(
 ):
     raw_path, processed_path = Path(raw_path), Path(processed_path)
     state, report, bodies = check_records(raw_path, processed_path)
+    official = read_catalog_record(raw_path, state)
     replay(
         state,
         report,
@@ -773,6 +972,7 @@ def verify(
         positions=tuple(positions),
         position_field=position_field,
         allow_empty_cells=allow_empty_cells,
+        catalog=official,
     )
     leaves = check_independently(
         state,
@@ -781,6 +981,7 @@ def verify(
         processed_path,
         position_field,
         allow_empty_cells=allow_empty_cells,
+        catalog_record=official,
     )
     return dict(
         run_id=state["run_id"],

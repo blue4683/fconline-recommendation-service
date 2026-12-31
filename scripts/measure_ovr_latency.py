@@ -22,6 +22,10 @@ from time import perf_counter
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from FRS.agent.real_material import ObservedMaterial  # noqa: E402
+from FRS.core.squad_recommend.objective import (  # noqa: E402
+    OVR_VALUE,
+    OvrValueObjective,
+)
 from FRS.core.squad_recommend.snapshot import (  # noqa: E402
     SnapshotQuery,
     build_snapshot,
@@ -29,6 +33,12 @@ from FRS.core.squad_recommend.snapshot import (  # noqa: E402
 from FRS.core.squad_recommend.solver import (  # noqa: E402
     SolverConfig,
     solve_squad,
+)
+from FRS.core.squad_recommend.validator import (  # noqa: E402
+    SquadPick,
+    SquadSelection,
+    prepare_snapshot,
+    validate_squad,
 )
 from FRS.schema.scope import PRIORITY_CLUBS  # noqa: E402
 
@@ -204,22 +214,46 @@ def request(material, args):
         batches=material.batches,
         t0=OBSERVED + timedelta(minutes=1),
     )
-    snapshot, snapshot_seconds = timed(lambda: build_snapshot(query, **data))
+    objective = OvrValueObjective() if args.objective == OVR_VALUE else None
+    snapshot, snapshot_seconds = timed(
+        lambda: build_snapshot(
+            query, **data, objective=objective, team_color=args.team_color
+        )
+    )
     config = args.time_limit and SolverConfig(max_time_seconds=args.time_limit)
     result, solve_seconds = timed(
         lambda: solve_squad(snapshot, config=config, clock=lambda: query.t0)
     )
-    content = snapshot.to_dict()
     report = result.validation
+
+    def present():
+        """결과 투영이 다시 하는 스냅샷 읽기·재검증·결과 검증·만료 확인이다."""
+        snapshot.to_dict()
+        prepare_snapshot(snapshot, when=query.t0)
+        if report is not None:
+            picks = tuple(
+                SquadPick(spid=p.spid, slot=p.slot, reinforce_level=p.reinforce_level)
+                for p in report.players
+            )
+            selection = SquadSelection(snapshot_id=snapshot.snapshot_id, picks=picks)
+            assert validate_squad(snapshot, selection, when=query.t0) == report
+        snapshot.check_response(query.t0)
+
+    _, present_seconds = timed(present)
+    content = snapshot.to_dict()
     return dict(
         load=load_seconds,
         snapshot=snapshot_seconds,
         solve_and_validate=solve_seconds,
-        total=round(load_seconds + snapshot_seconds + solve_seconds, 2),
+        present=present_seconds,
+        total=round(
+            load_seconds + snapshot_seconds + solve_seconds + present_seconds, 2
+        ),
         status=result.status,
         price_status=result.price_optimization_status,
         total_ovr=report and report.total_ovr,
         total_price=report and report.total_price,
+        team_color_ovr=report and report.team_color_ovr,
         candidates=len(content["candidates"]),
         exclusions=len(content["exclusions"]),
         candidates_sha256=hashlib.sha256(
@@ -307,6 +341,12 @@ def main():
     parser.add_argument("--salary-cap", type=int, default=310)
     parser.add_argument("--price-cap", type=int, default=1_000_000_000_000)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--objective", choices=("ovr", OVR_VALUE), default="ovr")
+    parser.add_argument(
+        "--team-color",
+        action="store_true",
+        help="팀컬러 적용 OVR로 고른다(web-agent.v2, 허용 강화 두 단계 이상)",
+    )
     parser.add_argument(
         "--time-limit",
         type=float,

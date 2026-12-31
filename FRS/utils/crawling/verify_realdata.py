@@ -39,6 +39,7 @@ from FRS.utils.crawling.realdata_catalog import (
     BANDS,
     CATALOG_INDEX_FILE,
     CATALOG_URL,
+    DETAIL_FIELDS,
     ELIGIBILITY_BASIS,
     LIST_CAP,
     LIST_STATS,
@@ -384,6 +385,7 @@ def replay(
             allow_empty_cells=allow_empty_cells,
             prices_only=prices_only(state),
             split_ovr=state.get("split_ovr", False),
+            split_detail=state.get("split_detail", False),
             list_stats=list_stats(state),
             clock=clock,
             timing_version=timing_version(state),
@@ -508,6 +510,49 @@ def check_ovr_leaves(state, leaves, split_rows):
         require(rows <= inner, f"{cell[:4]}: 나눈 OVR 칸의 카드가 아래 칸에 없습니다")
 
 
+def collapse_detail(state, leaves, split_rows, index, full, name):
+    """출생 연도·키로 나눈 마지막 칸을 나누기 전 칸으로 합친다. 범위가 전체를 빈틈·겹침
+    없이 덮고, 카드가 겹치지 않으며, 나눈 칸의 카드가 모두 그 안에 있어야 한다."""
+
+    def parent(cell):
+        return (*cell[:index], None, *cell[index + 1 :])
+
+    groups = {}
+    for cell in list(leaves):
+        if cell[index] is not None:
+            groups.setdefault(parent(cell), []).append((cell[index], leaves.pop(cell)))
+    require(
+        bool(groups) <= bool(state.get("split_detail")),
+        f"{name} 분할을 쓰지 않은 실행에 {name} 범위 칸이 있습니다",
+    )
+    for group, items in groups.items():
+        items.sort()
+        edge = full[0]
+        seen = set()
+        for (low, high), rows in items:
+            require(
+                low == edge and low <= high, f"{group}: {name} 칸이 비거나 겹칩니다"
+            )
+            require(not seen & rows, f"{group}: {name} 칸끼리 같은 카드가 있습니다")
+            seen |= rows
+            edge = high + 1
+        require(edge == full[1] + 1, f"{group}: {name} 범위를 다 덮지 않습니다")
+        require(group not in leaves, f"{group}: 나눈 칸이 마지막 칸에도 있습니다")
+        leaves[group] = seen
+    for cell, rows in split_rows.items():
+        items = groups.get(parent(cell))
+        if items is None:
+            continue
+        low, high = cell[index] or full
+        inner = set()
+        for (low2, high2), found in items:
+            if low <= low2 and high2 <= high:
+                inner |= found
+        require(
+            rows <= inner, f"{cell[:4]}: 나눈 {name} 칸의 카드가 아래 칸에 없습니다"
+        )
+
+
 def check_coverage(report, official, catalog_cards, *, partial=False):
     """보고서의 시즌별 누락·목록 밖 카드를 원본의 카드 번호로 다시 센다."""
     require(
@@ -539,9 +584,14 @@ def check_independently(
     names = _club_names(state)
 
     def logged(item):
-        # OVR 범위는 범위 칸의 기록에만 있다. 없으면 범위 없는 칸이다.
-        ovr = (item["ovr_low"], item["ovr_high"]) if "ovr_low" in item else None
-        return (item["club"], item["low"], item["high"], item["position"], ovr)
+        # 범위는 그 조건으로 나눈 칸의 기록에만 있다. 없으면 범위 없는 칸이다.
+        ranges = (
+            (item[f"{name}_low"], item[f"{name}_high"])
+            if f"{name}_low" in item
+            else None
+            for name in ("ovr", *DETAIL_FIELDS)
+        )
+        return (item["club"], item["low"], item["high"], item["position"], *ranges)
 
     split = {logged(s) for s in state["split_log"]}
     truncated = {logged(t) for t in state["truncated_cells"]}
@@ -554,7 +604,9 @@ def check_independently(
     lists = [e for e in state["responses"] if e["resource"] == "player_list"]
     # 포지션 칸이 아니면 폼의 포지션 값은 저장된 템플릿 값 그대로다.
     blank = lists[0]["form"].get(position_field) if position_field else None
-    full = (lists[0]["form"].get("n4OvrMin"), lists[0]["form"].get("n4OvrMax"))
+    range_keys = [("n4OvrMin", "n4OvrMax")] + [s[:2] for s in DETAIL_FIELDS.values()]
+    # 첫 요청은 나누기 전 칸이므로 그 폼의 값이 범위 없음이다.
+    full = [tuple(map(lists[0]["form"].get, keys)) for keys in range_keys]
     for entry, body in zip(state["responses"], bodies, strict=True):
         form = entry["form"]
         if entry["resource"] == "ability":
@@ -566,13 +618,16 @@ def check_independently(
         if list_stats(state) and _columns(form) != ROUND_COLUMNS[0]:
             continue  # 2~5회차는 check_list_stats가 1회차 칸과 대조한다.
         position = form.get(position_field) if position_field else None
-        span = (form.get("n4OvrMin"), form.get("n4OvrMax"))
+        ranges = []
+        for keys, default in zip(range_keys, full, strict=True):
+            span = tuple(map(form.get, keys))
+            ranges.append(None if span == default else (int(span[0]), int(span[1])))
         cell = (
             names[_team_ids(form)],
             int(form["n4SalaryMin"]),
             int(form["n4SalaryMax"]),
             None if position == blank else position,
-            None if span == full else (int(span[0]), int(span[1])),
+            *ranges,
         )
         rows = set(ROW_ID.findall(body))
         if not rows and not allow_empty_cells:
@@ -610,6 +665,10 @@ def check_independently(
             require(low == edge and low <= high, f"{club}: 급여 칸이 비거나 겹칩니다")
             edge = high + 1
         require(edge == last + 1, f"{club}: 급여 범위를 다 덮지 않습니다")
+    leaf_count = len(leaves)
+    # 가장 안쪽 조건(키)부터 합친 뒤 OVR 칸을 확인한다.
+    for index, name in ((6, "height"), (5, "birth")):
+        collapse_detail(state, leaves, split_rows, index, DETAIL_FIELDS[name][2], name)
     check_ovr_leaves(state, leaves, split_rows)
     require(len(catalog) == report["catalog_cards"], "목록 카드 수가 다릅니다")
     if catalog_record is not None:
@@ -630,7 +689,7 @@ def check_independently(
     else:
         check_profiles(report, abilities, catalog, memberships, names, processed_path)
     check_memberships_and_prices(state, report, processed_path, memberships)
-    return len(leaves)
+    return leaf_count
 
 
 def check_profiles(report, abilities, catalog, memberships, names, processed_path):

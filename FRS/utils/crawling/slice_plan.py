@@ -135,7 +135,8 @@ def build_plan(
         if span is not None:
             arguments += ["--salary-range", f"{span[0]}:{span[1]}"]
         if positions:
-            arguments += ["--split-ovr", "--position-field", position_field]
+            arguments += ["--split-ovr", "--split-detail"]
+            arguments += ["--position-field", position_field]
             for value in positions:
                 arguments += ["--position", value]
         slices.append(

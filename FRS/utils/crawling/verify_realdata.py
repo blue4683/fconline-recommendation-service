@@ -478,18 +478,26 @@ def _club_names(state):
     return dict(zip(ids, state["clubs"], strict=True))
 
 
-def check_position_leaves(leaves, split_rows):
-    """포지션으로 나눈 급여 한 값: 나누기 전 칸의 카드가 포지션 칸에 모두 있어야 한다."""
-    for cell, rows in split_rows.items():
-        if cell[3] is not None or cell[1] != cell[2]:
-            continue
-        found = set()
-        for other, seen in (*leaves.items(), *split_rows.items()):
-            if other[:3] == cell[:3] and other[3] is not None:
-                found |= seen
+def collapse_positions(leaves, split_rows):
+    """포지션 칸은 가장 안쪽 분할이다. 나누기 전 칸의 카드가 모두 있어야 하나로 합친다.
+
+    한 카드가 여러 포지션 칸에 나올 수 있어 칸끼리 겹치는 것은 정상이다.
+    """
+    groups = {}
+    for cell in list(leaves):
+        if cell[3] is not None:
+            parent = (*cell[:3], None, *cell[4:])
+            groups.setdefault(parent, set()).update(leaves.pop(cell))
+    for parent, found in groups.items():
         require(
-            rows <= found, f"{cell[:3]}: 나누기 전 칸의 카드가 포지션 칸에 없습니다"
+            parent in split_rows and parent not in leaves,
+            f"{parent[:3]}: 포지션 칸의 나누기 전 칸 기록이 다릅니다",
         )
+        require(
+            split_rows[parent] <= found,
+            f"{parent[:3]}: 나누기 전 칸의 카드가 포지션 칸에 없습니다",
+        )
+        leaves[parent] = found
 
 
 def check_ovr_leaves(state, leaves, split_rows):
@@ -514,8 +522,9 @@ def check_ovr_leaves(state, leaves, split_rows):
             edge = high + 1
         require(edge == OVR_MAX + 1, f"{group}: OVR 범위를 다 덮지 않습니다")
     for cell, rows in split_rows.items():
-        if cell[3] is None:
-            continue  # 급여 칸 분할은 포지션 칸의 잘림 때문에 포함 관계를 보장하지 않는다.
+        # OVR로 나누지 않은 칸(급여 범위를 나눈 칸 포함)은 여기서 볼 것이 없다.
+        if cell[:4] not in groups:
+            continue
         low, high = cell[4] or (OVR_MIN, OVR_MAX)
         inner = set()
         for (low2, high2), found in groups.get(cell[:4], ()):
@@ -671,7 +680,6 @@ def check_independently(
             )
         else:
             memberships |= {(cell[0], int(spid)) for spid in rows}
-    check_position_leaves(leaves, split_rows)
     for club in state["clubs"]:
         # 포지션으로 나눈 칸은 같은 급여 한 값을 공유하므로 급여 범위로만 덮음을 본다.
         spans = sorted({(low, high) for name, low, high, *_ in leaves if name == club})
@@ -683,7 +691,8 @@ def check_independently(
             edge = high + 1
         require(edge == last + 1, f"{club}: 급여 범위를 다 덮지 않습니다")
     leaf_count = len(leaves)
-    # 가장 안쪽 조건(키)부터 합친 뒤 OVR 칸을 확인한다.
+    # 가장 안쪽 조건(포지션, 키, 출생 연도)부터 합친 뒤 OVR 칸을 확인한다.
+    collapse_positions(leaves, split_rows)
     for index, name in ((6, "height"), (5, "birth")):
         collapse_detail(state, leaves, split_rows, index, DETAIL_FIELDS[name][2], name)
     check_ovr_leaves(state, leaves, split_rows)

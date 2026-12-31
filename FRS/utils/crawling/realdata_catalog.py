@@ -56,6 +56,8 @@ LIST_CAP = 200
 # 포지션까지 나눠도 200장인 칸을 나누는 OVR 범위다(2026-10-22 사용자 결정 1-나). 저장된
 # 공식 폼의 기본값과 같아야 하며, 범위 칸은 이 안에서 반씩 나눈다.
 OVR_MIN, OVR_MAX = 0, 200
+# 카드가 몰린 5강 OVR 범위다. 분할 위치를 정할 때만 쓰며 칸은 0~200을 모두 덮는다.
+OVR_DENSE = (40, 120)
 # OVR 한 값까지 200장인 칸을 더 나누는 조건(2026-12-31 시험 수집의 26 LIVE). 앞의 것부터
 # 나눈다. 값은 (최소 필드, 최대 필드, 저장된 폼의 전체 범위, 카드가 몰린 구간)이다.
 DETAIL_FIELDS = dict(
@@ -368,25 +370,34 @@ def _midpoint(low, high, dense):
     return min(max(mid, low), high - 1)
 
 
+def _position_key(cell):
+    """포지션을 뺀 칸. 같은 키의 포지션 칸은 나누기 전 칸 하나를 덮는다."""
+    return (cell.club.name, cell.low, cell.ovr, cell.birth, cell.height)
+
+
 def split_cell(cell, positions=(), *, split_ovr=False, split_detail=False):
     """정확히 200장이라 잘렸을 수 있는 칸만 나눈다. 더 나눌 수 없으면 CannotSplit.
 
-    순서: 급여 범위 → 급여 한 값의 포지션 → (`split_ovr`일 때) 포지션 칸의 OVR 범위 →
-    (`split_detail`일 때) OVR 한 값의 출생 연도, 키.
+    순서: 급여 범위 → 급여 한 값의 OVR 범위(`split_ovr`) → OVR 한 값의 출생 연도, 키
+    (`split_detail`) → 포지션. 포지션은 한 카드가 여러 칸에 나와 요청이 겹치므로 마지막에
+    쓴다(2026-12-31 사용자 결정).
     """
     if cell.position is not None:
-        if not split_ovr:
-            raise CannotSplit("포지션까지 나눈 칸은 더 나눌 수 없습니다.")
-        low, high = cell.ovr or (OVR_MIN, OVR_MAX)
-        if low < high:
-            mid = (low + high) // 2
-            return tuple(
-                Cell(cell.club, cell.low, cell.high, cell.position, span)
-                for span in ((low, mid), (mid + 1, high))
-            )
-        if not split_detail:
-            raise CannotSplit("OVR 한 값까지 나눈 칸은 더 나눌 수 없습니다.")
-        for name, (_, _, full, dense) in DETAIL_FIELDS.items():
+        raise CannotSplit("포지션까지 나눈 칸은 더 나눌 수 없습니다.")
+    if cell.low < cell.high:
+        mid = (cell.low + cell.high) // 2
+        return (
+            Cell(cell.club, cell.low, mid),
+            Cell(cell.club, mid + 1, cell.high),
+        )
+    if split_ovr:
+        ranges = [("ovr", (OVR_MIN, OVR_MAX), OVR_DENSE)]
+        if split_detail:
+            ranges += [
+                (name, full, dense)
+                for name, (_, _, full, dense) in DETAIL_FIELDS.items()
+            ]
+        for name, full, dense in ranges:
             low, high = getattr(cell, name) or full
             if low < high:
                 mid = _midpoint(low, high, dense)
@@ -394,16 +405,9 @@ def split_cell(cell, positions=(), *, split_ovr=False, split_detail=False):
                     replace(cell, **{name: span})
                     for span in ((low, mid), (mid + 1, high))
                 )
-        raise CannotSplit("출생 연도·키 한 값까지 나눈 칸은 더 나눌 수 없습니다.")
-    if cell.low < cell.high:
-        mid = (cell.low + cell.high) // 2
-        return (
-            Cell(cell.club, cell.low, mid),
-            Cell(cell.club, mid + 1, cell.high),
-        )
     if not positions:
-        raise CannotSplit("급여 한 값 칸이며 확인된 포지션 필터가 없습니다.")
-    return tuple(Cell(cell.club, cell.low, cell.high, p) for p in positions)
+        raise CannotSplit("급여 한 값 칸을 더 나눌 조건이 없습니다.")
+    return tuple(replace(cell, position=p) for p in positions)
 
 
 def validate_template(template):
@@ -621,13 +625,14 @@ class RealDataRun:
         self.card_stats = {}  # spid -> {저장 이름: 값}
         self.card_entries = {}  # spid -> 회차 순서의 응답 기록
         if split_ovr:
-            if not self.positions:
-                raise ValueError(
-                    "OVR 분할은 포지션 분할 다음 단계라 포지션 목록이 필요합니다."
-                )
             build_form(
                 self.template,
-                Cell(self.cells[0].club, 1, 1, self.positions[0], (OVR_MIN, OVR_MAX)),
+                Cell(self.cells[0].club, 1, 1, ovr=(OVR_MIN, OVR_MAX)),
+            )
+        if self.positions:
+            build_form(
+                self.template,
+                Cell(self.cells[0].club, 1, 1, self.positions[0]),
                 position_field=position_field,
             )
         if split_detail:
@@ -819,8 +824,9 @@ class RealDataRun:
                 )
             self.check_range_cell(cell, rows)
             if cell.position is not None:
-                key = (cell.club.name, cell.low)
-                self.position_seen.setdefault(key, set()).update(r.spid for r in rows)
+                self.position_seen.setdefault(_position_key(cell), set()).update(
+                    row.spid for row in rows
+                )
             if len(rows) == LIST_CAP:
                 try:
                     children = split_cell(
@@ -838,7 +844,7 @@ class RealDataRun:
                     dict(cell.describe(), rows=len(rows), into=len(children))
                 )
                 if cell.position is None and children[0].position is not None:
-                    self.position_parents[(cell.club.name, cell.low)] = {
+                    self.position_parents[_position_key(cell)] = {
                         row.spid for row in rows
                     }
                 queue[0:0] = children
@@ -857,9 +863,10 @@ class RealDataRun:
 
     def check_position_coverage(self):
         """급여 한 값을 포지션으로 나누면, 나누기 전 칸의 카드가 모두 다시 보여야 한다."""
-        for (name, salary), parent in self.position_parents.items():
-            absent = parent - self.position_seen.get((name, salary), set())
+        for key, parent in self.position_parents.items():
+            absent = parent - self.position_seen.get(key, set())
             if absent:
+                name, salary = key[:2]
                 raise CatalogStopped(
                     "position_filter",
                     f"{name} 급여 {salary}: 나누기 전 칸의 카드 {len(absent)}장이 "
@@ -886,7 +893,7 @@ class RealDataRun:
 
     def check_range_cell(self, cell, rows):
         """겹치지 않는 범위 칸이 같은 카드를 돌려주면 서버가 조건을 무시한 것이다."""
-        if not self.split_ovr or cell.position is None:
+        if not self.split_ovr:
             return
         spids = {row.spid for row in rows}
         for name, group, span in cell.range_views(self.split_detail):
@@ -983,8 +990,9 @@ class RealDataRun:
             # 포지션으로 나누지 않은 칸, 다음으로 OVR로 나누지 않은 칸을 우선한다. 큰
             # 시즌에는 둘 다 없을 수 있다.
             candidates = (
-                [c for c in filled if c[0].position is None]
+                [c for c in filled if c[0].ovr is None and c[0].position is None]
                 or [c for c in filled if c[0].ovr is None]
+                or [c for c in filled if c[0].position is None]
                 or filled
             )
             if not candidates:
@@ -1353,9 +1361,9 @@ def plan(
         split_rule="only_when_exactly_200_rows",
         split_order=[
             "salary",
-            "position",
             *(["ovr"] if split_ovr else []),
             *(["birth_year", "height"] if split_detail else []),
+            "position",
         ],
         parity_requests=len(tuple(dict.fromkeys(c.club for c in cells))),
         ability_requests=0

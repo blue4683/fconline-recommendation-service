@@ -650,23 +650,32 @@ def ovr_run(make, server, **options):
     )
 
 
-def test_ovr_split_reaches_every_card_of_a_full_position_cell(make, tmp_path):
+def test_ovr_split_reaches_every_card_without_using_positions(make, tmp_path):
     server = OvrServer()
     report = ovr_run(make, server, split_ovr=True, catalog_only=True).execute()
     assert report["status"] == "catalog_measured", report
     assert report["catalog_cards"] == 325 and report["truncated_cells"] == []
     manifest = json.loads((tmp_path / "raw/manifest.json").read_text(encoding="utf-8"))
     assert manifest["split_ovr"] is True
-    # 포지션 칸 ST(200장)만 OVR 0~100·101~200으로 나눴고, 두 칸은 200장 미만이다.
+    # 급여 7 칸을 카드가 몰린 구간에서 나누고, 200장인 81~200만 한 번 더 나눴다.
     assert manifest["split_log"][-1] == dict(
-        club="가상클럽", low=7, high=7, position="ST", rows=200, into=2
+        club="가상클럽",
+        low=7,
+        high=7,
+        position=None,
+        ovr_low=81,
+        ovr_high=200,
+        rows=200,
+        into=2,
     )
     spans = [
-        (f["n4OvrMin"], f["n4OvrMax"], f["strPosition"])
+        (f["n4OvrMin"], f["n4OvrMax"])
         for r, f in server.calls
         if r == "player_list" and (f["n4OvrMin"], f["n4OvrMax"]) != ("0", "200")
     ]
-    assert spans == [("0", "100", ",ST,"), ("101", "200", ",ST,")]
+    assert spans == [("0", "80"), ("81", "200"), ("81", "100"), ("101", "200")]
+    # OVR로 나눌 수 있으면 한 카드가 여러 칸에 나오는 포지션 조건을 쓰지 않는다.
+    assert {f.get("strPosition", "") for _, f in server.calls} == {""}
 
 
 def test_without_split_ovr_the_position_cell_stays_truncated(make, tmp_path):
@@ -687,7 +696,7 @@ def test_without_split_ovr_the_position_cell_stays_truncated(make, tmp_path):
 
 
 def test_a_single_ovr_value_with_200_cards_is_flagged_with_its_range(make):
-    # ST 300장이 모두 OVR 90이면 90~90 한 값 칸까지 나눠도 200장이라 잘림으로 남는다.
+    # ST 300장이 모두 OVR 90이면 90~90 한 값과 포지션까지 나눠도 200장이라 잘림으로 남는다.
     report = ovr_run(
         make, OvrServer(spread=1), split_ovr=True, catalog_only=True
     ).execute()
@@ -700,7 +709,7 @@ def test_a_single_ovr_value_with_200_cards_is_flagged_with_its_range(make):
             position="ST",
             ovr_low=90,
             ovr_high=90,
-            reason="OVR 한 값까지 나눈 칸은 더 나눌 수 없습니다.",
+            reason="포지션까지 나눈 칸은 더 나눌 수 없습니다.",
         )
     ]
 
@@ -712,21 +721,18 @@ def test_an_ovr_filter_that_does_not_partition_cards_stops(make, mode):
     assert report["stop_reason"]["kind"] == "ovr_filter"
 
 
-def test_ovr_split_needs_positions_and_the_default_ovr_form(make):
-    with pytest.raises(ValueError, match="포지션"):
-        make(OvrServer(), template=ovr_template(), split_ovr=True)
+def test_ovr_split_needs_the_default_ovr_form_and_comes_before_positions(make):
     with pytest.raises(ValueError, match="n4OvrMin"):
-        make(
-            OvrServer(),
-            positions=("ST",),
-            position_field="strPosition",
-            split_ovr=True,
-        )
-    single = Cell(CLUB, 7, 7, "ST", (95, 95))
+        make(OvrServer(), split_ovr=True)
+    low, high = split_cell(Cell(CLUB, 7, 7), ("ST",), split_ovr=True)
+    assert (low.ovr, high.ovr) == ((0, 80), (81, 200))
+    assert low.position is high.position is None
+    single = Cell(CLUB, 7, 7, ovr=(95, 95))
+    assert split_cell(single, ("ST",), split_ovr=True) == (
+        Cell(CLUB, 7, 7, "ST", (95, 95)),
+    )
     with pytest.raises(CannotSplit):
-        split_cell(single, ("ST",), split_ovr=True)
-    low, high = split_cell(Cell(CLUB, 7, 7, "ST"), ("ST",), split_ovr=True)
-    assert (low.ovr, high.ovr) == ((0, 100), (101, 200))
+        split_cell(single, split_ovr=True)
 
 
 def test_cli_plan_shows_the_ovr_split_step(tmp_path, capsys):
@@ -734,4 +740,4 @@ def test_cli_plan_shows_the_ovr_split_step(tmp_path, capsys):
         main(["--club", "가상클럽:13:9", "--split-ovr", "--root", str(tmp_path)]) == 0
     )
     plan = json.loads(capsys.readouterr().out)
-    assert plan["split_order"] == ["salary", "position", "ovr"]
+    assert plan["split_order"] == ["salary", "ovr", "position"]

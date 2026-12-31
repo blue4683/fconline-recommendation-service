@@ -18,6 +18,7 @@
 
 ### 데이터·관측
 
+- [전체 카드 수집 파이프라인](full-collection-pipeline.md)
 - [저장 스키마](stage-1-a-schema.md)
 - [신선도·갱신(D8)](stage-1-f-freshness-policy.md)
 - [가격·자격 근거](stage-1-f-observation-policy.md)

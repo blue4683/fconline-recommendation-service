@@ -29,6 +29,8 @@ CARDS_PER_CELL = 110
 SPLITS_PER_CELL = 0.62
 # 조각의 요청 상한 제안. 추정이 틀려도 중간에 멈추지 않게 여유를 둔다.
 CAP_MARGIN = 1.3
+# 한 번에 검색하는 작은 시즌 수의 상한. 실제 사이트에서는 2개만 확인했다(2026-12-31).
+SEASONS_PER_SEARCH = 8
 
 
 class PlanError(ValueError):
@@ -104,6 +106,27 @@ def _merge_empty(spans, weights):
     return merged
 
 
+def group_small(counts):
+    """200장 미만 시즌을 합쳐도 200장 미만이 되게 묶는다. 묶음 하나를 한 번에 검색한다."""
+    groups = []
+    for season_id, count in sorted(counts.items(), key=lambda x: (-x[1], x[0])):
+        for group in groups:
+            if (
+                len(group) < SEASONS_PER_SEARCH
+                and sum(group.values()) + count < LIST_CAP
+            ):
+                group[season_id] = count
+                break
+        else:
+            groups.append({season_id: count})
+    return [dict(sorted(group.items())) for group in groups]
+
+
+def season_argument(ids):
+    joined = [str(i) for i in ids]
+    return f"{'-'.join(joined)}:{','.join(joined)}"
+
+
 def build_plan(
     official,
     *,
@@ -124,11 +147,14 @@ def build_plan(
     if bool(positions) != bool(position_field):
         raise PlanError("포지션 필드와 값은 함께 지정해야 합니다.")
     weights = weights or {}
-    groups, small = [], []
+    groups, searches, tiny = [], [], {}
     for season_id, cards in sorted(official.items()):
         count = len(cards)
+        if count < LIST_CAP:
+            tiny[season_id] = count
+            continue
         if estimate(count) <= limit:
-            small.append((estimate(count), season_id, count))
+            searches.append({season_id: count})
             continue
         if season_id not in weights:
             raise PlanError(
@@ -136,24 +162,27 @@ def build_plan(
                 "있는 완료 실행을 --salary-weights로 지정하세요."
             )
         for span, share in split_salary(count, weights[season_id], limit):
-            groups.append(([(season_id, share)], span, estimate(share, span)))
+            groups.append(([{season_id: share}], span, estimate(share, span)))
+    searches += group_small(tiny)
     # 큰 것부터 처음 들어가는 묶음에 넣는다.
     bins = []
-    for requests, season_id, count in sorted(small, key=lambda x: (-x[0], x[1])):
+    for search in sorted(searches, key=lambda s: (-estimate(sum(s.values())), min(s))):
+        requests = estimate(sum(search.values()))
         for packed in bins:
             if packed[0] + requests <= limit:
                 packed[0] += requests
-                packed[1].append((season_id, count))
+                packed[1].append(search)
                 break
         else:
-            bins.append([requests, [(season_id, count)]])
-    groups += [(sorted(seasons), None, requests) for requests, seasons in bins]
+            bins.append([requests, [search]])
+    groups += [(sorted(found, key=min), None, requests) for requests, found in bins]
     slices = []
-    for number, (seasons, span, requests) in enumerate(groups, 1):
+    for number, (found, span, requests) in enumerate(groups, 1):
         name = f"s{number:02d}"
+        seasons = sorted((i, n) for search in found for i, n in search.items())
         arguments = ["--list-stats"]
-        for season_id, _ in seasons:
-            arguments += ["--season", f"{season_id}:{season_id}"]
+        for search in found:
+            arguments += ["--season", season_argument(search)]
         if span is not None:
             arguments += ["--salary-range", f"{span[0]}:{span[1]}"]
         if positions:

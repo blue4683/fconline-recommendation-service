@@ -75,11 +75,33 @@ def split_salary(cards, weights, limit):
                 share = round(cards * (done - taken) / total)
                 spans.append(((start, salary), share))
                 start, taken = salary + 1, done
-        over = [s for s, n in spans if estimate(n, s) > limit]
-        # 급여 한 값에 몰린 구간은 더 나눌 수 없다.
-        if not any(low < high for low, high in over) or parts >= SALARY_MAX:
+        spans = _merge_empty(spans, weights)
+        # 카드가 있는 급여가 하나뿐인 구간은 더 나눠도 요청이 줄지 않는다.
+        splittable = any(
+            estimate(n, s) > limit and len(_weighted(s, weights)) > 1 for s, n in spans
+        )
+        if not splittable or parts >= SALARY_MAX:
             return spans
         parts += 1
+
+
+def _weighted(span, weights):
+    return [salary for salary in range(span[0], span[1] + 1) if weights.get(salary)]
+
+
+def _merge_empty(spans, weights):
+    """카드가 없는 것으로 보이는 구간은 이웃에 붙인다. 급여 4~99는 빠짐없이 남는다."""
+    merged, start = [], None
+    for (low, high), share in spans:
+        if _weighted((low, high), weights):
+            merged.append(((low if start is None else start, high), share))
+            start = None
+        elif merged:
+            (first, _), kept = merged[-1]
+            merged[-1] = ((first, high), kept)
+        elif start is None:
+            start = low
+    return merged
 
 
 def build_plan(

@@ -181,6 +181,17 @@ def test_a_large_season_is_cut_into_contiguous_salary_ranges():
         assert f"{low}:{high}" in item["arguments"]
 
 
+def test_salaries_without_cards_do_not_become_their_own_slices():
+    seasons = official(s300=19000)
+    weights = {300: {5: 540, 6: 120, 7: 140, 8: 100, 9: 60, 10: 40}}
+    plan = build_plan(seasons, run_prefix="real-data-synthetic", weights=weights)
+    spans = [s["salary_range"] for s in plan["slices"]]
+    assert spans[0][0] == 4 and spans[-1][1] == 99
+    assert all(a[1] + 1 == b[0] for a, b in zip(spans, spans[1:]))
+    assert len(spans) <= len(weights[300])
+    assert all(any(low <= x <= high for x in weights[300]) for low, high in spans)
+
+
 def test_planned_arguments_are_accepted_by_the_collector(tmp_path, capsys):
     everything = cards()
     path = tmp_path / "spid.json"

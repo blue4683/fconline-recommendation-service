@@ -6,7 +6,13 @@ from itertools import count
 
 import pytest
 from test_list_stats import row_html
-from test_realdata_catalog import CLUB, EMPTY_LIST_HTML, OBSERVED, template
+from test_realdata_catalog import (
+    CLUB,
+    EMPTY_LIST_HTML,
+    OBSERVED,
+    site_position,
+    template,
+)
 
 from FRS.agent.real_material import ObservedMaterial
 from FRS.utils.crawling.realdata_catalog import (
@@ -50,7 +56,7 @@ class SeasonServer:
         columns = tuple(form[f"strSkill{i}"] for i in range(1, 5))
         assert columns in STAT_ROUNDS
         wanted = {int(i) for i in form["strSeason"].strip(",").split(",")}
-        parity = {"ST": 0, "GK": 1}.get(form.get("strPosition"))
+        parity = {"ST": 0, "GK": 1, "?": -1}.get(site_position(form))
         low, high = int(form["n4SalaryMin"]), int(form["n4SalaryMax"])
         chosen = [
             dict(
@@ -154,6 +160,39 @@ def test_parity_uses_a_position_cell_when_every_cell_was_split(tmp_path):
     assert report["salary_parity"] == "confirmed_per_club"
     assert server.calls[-1]["n1Strong"] == "11" and server.calls[-1]["strPosition"]
     assert report["catalog_cards"] == 300
+
+
+def position_run(root, change=None, **mode):
+    big = SeasonSpec("큰시즌", 300)
+    cards = {spid: 10 for spid in season_cards(300, 300)}
+    return collect(
+        root,
+        SeasonServer(cards, change),
+        [big],
+        index(cards),
+        salary_range=(10, 10),
+        positions=("ST", "GK"),
+        position_field="strPosition",
+        **(mode or dict(catalog_only=True)),
+    )
+
+
+def drop_goalkeepers(form, chosen):
+    return [] if form["strPosition"] == ",GK," else chosen
+
+
+def test_a_position_split_that_loses_cards_stops_the_run(tmp_path):
+    _, _, report = position_run(tmp_path, drop_goalkeepers)
+    assert report["status"] == "stopped"
+    assert report["stop_reason"]["kind"] == "position_filter"
+
+
+def test_the_verifier_rejects_a_position_split_that_lost_cards(tmp_path, monkeypatch):
+    monkeypatch.setattr(RealDataRun, "check_position_coverage", lambda self: None)
+    raw, processed, report = position_run(tmp_path, drop_goalkeepers, list_stats=True)
+    assert report["status"] == "completed", report
+    with pytest.raises(VerificationError, match="포지션 칸"):
+        verify(raw, processed, positions=("ST", "GK"), position_field="strPosition")
 
 
 def test_missing_and_unlisted_cards_are_reported(tmp_path):

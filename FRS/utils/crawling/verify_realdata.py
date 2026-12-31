@@ -478,6 +478,20 @@ def _club_names(state):
     return dict(zip(ids, state["clubs"], strict=True))
 
 
+def check_position_leaves(leaves, split_rows):
+    """포지션으로 나눈 급여 한 값: 나누기 전 칸의 카드가 포지션 칸에 모두 있어야 한다."""
+    for cell, rows in split_rows.items():
+        if cell[3] is not None or cell[1] != cell[2]:
+            continue
+        found = set()
+        for other, seen in (*leaves.items(), *split_rows.items()):
+            if other[:3] == cell[:3] and other[3] is not None:
+                found |= seen
+        require(
+            rows <= found, f"{cell[:3]}: 나누기 전 칸의 카드가 포지션 칸에 없습니다"
+        )
+
+
 def check_ovr_leaves(state, leaves, split_rows):
     """OVR로 나눈 칸: 범위가 0~200을 빈틈·겹침 없이 덮고, 카드가 겹치지 않으며,
     나눈 칸의 카드는 모두 그 범위 안의 마지막 칸에서 다시 보여야 한다."""
@@ -618,6 +632,8 @@ def check_independently(
         if list_stats(state) and _columns(form) != ROUND_COLUMNS[0]:
             continue  # 2~5회차는 check_list_stats가 1회차 칸과 대조한다.
         position = form.get(position_field) if position_field else None
+        if position is not None and position != blank:
+            position = position.strip(",")
         ranges = []
         for keys, default in zip(range_keys, full, strict=True):
             span = tuple(map(form.get, keys))
@@ -655,6 +671,7 @@ def check_independently(
             )
         else:
             memberships |= {(cell[0], int(spid)) for spid in rows}
+    check_position_leaves(leaves, split_rows)
     for club in state["clubs"]:
         # 포지션으로 나눈 칸은 같은 급여 한 값을 공유하므로 급여 범위로만 덮음을 본다.
         spans = sorted({(low, high) for name, low, high, *_ in leaves if name == club})

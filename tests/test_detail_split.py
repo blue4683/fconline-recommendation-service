@@ -192,12 +192,12 @@ def test_without_split_detail_the_single_ovr_cell_stays_truncated(tmp_path):
 
 
 def test_detail_splits_cover_the_saved_form_range_without_gaps():
-    cell = Cell(LIVE, 5, 5, "24,25,26", (64, 64))
+    cell = Cell(LIVE, 5, 5, ovr=(64, 64))
     first = split_cell(cell, split_ovr=True, split_detail=True)
     # 카드가 몰린 1980~2010에서 잘라 1900년대 빈 반쪽을 만들지 않는다.
     assert [c.birth for c in first] == [(1900, 1995), (1996, 2010)]
     heights = split_cell(
-        Cell(LIVE, 5, 5, "0", (64, 64), (2000, 2000)),
+        Cell(LIVE, 5, 5, ovr=(64, 64), birth=(2000, 2000)),
         split_ovr=True,
         split_detail=True,
     )

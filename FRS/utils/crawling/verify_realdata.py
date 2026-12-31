@@ -389,6 +389,7 @@ def replay(
             timing_version=timing_version(state),
             season_policy=season_policy(state, report),
             catalog=catalog,
+            salary_range=state.get("salary_range"),
         )
         holder["run"] = run
         replayed = run.execute()
@@ -507,18 +508,20 @@ def check_ovr_leaves(state, leaves, split_rows):
         require(rows <= inner, f"{cell[:4]}: 나눈 OVR 칸의 카드가 아래 칸에 없습니다")
 
 
-def check_coverage(report, official, catalog_cards):
+def check_coverage(report, official, catalog_cards, *, partial=False):
     """보고서의 시즌별 누락·목록 밖 카드를 원본의 카드 번호로 다시 센다."""
+    require(
+        report["coverage"] == ("partial" if partial else "full"),
+        "시즌 대조 범위 기록이 다릅니다",
+    )
     for season_id, known in official.items():
         collected = {s for s in catalog_cards if s // 1_000_000 == season_id}
+        expected = dict(official=len(known), collected=len(collected))
+        if not partial:
+            expected["missing"] = sorted(known - collected)
+        expected["unlisted"] = sorted(collected - known)
         require(
-            report["seasons"][str(season_id)]
-            == dict(
-                official=len(known),
-                collected=len(collected),
-                missing=sorted(known - collected),
-                unlisted=sorted(collected - known),
-            ),
+            report["seasons"][str(season_id)] == expected,
             f"{season_id}: 시즌 카드 대조 기록이 다릅니다",
         )
 
@@ -600,15 +603,17 @@ def check_independently(
     for club in state["clubs"]:
         # 포지션으로 나눈 칸은 같은 급여 한 값을 공유하므로 급여 범위로만 덮음을 본다.
         spans = sorted({(low, high) for name, low, high, *_ in leaves if name == club})
-        edge = BANDS[0][0]
+        # 조각 실행은 기록한 급여 범위만 덮는다.
+        first, last = state.get("salary_range", (BANDS[0][0], BANDS[-1][1]))
+        edge = first
         for low, high in spans:
             require(low == edge and low <= high, f"{club}: 급여 칸이 비거나 겹칩니다")
             edge = high + 1
-        require(edge == BANDS[-1][1] + 1, f"{club}: 급여 범위를 다 덮지 않습니다")
+        require(edge == last + 1, f"{club}: 급여 범위를 다 덮지 않습니다")
     check_ovr_leaves(state, leaves, split_rows)
     require(len(catalog) == report["catalog_cards"], "목록 카드 수가 다릅니다")
     if catalog_record is not None:
-        check_coverage(report, catalog_record, catalog)
+        check_coverage(report, catalog_record, catalog, partial="salary_range" in state)
     if prices_only(state):
         require(not abilities, "가격 갱신 실행에 능력치 요청이 있습니다")
         salaries = read_jsonl(processed_path / "catalog_salary.jsonl", CardSalary)

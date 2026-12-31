@@ -938,14 +938,24 @@ class RealDataRun:
                 for cell, rows in self.accepted
                 if cell.club == club and rows
             ]
-            # 포지션으로 나누지 않은 칸을 우선한다. 큰 시즌에는 없을 수 있다.
-            candidates = [c for c in filled if c[0].position is None] or filled
+            # 포지션으로 나누지 않은 칸, 다음으로 OVR로 나누지 않은 칸을 우선한다. 큰
+            # 시즌에는 둘 다 없을 수 있다.
+            candidates = (
+                [c for c in filled if c[0].position is None]
+                or [c for c in filled if c[0].ovr is None]
+                or filled
+            )
             if not candidates:
                 raise CatalogStopped("parity", f"{club.name}: 대조할 칸이 없습니다.")
             cell, rows = max(candidates, key=lambda item: len(item[1]))
             form = build_form(
                 self.template, cell, level=11, position_field=self.position_field
             )
+            if cell.ovr is not None:
+                # OVR 필터는 선택한 강화의 OVR에 걸린다(2026-12-31 실측). 같은 카드를
+                # 받으려면 범위를 강화 보너스 차이만큼 옮긴다.
+                low, high = (min(v + bonus_delta(11), OVR_MAX) for v in cell.ovr)
+                form.update(n4OvrMin=str(low), n4OvrMax=str(high))
             high_rows, _ = self.list_rows(form, 11)
             low = {row.spid: row.salary for row in rows}
             high = {row.spid: row.salary for row in high_rows}

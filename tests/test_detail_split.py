@@ -11,6 +11,7 @@ from FRS.utils.crawling.realdata_catalog import (
     LIST_CAP,
     Cell,
     SeasonSpec,
+    bonus_delta,
     main,
     split_cell,
 )
@@ -65,6 +66,9 @@ class DetailServer:
     def __call__(self, url, form, resource):
         self.calls.append(form)
 
+        # 실제 사이트처럼 OVR 값과 OVR 필터는 선택한 강화를 따른다.
+        bonus = bonus_delta(int(form["n1Strong"]))
+
         def within(name, value):
             keys = {
                 "ovr": ("n4OvrMin", "n4OvrMax"),
@@ -83,14 +87,14 @@ class DetailServer:
                 spid=spid,
                 salary=5,
                 price=1000,
-                positions=[("ST", ovr)],
+                positions=[("ST", ovr + bonus)],
                 foot="L4 - <strong>R5</strong>",
                 stats=[(c, 60 + len(c) + spid % 7) for c in columns],
             )
             for spid, (position, ovr, birth, height) in sorted(self.cards.items())
             if int(form["n4SalaryMin"]) <= 5 <= int(form["n4SalaryMax"])
             and form["strPosition"] in ("", position)
-            and within("ovr", ovr)
+            and within("ovr", ovr + bonus)
             and within("birth", birth)
             and within("height", height)
             # 나눈 칸에서만 사라지는 카드. 나누기 전 칸에는 보인다.
@@ -132,6 +136,25 @@ def test_birth_year_and_height_reach_every_card_and_verify(tmp_path):
     (raw / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(VerificationError):
         verify(raw, processed, positions=POSITIONS, position_field="strPosition")
+
+
+def test_parity_moves_the_ovr_range_with_the_reinforce_level(tmp_path):
+    # 모든 카드가 한 포지션이면 대조할 칸이 OVR로 나눈 칸뿐이다.
+    cards = {s: c for s, c in live_cards().items() if c[0] == "24,25,26"}
+    server = DetailServer(cards)
+    raw, processed, report = run(
+        tmp_path,
+        server,
+        cards,
+        list_stats=True,
+        positions=("24,25,26",),
+    )
+    assert report["status"] == "completed", report
+    (parity,) = [f for f in server.calls if f["n1Strong"] == "11"]
+    assert (parity["n4OvrMin"], parity["n4OvrMax"]) == ("79", "79")
+    assert verify(
+        raw, processed, positions=("24,25,26",), position_field="strPosition"
+    )["verified"]
 
 
 @pytest.mark.parametrize(

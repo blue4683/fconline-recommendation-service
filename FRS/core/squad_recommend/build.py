@@ -110,6 +110,7 @@ def build_squad_request(
     adjustments: Adjustments | None = None,
     team_color_basis: bool = False,
     extra_checks: bool = False,
+    budget_stretch: int | None = None,
 ) -> SquadBuildResult:
     """objective는 내부 명시 호출 전용이다. 생략하면 기존 OVR 목적을 쓴다."""
     started = monotonic()
@@ -131,6 +132,7 @@ def build_squad_request(
         t0=t0,
         player=player,
         adjustments=adjustments,
+        budget_stretch=budget_stretch,
     )
     if query.adjustments is not None:
         # 검사와 스냅샷이 같은 행을 읽도록 한 번만 순회한 사본을 함께 쓴다.
@@ -172,7 +174,11 @@ def build_squad_request(
         in_time = monotonic() - started < EXTRA_SEARCH_START_SECONDS
         if engine.status == "infeasible" and in_time:
             diagnosis = diagnose(query, objective=objective, clock=clock, **material)
-        elif engine.status == "optimal" and objective is None:
+        elif (
+            engine.status == "optimal"
+            and objective is None
+            and query.budget_stretch is None
+        ):
             tie = (
                 lowest_cost(snapshot, engine, clock=clock)
                 if in_time

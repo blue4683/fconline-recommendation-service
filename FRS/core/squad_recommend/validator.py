@@ -29,7 +29,9 @@ from FRS.core.squad_recommend.player_conditions import (
 from FRS.core.squad_recommend.snapshot import (
     RequestSnapshot,
     SnapshotQuery,
+    budget_stretch_spec,
     snapshot_spec,
+    spend_cap,
 )
 from FRS.core.squad_recommend.stat_score import (
     OFF_POSITION_UNITS,
@@ -243,6 +245,8 @@ def _read(snapshot, when):
     scored_mode = _scored(objective)
     if query.player and query.player.focus and not stat_mode:
         raise SnapshotError("player_focus_without_stat_score")
+    if query.budget_stretch is not None and objective is not None:
+        raise SnapshotError("budget_stretch_without_ovr")
     keys, used, identities = set(), {}, {}
     adjustments = query.adjustments
     pinned_people = {
@@ -296,7 +300,7 @@ def _read(snapshot, when):
             not _salary_provenance_valid(card, salary, reinforcement)
             or salary.salary > query.salary_cap
             or cost_of(query, candidate.spid, candidate.reinforce_level, price.price)
-            > query.price_cap
+            > spend_cap(query)
         ):
             raise SnapshotError("invalid_candidate_cost")
         if color.type != "club" or color.name != query.team_color:
@@ -376,6 +380,8 @@ def _read(snapshot, when):
         expected["player_conditions"] = player_conditions_spec()
     if query.adjustments is not None:
         expected["adjustments"] = adjustments_spec()
+    if query.budget_stretch is not None:
+        expected["budget_stretch"] = budget_stretch_spec()
     team_color = "team_color_basis" in data["metadata"]
     if team_color:
         if _scored(objective) or not basis_applies(
@@ -487,7 +493,7 @@ def validate_squad(snapshot, selection: SquadSelection, *, when):
             for p in players
         ):
             errors.append("pin_missing")
-    if purchase > prepared.query.price_cap:
+    if purchase > spend_cap(prepared.query):
         errors.append("over_budget")
     if total_salary > prepared.query.salary_cap:
         errors.append("over_salary")

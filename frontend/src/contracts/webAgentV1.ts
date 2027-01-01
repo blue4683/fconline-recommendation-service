@@ -18,7 +18,20 @@ export const MAX_MESSAGE_CODE_POINTS = 4000;
 export const MAX_BP_DIGITS = 34;
 export const MAX_SALARY = 2n ** 63n - 1n;
 
-export const SUPPORTED_CLUBS = ['리버풀', '첼시', '바이에른 뮌헨'] as const;
+/** FRS/schema/scope.py의 SERVICE_CLUBS와 같은 순서. */
+export const SUPPORTED_CLUBS = [
+  '리버풀',
+  '첼시',
+  '바이에른 뮌헨',
+  '레알 마드리드',
+  'FC 바르셀로나',
+  '맨체스터 유나이티드',
+  '맨체스터 시티',
+  '아스널',
+  '토트넘 홋스퍼',
+  '파리 생제르맹',
+  '유벤투스',
+] as const;
 export const SUPPORTED_REINFORCEMENTS = [5, 6, 7, 8, 9, 10, 11] as const;
 
 /** FRS/schema/scope.py의 FORMATION_SLOTS와 같은 표시 순서. 표 대조용이며 배치 계산이 아니다. */
@@ -302,7 +315,8 @@ function parseRow(value: unknown, path: string): SquadRow {
   };
 }
 
-function parseSquad(value: unknown, path: string, conditions: Conditions, checkBudget: boolean): Squad {
+/** 11명 표의 불변 조건. v2가 최저 비용 스쿼드에도 같은 검사를 쓴다. */
+export function parseSquad(value: unknown, path: string, conditions: Conditions, checkBudget: boolean): Squad {
   const o = obj(value, path);
   exactKeys(o, path, ['rows', 'total_price', 'total_salary', 'total_ovr', 'performance']);
   const rows = arr(o.rows, `${path}.rows`).map((r, i) => parseRow(r, `${path}.rows[${i}]`));

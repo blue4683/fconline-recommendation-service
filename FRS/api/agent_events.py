@@ -4,7 +4,7 @@ import hashlib
 import json
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter, field_validator
+from pydantic import Field, TypeAdapter, field_validator, model_validator
 
 from FRS.agent.candidates import canonical
 from FRS.agent.json_contract import strict_json
@@ -17,6 +17,7 @@ from FRS.api.agent_contract import (
     WireModel,
 )
 from FRS.api.agent_projection import WebOutcome, error_outcome, projection_spec
+from FRS.core.squad_recommend.snapshot import BUDGET_STRETCH
 
 MAX_BODY_BYTES = 65536
 REQUEST_DEADLINE_SECONDS = 150
@@ -50,6 +51,23 @@ class StreamRequestV2(StreamRequest):
     contract_version: Literal["web-agent.v2"]
     objective: Objective
     adjustments: WebAdjustments | None = None
+    # 화면의 예산 확장 버튼만 싣는다. 10 외의 값(null 포함)은 받지 않는다.
+    budget_stretch: (
+        Annotated[int, Field(ge=BUDGET_STRETCH, le=BUDGET_STRETCH)] | None
+    ) = None
+
+    @field_validator("budget_stretch", mode="before")
+    @classmethod
+    def given(cls, value):
+        if value is None:
+            raise ValueError("예산 확장 값이 필요합니다.")
+        return value
+
+    @model_validator(mode="after")
+    def stretch_objective(self):
+        if self.budget_stretch is not None and self.objective != "ovr":
+            raise ValueError("예산 확장은 OVR 방식에서만 지원합니다.")
+        return self
 
 
 class RequestError(ValueError):

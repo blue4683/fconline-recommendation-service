@@ -9,6 +9,12 @@
 - 같은 카드의 목록 급여(5강)가 기존 배치 급여와 다르면 그 카드만 빼고 남긴다.
 - 팀컬러 자격은 새 목록 관측을 쓴다.
 
+FP-8(docs/full-collection-pipeline.md)의 변화 감지: 가격 실행에 목록 값(`catalog_card`)이
+있으면 대표 OVR, 능력치 4개, 양발도 기존 카드와 비교한다. 다른 카드는 빼고
+`changed_cards.json`에 시즌별로 남긴다. 고정 시즌에 변화가 있으면 재수집할 시즌으로
+보고만 하고 받지 않는다. 시즌 가격 실행은 목록 값이 있고 기존 배치에 팀컬러 소속이
+없을 때만 합친다.
+
 관측 시각·기한·버전은 원래 값을 유지하고 `batch_id`만 새 배치 ID로 바꾼다. 원본은 읽기만
 하고, 새 넥슨 요청·DB 쓰기는 없다. 기본 CLI는 계획만 출력한다.
 """
@@ -21,9 +27,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from FRS.agent.real_material import ObservedMaterial, RealMaterialError
+from FRS.core.freshness import load_season_policy
 from FRS.schema.models import CardPrice, CardSalary, SourceKind, TeamColor
 from FRS.utils.crawling.merge_realdata import FILES, ORDER
+from FRS.utils.crawling.player_list_parser import PlayerListRow
 from FRS.utils.crawling.realdata_catalog import (
+    LIST_VALUE_FILE,
     PRICE_FILES,
     PRICES_COLLECTED,
     SEASON_ELIGIBILITY_BASIS,
@@ -32,8 +41,12 @@ from FRS.utils.crawling.realdata_catalog import (
 )
 
 DERIVATION = "price_refresh"
+CHANGED_FILE = "changed_cards.json"
 _PRICE_MODELS = dict(
-    card_price=CardPrice, team_color=TeamColor, catalog_salary=CardSalary
+    card_price=CardPrice,
+    team_color=TeamColor,
+    catalog_salary=CardSalary,
+    catalog_card=PlayerListRow,
 )
 
 
@@ -73,19 +86,25 @@ def _prices(processed_root, prices_id):
         or report.get("auto_activation") is not False
     ):
         raise RefreshRefused(f"{prices_id}: 완료한 가격 갱신 실행이 아닙니다.")
-    if report.get("eligibility_basis") == SEASON_ELIGIBILITY_BASIS:
-        # 시즌 가격 실행에는 팀컬러 소속이 없어 합치면 자격이 모두 사라진다.
-        raise RefreshRefused(f"{prices_id}: 시즌 가격 실행은 아직 합치지 않습니다.")
     hashes = report.get("processed_hashes")
-    if not isinstance(hashes, dict) or set(hashes) != {
-        f"{name}.jsonl" for name in PRICE_FILES
-    }:
+    legacy = {f"{name}.jsonl" for name in PRICE_FILES}
+    current = legacy | {f"{LIST_VALUE_FILE}.jsonl"}
+    if not isinstance(hashes, dict) or set(hashes) not in (legacy, current):
         raise RefreshRefused(f"{prices_id}: 가공 파일 해시 목록이 다릅니다.")
+    if (
+        report.get("eligibility_basis") == SEASON_ELIGIBILITY_BASIS
+        and set(hashes) != current
+    ):
+        raise RefreshRefused(
+            f"{prices_id}: 목록 값이 없는 시즌 가격 실행은 변화를 확인할 수 없습니다."
+        )
     for name, digest in hashes.items():
         if _sha256(path / name) != digest:
             raise RefreshRefused(f"{prices_id}: {name}의 해시가 보고서와 다릅니다.")
     rows = {}
     for name, model in _PRICE_MODELS.items():
+        if f"{name}.jsonl" not in hashes:
+            continue
         lines = (path / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()
         rows[name] = [model.model_validate(json.loads(line)) for line in lines if line]
         if any(
@@ -96,8 +115,34 @@ def _prices(processed_root, prices_id):
     return path, report, rows
 
 
+def changed_values(card, row):
+    """급여를 뺀 목록 값 가운데 기존 카드와 다른 것을 {이름: [이전, 새 값]}으로 준다."""
+    changes = {}
+    if card.position_ovr != row.listed_position_ovr:
+        changes["position_ovr"] = [
+            dict(card.position_ovr),
+            dict(row.listed_position_ovr),
+        ]
+    stats = {
+        name: [card.stats.get(name), value]
+        for name, value in row.displayed_stats.items()
+        if card.stats.get(name) != value
+    }
+    if stats:
+        changes["stats"] = stats
+    before = [card.left_foot, card.right_foot]
+    after = [row.left_foot, row.right_foot]
+    if before != after:
+        changes["feet"] = [before, after]
+    return changes
+
+
 def refresh_records(base, prices):
-    """기존 카드·급여·강화에 새 가격·자격을 붙인다. (합친 행, 제외 목록)을 돌려준다."""
+    """기존 카드·급여·강화에 새 가격·자격을 붙인다.
+
+    (합친 행, 제외 목록, 변한 카드)를 돌려준다. 목록 값이 없는 옛 가격 실행은 급여만
+    비교하며 변한 카드는 None이다.
+    """
     listed = {row.spid: row.salary for row in prices["catalog_salary"]}
     if len(listed) != len(prices["catalog_salary"]):
         raise RefreshRefused("목록 급여에 같은 카드가 두 번 있습니다.")
@@ -111,6 +156,20 @@ def refresh_records(base, prices):
         if base_salary.get(spid) != listed[spid]
     ]
     kept = (base_cards & set(listed)) - {row["spid"] for row in mismatched}
+    changes = None
+    if "catalog_card" in prices:
+        rows = {row.spid: row for row in prices["catalog_card"]}
+        if (
+            len(rows) != len(prices["catalog_card"])
+            or {spid: row.salary for spid, row in rows.items()} != listed
+        ):
+            raise RefreshRefused("목록 값과 목록 급여의 카드나 급여가 다릅니다.")
+        changes = {
+            card.spid: found
+            for card in base["cards"]
+            if card.spid in rows and (found := changed_values(card, rows[card.spid]))
+        }
+        kept -= set(changes)
     merged = {
         key: [row for row in base[key] if row.spid in kept]
         for key in ("cards", "salaries", "reinforcements")
@@ -122,17 +181,49 @@ def refresh_records(base, prices):
         missing_price=sorted(base_cards - set(listed)),
         salary_mismatch=mismatched,
     )
-    return merged, excluded
+    if changes is not None:
+        excluded["value_changed"] = sorted(changes)
+        for row in mismatched:
+            changes.setdefault(row["spid"], {})["salary"] = [
+                row["base_salary"],
+                row["listed_salary"],
+            ]
+    return merged, excluded, changes
+
+
+def _by_season(changes):
+    seasons = {}
+    for spid in sorted(changes):
+        seasons.setdefault(str(spid // 1_000_000), []).append(
+            dict(spid=spid, fields=changes[spid])
+        )
+    return seasons
+
+
+def _recollect(changes):
+    """변화가 있는 고정 시즌. 다시 받을지는 사람이 정한다."""
+    policy = load_season_policy()
+    return sorted({s // 1_000_000 for s in changes if policy.volatile_entry(s) is None})
+
+
+def _loaded(processed_root, base_id, prices_id):
+    material, base = _base(processed_root, base_id)
+    path, report, prices = _prices(processed_root, prices_id)
+    if report["eligibility_basis"] == SEASON_ELIGIBILITY_BASIS and base["team_colors"]:
+        # 시즌 검색에는 소속이 없어 합치면 기존 자격이 모두 사라진다.
+        raise RefreshRefused(
+            f"{prices_id}: 팀컬러 소속이 있는 배치에는 시즌 가격 실행을 합치지 않습니다."
+        )
+    return material, base, path, report, prices
 
 
 def plan(processed_root, base_id, prices_id, refreshed_id):
     validate_run_id(refreshed_id)
     if refreshed_id in (base_id, prices_id) or base_id == prices_id:
         raise RefreshRefused("기준·가격·새 배치 ID는 서로 달라야 합니다.")
-    _, base = _base(processed_root, base_id)
-    _, _, prices = _prices(processed_root, prices_id)
-    merged, excluded = refresh_records(base, prices)
-    return dict(
+    _, base, _, _, prices = _loaded(processed_root, base_id, prices_id)
+    merged, excluded, changes = refresh_records(base, prices)
+    result = dict(
         refreshed_id=refreshed_id,
         derivation=DERIVATION,
         base=base_id,
@@ -141,6 +232,12 @@ def plan(processed_root, base_id, prices_id, refreshed_id):
         excluded={key: len(value) for key, value in excluded.items()},
         network_requests=0,
     )
+    if changes is not None:
+        result.update(
+            changed_seasons={k: len(v) for k, v in _by_season(changes).items()},
+            recollect_seasons=_recollect(changes),
+        )
+    return result
 
 
 def refresh(processed_root, base_id, prices_id, refreshed_id, *, clock=None):
@@ -150,9 +247,10 @@ def refresh(processed_root, base_id, prices_id, refreshed_id, *, clock=None):
     target = processed_root / refreshed_id
     if target.exists():
         raise RefreshRefused(f"{refreshed_id}가 이미 있습니다. 덮어쓰지 않습니다.")
-    material, base = _base(processed_root, base_id)
-    prices_path, prices_report, prices = _prices(processed_root, prices_id)
-    merged, excluded = refresh_records(base, prices)
+    material, base, prices_path, prices_report, prices = _loaded(
+        processed_root, base_id, prices_id
+    )
+    merged, excluded, changes = refresh_records(base, prices)
     target.mkdir(parents=True)
     for key, rows in merged.items():
         lines = "".join(
@@ -192,6 +290,18 @@ def refresh(processed_root, base_id, prices_id, refreshed_id, *, clock=None):
             for name in sorted(FILES.values())
         },
     )
+    if changes is not None:
+        seasons = _by_season(changes)
+        (target / CHANGED_FILE).write_text(
+            json.dumps(seasons, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+            newline="\n",
+        )
+        report.update(
+            changed_cards_sha256=_sha256(target / CHANGED_FILE),
+            changed_seasons={k: len(v) for k, v in seasons.items()},
+            recollect_seasons=_recollect(changes),
+        )
     (target / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
     )
@@ -246,9 +356,16 @@ def verify_refreshed(processed_root, refreshed_id):
             "cards_by_club",
             "excluded",
             "processed_hashes",
+            "changed_cards_sha256",
+            "changed_seasons",
         ):
-            if again[key] != report[key]:
+            if again.get(key) != report.get(key):
                 raise RefreshRefused(f"다시 만든 보고서의 {key}가 다릅니다.")
+        if "changed_cards_sha256" in report and (
+            _sha256(processed_root / refreshed_id / CHANGED_FILE)
+            != report["changed_cards_sha256"]
+        ):
+            raise RefreshRefused(f"{CHANGED_FILE}의 해시가 보고서와 다릅니다.")
     return dict(
         refreshed_id=refreshed_id,
         verified=True,

@@ -29,6 +29,7 @@ from FRS.schema.models import (
 )
 
 RUN_ID_PATTERN = r"real-data-[a-z0-9]+(?:-[a-z0-9]+)*"
+TEAM_COLOR_FILE = "team_color.jsonl"
 _FILES = {
     "cards": (PlayerCard, "player_card"),
     "salaries": (CardSalary, "card_salary"),
@@ -96,6 +97,51 @@ def _completed_report(path, run_id):
     return report
 
 
+def team_color_report(path, run_id):
+    """팀컬러 자료로 쓸 수 있는 실행의 보고서.
+
+    완료 실행이거나, 클럽 검색으로 소속을 받은 가격 실행(`--prices-only`)이다.
+    시즌 검색에는 소속이 없어 받지 않는다.
+    """
+    report_path = path / "report.json"
+    if report_path.is_file():
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        if report.get("mode") == "prices_only":
+            if (
+                report.get("status") != "prices_collected"
+                or report.get("run_id") != run_id
+                or report.get("auto_activation") is not False
+                or report.get("eligibility_basis") != "club_career_search"
+                or TEAM_COLOR_FILE not in (report.get("processed_hashes") or {})
+            ):
+                raise RealMaterialError(
+                    "팀컬러로 쓸 수 있는 소속 실행의 보고서가 아닙니다."
+                )
+            return report
+    return _completed_report(path, run_id)
+
+
+def parse_rows(text, model, batch_id):
+    rows = tuple(
+        model.model_validate(json.loads(line)) for line in text.splitlines() if line
+    )
+    if any(row.source != SourceKind.WEB or row.batch_id != batch_id for row in rows):
+        raise RealMaterialError("관측 출처/배치 계약과 일치하지 않습니다.")
+    return rows
+
+
+def read_team_colors(processed_root, run_id):
+    """보고서 해시를 확인한 소속 행과 보고서."""
+    if not isinstance(run_id, str) or not re.fullmatch(RUN_ID_PATTERN, run_id):
+        raise RealMaterialError("실행 ID가 실데이터 실행 형식이 아닙니다.")
+    path = Path(processed_root) / run_id
+    report = team_color_report(path, run_id)
+    data = (path / TEAM_COLOR_FILE).read_bytes()
+    if hashlib.sha256(data).hexdigest() != report["processed_hashes"][TEAM_COLOR_FILE]:
+        raise RealMaterialError(f"{TEAM_COLOR_FILE}의 해시가 보고서와 다릅니다.")
+    return parse_rows(data.decode("utf-8"), TeamColor, run_id), report
+
+
 class ObservedMaterial:
     """`MaterialProvider` 프로토콜을 따른다. 읽기 전용이며 네트워크를 쓰지 않는다.
 
@@ -141,9 +187,10 @@ class ObservedMaterial:
             if re.fullmatch(RUN_ID_PATTERN, run_id) is None:
                 raise RealMaterialError("묶음의 실행 ID 형식이 다릅니다.")
             path = processed_root / run_id
-            if run_id not in reports:
-                reports[run_id] = _completed_report(path, run_id)
-            if reports[run_id]["processed_hashes"][f"{name}.jsonl"] != digest:
+            # 소속만 받은 실행은 팀컬러에만 쓸 수 있다.
+            read = team_color_report if name == "team_color" else _completed_report
+            reports[name] = read(path, run_id)
+            if reports[name]["processed_hashes"][f"{name}.jsonl"] != digest:
                 raise RealMaterialError(f"{name}의 해시가 묶음과 다릅니다.")
             self.sources[name] = (run_id, path, digest)
         # 시즌 코드 파일 같은 카드 부속 자료는 카드 실행에서 읽는다.
@@ -153,9 +200,7 @@ class ObservedMaterial:
             status="completed",
             source_mode="release",
             auto_activation=False,
-            eligibility_basis=reports[self.sources["team_color"][0]].get(
-                "eligibility_basis"
-            ),
+            eligibility_basis=reports["team_color"].get("eligibility_basis"),
             processed_hashes={
                 f"{name}.jsonl": self.sources[name][2] for name in RESOURCE_NAMES
             },
@@ -226,15 +271,5 @@ class ObservedMaterial:
         result = {}
         for key, (model, name) in _FILES.items():
             lines = contents[f"{name}.jsonl"].decode("utf-8")
-            rows = tuple(
-                model.model_validate(json.loads(line))
-                for line in lines.splitlines()
-                if line
-            )
-            if any(
-                row.source != SourceKind.WEB or row.batch_id != self.sources[name][0]
-                for row in rows
-            ):
-                raise RealMaterialError("관측 출처/배치 계약과 일치하지 않습니다.")
-            result[key] = rows
+            result[key] = parse_rows(lines, model, self.sources[name][0])
         return result

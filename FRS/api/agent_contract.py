@@ -28,8 +28,13 @@ from FRS.core.squad_recommend.adjustments import (
     PinItem,
 )
 from FRS.core.squad_recommend.player_conditions import GROUP_SLOTS
+from FRS.core.squad_recommend.snapshot import (
+    BUDGET_STRETCH,
+    over_budget,
+    stretched_cap,
+)
 from FRS.schema.models import Position
-from FRS.schema.scope import FORMATION_SLOTS, PRIORITY_CLUBS
+from FRS.schema.scope import FORMATION_SLOTS, SERVICE_CLUBS
 
 WEB_CONTRACT = "web-agent.v1"
 DataMode = Literal["synthetic", "observed"]
@@ -66,7 +71,7 @@ class WebConditions(WireModel):
     def supported(self):
         if (
             int(self.salary_cap) > 2**63 - 1
-            or self.team_color not in PRIORITY_CLUBS
+            or self.team_color not in SERVICE_CLUBS
             or self.formation not in FORMATION_SLOTS
             or not self.allowed_reinforcements
             or self.allowed_reinforcements != sorted(set(self.allowed_reinforcements))
@@ -143,10 +148,17 @@ class WebConditionsV2(WebConditions):
     ) = None
     focus: WebFocus | None = None
     adjustments: WebAdjustments | None = None
+    # 확장 요청의 결과에만 있다. price_cap은 입력한 원래 예산이다.
+    budget_stretch: (
+        Annotated[int, Field(ge=BUDGET_STRETCH, le=BUDGET_STRETCH)] | None
+    ) = None
 
     @model_serializer(mode="wrap")
     def omit_absent(self, handler):
-        return _without_absent(handler(self), ("player_rules", "focus", "adjustments"))
+        return _without_absent(
+            handler(self),
+            ("player_rules", "focus", "adjustments", "budget_stretch"),
+        )
 
 
 class WebIssue(WireModel):
@@ -166,10 +178,11 @@ class WebSupported(WireModel):
     @model_validator(mode="after")
     def fixed_scope(self):
         if self.model_dump() not in (
+            # 급여를 고정하지 않는 옛 계약은 기본값(3개 클럽)이다.
             SupportedConditions().model_dump(mode="json"),
-            SupportedConditions(required_fields=GAME_REQUIRED_FIELDS).model_dump(
-                mode="json"
-            ),
+            SupportedConditions(
+                required_fields=GAME_REQUIRED_FIELDS, clubs=SERVICE_CLUBS
+            ).model_dump(mode="json"),
         ):
             raise ValueError("고정 지원 목록이 일치하지 않습니다.")
         return self
@@ -356,6 +369,12 @@ class WebRowV2(WebRow):
         return self
 
 
+class WebOverBudget(WireModel):
+    amount: BP
+    # 0.1% 단위로 올림한 초과율.
+    percent: Annotated[str, Field(pattern=r"^(0|[1-9][0-9]*)\.[0-9]$")]
+
+
 class WebSquadV2(WebSquad):
     rows: Annotated[list[WebRowV2], Field(min_length=11, max_length=11)]
     outfield_ovr: Annotated[int, Field(ge=0, le=2000)]
@@ -366,10 +385,14 @@ class WebSquadV2(WebSquad):
     purchase_price: (
         Annotated[str, Field(max_length=36, pattern=r"^(0|[1-9][0-9]*)$")] | None
     ) = None
+    # 확장 결과가 실제로 예산을 넘었을 때만 있다.
+    over_budget: WebOverBudget | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent(self, handler):
-        return _without_absent(handler(self), ("team_color", "purchase_price"))
+        return _without_absent(
+            handler(self), ("team_color", "purchase_price", "over_budget")
+        )
 
     @model_validator(mode="after")
     def team_color_sums(self):
@@ -466,10 +489,88 @@ class WebObjective(WireModel):
         return self
 
 
+class WebBudgetDiagnosis(WireModel):
+    reason: Literal["budget"]
+    # 증명한 최소 구매 비용. 참고가격 기준이며 반올림하지 않는다.
+    min_price: BP
+
+
+class WebPositionDiagnosis(WireModel):
+    reason: Literal["position"]
+    slots: Annotated[list[Text], Field(min_length=1, max_length=11)]
+
+
+class WebCombinationDiagnosis(WireModel):
+    reason: Literal["combination"]
+
+
+WebDiagnosis = Annotated[
+    WebBudgetDiagnosis | WebPositionDiagnosis | WebCombinationDiagnosis,
+    Field(discriminator="reason"),
+]
+
+
+class WebTieSlot(WireModel):
+    slot: Text
+    base: ScoreText
+    lowest_cost: ScoreText
+
+
+def _units(text):
+    return int(text.replace(".", ""))
+
+
+class WebTieStatScores(WireModel):
+    """두 스쿼드를 같은 실험 정책으로 계산한 능력치 점수."""
+
+    policy: WebPolicy
+    base: ScoreText
+    lowest_cost: ScoreText
+    slots: Annotated[list[WebTieSlot], Field(min_length=11, max_length=11)]
+
+    @model_validator(mode="after")
+    def sums(self):
+        row_limit = SCORE_LIMITS["stat_score"][0]
+        for name in ("base", "lowest_cost"):
+            rows = [_units(getattr(row, name)) for row in self.slots]
+            if max(rows) > row_limit or sum(rows) != _units(getattr(self, name)):
+                raise ValueError("능력치 점수 합계가 일치하지 않습니다.")
+        return self
+
+
+class WebTie(WireModel):
+    """같은 OVR 합의 최저 비용 비교. found가 아니면 스쿼드가 없다."""
+
+    status: Literal["found", "same", "unchecked"]
+    squad: WebSquadV2 | None = None
+    stat_scores: WebTieStatScores | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent(self, handler):
+        return _without_absent(handler(self), ("squad", "stat_scores"))
+
+    @model_validator(mode="after")
+    def by_status(self):
+        found = self.status == "found"
+        if (self.squad is not None) != found or (
+            self.stat_scores is not None and not found
+        ):
+            raise ValueError("found에만 비교 스쿼드가 있습니다.")
+        return self
+
+
 class WebFinalV2(WebFinal):
     conditions: WebConditionsV2 | None
     squad: WebSquadV2 | None
     objective: WebObjective
+    # 해 없음 결과에서 증명한 경우에만 싣는다.
+    diagnosis: WebDiagnosis | None = None
+    # OVR 방식 optimal 결과에는 항상 있고 다른 결과에는 없다.
+    tie: WebTie | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent(self, handler):
+        return _without_absent(handler(self), ("diagnosis", "tie"))
 
     @model_validator(mode="after")
     def consistent(self):
@@ -480,17 +581,27 @@ class WebFinalV2(WebFinal):
             None
             if self.conditions is None
             else self.conditions.model_dump(
-                mode="json", exclude={"player_rules", "focus", "adjustments"}
+                mode="json",
+                exclude={"player_rules", "focus", "adjustments", "budget_stretch"},
             )
         )
-        if self.squad is not None and self.squad.purchase_price is not None:
-            # 보유가 있으면 예산은 구매 비용으로 본다. v1 검사에는 합계를 허용한다.
+        if (
+            self.squad is not None
+            and conditions is not None
+            and (
+                self.squad.purchase_price is not None
+                or self.conditions.budget_stretch is not None
+            )
+        ):
+            # 보유와 확장의 상한은 아래에서 지불액으로 본다. v1 검사에는 합계를 허용한다.
             conditions["price_cap"] = str(
                 max(int(conditions["price_cap"]), int(self.squad.total_price))
             )
         WebFinal.model_validate(
             {
-                **self.model_dump(mode="json", exclude={"objective"}),
+                **self.model_dump(
+                    mode="json", exclude={"objective", "diagnosis", "tie"}
+                ),
                 "conditions": conditions,
                 "squad": None
                 if self.squad is None
@@ -503,6 +614,7 @@ class WebFinalV2(WebFinal):
                         "total_score": True,
                         "team_color": True,
                         "purchase_price": True,
+                        "over_budget": True,
                         "rows": {
                             "__all__": {
                                 "score_units",
@@ -526,6 +638,9 @@ class WebFinalV2(WebFinal):
             raise ValueError("팀컬러 클럽이 요청과 다릅니다.")
         self._player_conditions()
         self._adjusted()
+        self._stretched()
+        self._diagnosed()
+        self._tied()
         success = self.status in ("optimal", "feasible")
         scored = self.objective.id in SCORED_OBJECTIVES
         value = self.objective.value
@@ -566,6 +681,91 @@ class WebFinalV2(WebFinal):
             raise ValueError("다요소 성공 결과에는 세 단계 요약이 순서대로 필요합니다.")
         return self
 
+    def _spend_limit(self):
+        """지불할 수 있는 상한. 확장 요청만 입력한 예산보다 크다."""
+        price_cap = int(self.conditions.price_cap)
+        stretch = self.conditions.budget_stretch
+        return price_cap if stretch is None else stretched_cap(price_cap, stretch)
+
+    def _stretched(self):
+        stretch = None if self.conditions is None else self.conditions.budget_stretch
+        if stretch is not None and self.objective.id != "ovr":
+            raise ValueError("예산 확장은 OVR 방식에만 있습니다.")
+        if self.squad is None:
+            return
+        shown = self.squad.over_budget
+        if stretch is None:
+            if shown is not None:
+                raise ValueError("확장이 아닌 결과에 초과 표시가 있습니다.")
+            return
+        paid = int(
+            self.squad.total_price
+            if self.squad.purchase_price is None
+            else self.squad.purchase_price
+        )
+        if paid > self._spend_limit():
+            raise ValueError("확장한 예산 상한을 넘었습니다.")
+        expected = over_budget(paid, int(self.conditions.price_cap))
+        if (None if shown is None else shown.model_dump()) != expected:
+            raise ValueError("초과액이 지불액과 다릅니다.")
+
+    def _tied(self):
+        found = self.tie
+        if (found is not None) != (
+            self.objective.id == "ovr"
+            and self.status == "optimal"
+            and self.conditions.budget_stretch is None
+        ):
+            raise ValueError(
+                "최저 비용 비교는 확장이 아닌 OVR 방식 optimal 결과에만 있습니다."
+            )
+        if found is None or found.status != "found":
+            return
+        # 비교 스쿼드도 자리·강화·급여·예산·지정·약발·팀컬러 검사를 모두 통과해야 한다.
+        WebFinalV2.model_validate(
+            {
+                **self.model_dump(mode="json"),
+                "squad": found.squad.model_dump(mode="json"),
+                "tie": dict(status="same"),
+            }
+        )
+        basis = self.objective.ovr_basis
+
+        def reached(squad):
+            return squad.team_color.total_ovr if basis else squad.total_ovr
+
+        def paid(squad):
+            return int(
+                squad.total_price
+                if squad.purchase_price is None
+                else squad.purchase_price
+            )
+
+        if reached(found.squad) != reached(self.squad) or paid(found.squad) >= paid(
+            self.squad
+        ):
+            raise ValueError("비교 스쿼드는 같은 OVR 합에서 더 싸야 합니다.")
+        scores = found.stat_scores
+        if scores is not None and [row.slot for row in scores.slots] != list(
+            FORMATION_SLOTS[self.conditions.formation]
+        ):
+            raise ValueError("능력치 점수의 자리 순서가 포메이션과 다릅니다.")
+
+    def _diagnosed(self):
+        found = self.diagnosis
+        if found is None:
+            return
+        if self.status != "infeasible" or self.conditions is None:
+            raise ValueError("진단은 해 없음 결과에만 있습니다.")
+        if found.reason == "budget" and int(found.min_price) <= self._spend_limit():
+            raise ValueError("최소 예산이 요청 예산보다 커야 합니다.")
+        if found.reason == "position":
+            slots = FORMATION_SLOTS[self.conditions.formation]
+            if len(set(found.slots)) != len(found.slots) or not set(
+                found.slots
+            ).issubset(slots):
+                raise ValueError("진단한 자리가 포메이션에 없습니다.")
+
     def _adjusted(self):
         """지정과 결과 행, 보유 표시, 구매 비용을 대조한다."""
         if self.squad is None:
@@ -595,9 +795,7 @@ class WebFinalV2(WebFinal):
             raise ValueError("구매 비용은 보유 지정이 있을 때만 싣습니다.")
         if owned:
             paid = sum(int(row.price) for row in rows if not row.owned)
-            if paid != int(self.squad.purchase_price) or paid > int(
-                self.conditions.price_cap
-            ):
+            if paid != int(self.squad.purchase_price) or paid > self._spend_limit():
                 raise ValueError("구매 비용이 일치하지 않습니다.")
 
     def _player_conditions(self):

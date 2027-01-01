@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 from pydantic import ValidationError
 
@@ -18,6 +19,8 @@ from FRS.agent.candidates import (
 from FRS.agent.graph import agent_spec
 from FRS.agent.presentation import (
     adjustments_presentation_spec,
+    budget_stretch_presentation_spec,
+    diagnosis_presentation_spec,
     missing_data_presentation_spec,
     multi_factor_presentation_spec,
     ovr_value_presentation_spec,
@@ -45,6 +48,7 @@ from FRS.core.request_normalization import (
     SupportedConditions,
     conditions_spec,
     normalize_conditions,
+    supported_clubs,
 )
 from FRS.core.squad_recommend.adjustments import adjustments_spec
 from FRS.core.squad_recommend.objective import (
@@ -53,7 +57,7 @@ from FRS.core.squad_recommend.objective import (
     MultiFactorObjective,
     OvrValueObjective,
 )
-from FRS.core.squad_recommend.snapshot import RequestSnapshot
+from FRS.core.squad_recommend.snapshot import RequestSnapshot, budget_stretch_spec
 from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
 from FRS.core.team_color import basis_applies, rules_version, squad_team_color
 
@@ -175,6 +179,16 @@ def projection_v2_spec():
         player_presentation=player_presentation_spec()["presentation_version"],
         rule_kinds=dict(_RULE_KINDS),
         expiry="data_expired_drops_squad_and_stage_summary",
+        diagnosis_presentation=diagnosis_presentation_spec(
+            presentation_spec()["presentation_version"]
+        )["presentation_version"],
+        diagnosis_expiry="dropped_with_original_answer_after_its_observation_deadline",
+        tie="lowest_paid_price_at_the_same_reference_ovr_on_the_same_snapshot",
+        tie_stat_scores=stat_score_policy(),
+        budget_stretch=budget_stretch_spec(),
+        budget_stretch_presentation=budget_stretch_presentation_spec(
+            presentation_spec()["presentation_version"]
+        )["presentation_version"],
     )
     return {**spec, "projection_version": hashlib.sha256(canonical(spec)).hexdigest()}
 
@@ -208,6 +222,8 @@ class WebOutcome:
     _payload: bytes
     _snapshot: RequestSnapshot | None = None
     contract: str = WEB_CONTRACT
+    # 진단이 있으면 그 기한이 지난 뒤 돌려줄 원래 답.
+    _fallback: dict | None = None
 
     def encode_payload(self, *, clock):
         if type(self._payload) is not bytes:
@@ -226,6 +242,8 @@ class WebOutcome:
         final = _FINAL[self.contract]
         body = final.model_validate(body).model_dump(mode="json")
         encoded = canonical(body)
+        if "diagnosis" in body and (self._snapshot is None or self._fallback is None):
+            raise ValueError("진단 결과의 원래 근거가 없습니다.")
         if self._snapshot is not None:
             if (
                 body["snapshot"] is None
@@ -239,7 +257,20 @@ class WebOutcome:
                 if self.contract == WEB_CONTRACT_V2:
                     body["objective"]["stages"] = []
                     body["objective"].pop("value", None)
+                    body.pop("diagnosis", None)
+                    body.pop("tie", None)
                 return canonical(final.model_validate(body).model_dump(mode="json"))
+            deadline = (self._fallback or {}).get("valid_until")
+            if "diagnosis" in body and deadline is not None:
+                when = datetime.fromisoformat(checked["evaluated_at"])
+                if when >= datetime.fromisoformat(deadline):
+                    # 예산을 푼 관측만 만료됐다. 원래 해 없음 답은 그대로 유효하다.
+                    body.pop("diagnosis")
+                    body["answer"] = self._fallback["answer"]
+                    body["versions"]["presentation"] = self._fallback[
+                        "presentation_version"
+                    ]
+                    return canonical(final.model_validate(body).model_dump(mode="json"))
         elif body["status"] in ("optimal", "feasible"):
             raise ValueError("성공 결과의 원래 스냅샷이 없습니다.")
         return encoded
@@ -268,6 +299,7 @@ def project_result(
     free_rules=False,
     adjustments=None,
     names=None,
+    budget_stretch=None,
 ):
     """복구/모델 호출 없이 원문-준비-도메인 결과의 결합을 검사한다.
 
@@ -278,7 +310,11 @@ def project_result(
             raise ValueError("명시한 자료 모드가 필요합니다.")
         if contract not in _FINAL or (
             contract == WEB_CONTRACT
-            and (objective is not None or adjustments is not None)
+            and (
+                objective is not None
+                or adjustments is not None
+                or budget_stretch is not None
+            )
         ):
             raise ValueError("요청 계약과 방식이 일치하지 않습니다.")
         if type(objective) not in _OBJECTIVE_IDS:
@@ -296,6 +332,7 @@ def project_result(
             free_rules=free_rules,
             adjustments=adjustments,
             names=names,
+            budget_stretch=budget_stretch,
         )
     except (ValueError, TypeError, KeyError, ValidationError):
         return error_outcome()
@@ -349,8 +386,17 @@ def _final(body, snapshot, *, contract, objective, presented=None):
         body["objective"]["value"] = pinned["value"]
     if (presented or {}).get("ovr_basis"):
         body["objective"]["ovr_basis"] = presented["ovr_basis"]
-    squad = body["squad"]
-    if squad is not None:
+    if (presented or {}).get("diagnosis"):
+        body["diagnosis"] = presented["diagnosis"]
+    tie = (presented or {}).get("tie")
+    if tie is not None:
+        scores = tie.get("stat_scores")
+        if scores is not None and scores["policy"] != stat_score_policy():
+            raise ValueError("비교 점수 정책이 서비스 정책과 다릅니다.")
+        body["tie"] = tie
+    for squad in (body["squad"], None if tie is None else tie.get("squad")):
+        if squad is None:
+            continue
         for row in squad["rows"]:
             row.setdefault("score_units", None)
             row.setdefault("score", None)
@@ -369,7 +415,11 @@ def _final(body, snapshot, *, contract, objective, presented=None):
                 row["team_color_ovr"] = row["raw_ovr"] + bonus
     final = WebFinalV2.model_validate(body)
     return WebOutcome(
-        "final", canonical(final.model_dump(mode="json")), snapshot, WEB_CONTRACT_V2
+        "final",
+        canonical(final.model_dump(mode="json")),
+        snapshot,
+        WEB_CONTRACT_V2,
+        (presented or {}).get("diagnosis_fallback"),
     )
 
 
@@ -387,6 +437,7 @@ def _project(
     free_rules,
     adjustments,
     names,
+    budget_stretch,
 ):
     if (
         type(result) is not CandidateRunResult
@@ -421,9 +472,10 @@ def _project(
             conditions=None,
             issues=issues,
             supported=SupportedConditions(
+                clubs=supported_clubs(fixed_salary_cap),
                 required_fields=conditions_spec(fixed_salary_cap=fixed_salary_cap)[
                     "required_fields"
-                ]
+                ],
             ).model_dump(mode="json"),
             squad=None,
             snapshot=None,
@@ -553,6 +605,8 @@ def _project(
         if agent.build.snapshot.to_dict()["query"].get("adjustments") != applied:
             raise ValueError("요청의 지정과 스냅샷이 다릅니다.")
         contents = agent.build.snapshot.to_dict()
+        if contents["query"].get("budget_stretch") != budget_stretch:
+            raise ValueError("요청의 예산 확장과 스냅샷이 다릅니다.")
         expected = (
             contract == WEB_CONTRACT_V2
             and type(objective) in (type(None), OvrValueObjective)
@@ -586,6 +640,7 @@ def _project(
         clock=clock,
         data_mode=data_mode,
         objective=_OBJECTIVE_IDS[type(objective)],
+        budget_stretch=budget_stretch,
     ).to_dict()
     versions.update(
         selection="unused"
@@ -626,9 +681,10 @@ def _project(
     body["versions"] = versions
     if body["supported"] is None:
         body["supported"] = SupportedConditions(
+            clubs=supported_clubs(fixed_salary_cap),
             required_fields=conditions_spec(fixed_salary_cap=fixed_salary_cap)[
                 "required_fields"
-            ]
+            ],
         ).model_dump(mode="json")
     return _final(
         body, snapshot, contract=contract, objective=objective, presented=presented

@@ -17,7 +17,7 @@ from FRS.core.request_normalization.amounts import MAX_SOURCE_LENGTH
 from FRS.core.request_normalization.conditions import validate_salary_policy
 from FRS.schema.scope import (
     FORMATION_SLOTS,
-    PRIORITY_CLUBS,
+    SERVICE_CLUBS,
     SUPPORTED_REINFORCEMENTS,
 )
 
@@ -70,9 +70,7 @@ _LEVEL_CLAUSE = (
     r"|[0-9]+\s*~\s*[0-9]+\s*강"
     r"|[0-9]+\s*강(?:\s*,\s*[0-9]+\s*강)*"
 )
-_CLUB_CLAUSE = "|".join(
-    sorted((*PRIORITY_CLUBS, *_CLUB_ALIASES), key=len, reverse=True)
-)
+_CLUB_CLAUSE = "|".join(sorted((*SERVICE_CLUBS, *_CLUB_ALIASES), key=len, reverse=True))
 # 공백으로 이어 쓴 문장에서 조건 하나로 떼어 낼 수 있는 표현.
 _CLAUSE = re.compile(
     rf"(?:(?:예산은|예산)\s+{_AMOUNT}(?:\s*이하)?"
@@ -277,7 +275,7 @@ def _field(original, start, end):
     bare = _BARE_BUDGET.fullmatch(text)
     if bare is not None and re.search(_UNIT, bare[1]):
         return "price_cap", start, start + bare.end(1)
-    if text in PRIORITY_CLUBS or text in _CLUB_ALIASES:
+    if text in SERVICE_CLUBS or text in _CLUB_ALIASES:
         return "team_color", start, end
     if (
         text in FORMATION_SLOTS

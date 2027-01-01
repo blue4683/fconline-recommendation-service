@@ -19,14 +19,18 @@ import {
   type StageName,
   type StageStatus,
 } from '../contracts/webAgentV2';
+import { diagnosisText } from '../utils/diagnosis';
 import type { AnyFinalResult, Outcome } from '../services/agentSession';
 import type { CardFetcher, TeamColorFetcher } from '../services/cards';
-import { BONUS_STAT_LABELS, type TeamColorCard } from '../contracts/teamColor';
+import { BONUS_STAT_LABELS, TEAM_COLOR_CLUBS, type TeamColorCard } from '../contracts/teamColor';
 import { bigIntRatioPercent, formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
 import { OBJECTIVE_COPY, placementLabel } from '../utils/objective';
 import type { AdjustAction } from '../utils/adjustments';
 import FormationPitch from './FormationPitch.vue';
 import SquadTable from './SquadTable.vue';
+import StretchPanel from './StretchPanel.vue';
+import { canStretch } from '../utils/stretch';
+import TieCompare, { type TieView } from './TieCompare.vue';
 
 const props = defineProps<{
   outcome: Outcome;
@@ -36,9 +40,14 @@ const props = defineProps<{
   fetchTeamColor?: TeamColorFetcher | null;
   /** 선수 지정을 쓸 수 없는 이유. */
   adjustBlocked?: string | null;
+  /** 예산 확장 버튼을 쓸 수 있는 연결인지. */
+  stretchAllowed?: boolean;
+  stretchOutcome?: Outcome | null;
+  stretchRunning?: boolean;
+  stretchExpired?: boolean;
 }>();
 
-const emit = defineEmits<{ adjust: [action: AdjustAction] }>();
+const emit = defineEmits<{ adjust: [action: AdjustAction]; stretch: [] }>();
 
 /** 팀컬러 적용 전환. 다음 추천에도 유지하도록 부모가 가진다. */
 const teamColorWanted = defineModel<boolean>('teamColor', { default: false });
@@ -213,6 +222,19 @@ const objectiveCopy = computed(() => OBJECTIVE_COPY[v2.value?.objective.id ?? 'o
 const scoreBarMax = computed(() => SCORE_LIMITS[v2.value?.objective.id === STAT_SCORE ? 'stat_score' : 'gk_priority_multi_factor'].row);
 const showSquad = computed(() => final.value?.squad != null && !props.expired);
 
+/** 같은 OVR 합의 최저 비용 비교. 보이는 스쿼드를 바꿔도 결과 자체는 바뀌지 않는다. */
+const tie = computed(() => (showSquad.value ? (v2.value?.tie ?? null) : null));
+const lowest = computed(() => (tie.value?.status === 'found' ? tie.value : null));
+const tieView = ref<TieView>('base');
+const shownSquad = computed(() =>
+  tieView.value === 'lowest' && lowest.value ? lowest.value.squad : (final.value?.squad ?? null),
+);
+const diagnosis = computed(() => {
+  const result = v2.value;
+  if (!result?.diagnosis || !result.conditions || props.expired) return null;
+  return diagnosisText(result.diagnosis, result.conditions);
+});
+
 const selectedSlot = ref<string | null>(null);
 
 type CardPanelState =
@@ -235,6 +257,7 @@ watch(
   () => final.value,
   () => {
     cardCache.value = {};
+    tieView.value = 'base';
   },
 );
 
@@ -252,7 +275,7 @@ watch(
 );
 
 const selectedPlayer = computed<(SquadRow | SquadRowV2) | null>(() => {
-  const rows = final.value?.squad?.rows;
+  const rows = shownSquad.value?.rows;
   if (!rows || !showSquad.value) return null;
   return rows.find((r) => r.slot === selectedSlot.value) ?? rows[0] ?? null;
 });
@@ -369,8 +392,18 @@ function footDisplay(card: CardDetail): string {
   return `L${card.left_foot ?? '-'} / R${card.right_foot ?? '-'}`;
 }
 
-const teamColor = computed(() => (showSquad.value ? (v2.value?.squad?.team_color ?? null) : null));
+const teamColor = computed(() => {
+  // v1 스쿼드에는 팀컬러 필드가 없다.
+  const squad = shownSquad.value as Partial<NonNullable<FinalResultV2['squad']>> | null;
+  return showSquad.value ? (squad?.team_color ?? null) : null;
+});
 const colorOn = computed(() => teamColorWanted.value && teamColor.value !== null);
+
+/** 보너스 규칙이 없는 클럽. 전환 버튼이 없는 이유를 오류가 아닌 안내로 적는다. */
+const clubWithoutColor = computed(() => {
+  const club = final.value?.conditions?.team_color;
+  return showSquad.value && !teamColor.value && club && !TEAM_COLOR_CLUBS.includes(club) ? club : null;
+});
 
 const colorSummary = computed(() => {
   const c = teamColor.value;
@@ -394,7 +427,7 @@ onUnmounted(() => colorAbort?.abort());
 const colorQuery = computed(() => {
   const player = selectedPlayer.value;
   const color = teamColor.value;
-  const rows = final.value?.squad?.rows;
+  const rows = shownSquad.value?.rows;
   if (!colorOn.value || !player || !color || !rows) return null;
   return {
     spid: player.spid,
@@ -640,6 +673,20 @@ function versionText(v: Record<string, string>): string {
         <span>급여·비용이 늘어나는 것은 보장하지 않습니다.</span>
       </p>
 
+      <p v-if="diagnosis" class="diagnosis" data-testid="diagnosis">{{ diagnosis }}</p>
+
+      <TieCompare
+        v-if="lowest && v2?.squad"
+        v-model:view="tieView"
+        :base="v2.squad"
+        :lowest="lowest.squad"
+        :scores="lowest.stat_scores"
+        :team-basis="teamBasis"
+      />
+      <p v-else-if="tie" class="tie-line" data-testid="tie-line">
+        {{ tie.status === 'same' ? '같은 OVR 합에서 더 싼 조합이 없습니다.' : '최저 비용 조합은 확인하지 못했습니다.' }}
+      </p>
+
       <ul v-if="final.issues.length" class="issues" data-testid="issues">
         <li v-for="(issue, i) in final.issues" :key="i">
           <span class="issue-field">{{ FIELD_LABELS[issue.field] ?? issue.field }}</span>
@@ -663,13 +710,25 @@ function versionText(v: Record<string, string>): string {
           {{ teamBasis ? '팀컬러를 적용한 OVR로 골랐습니다.' : '추천은 기본 능력치로 골랐습니다.' }}<template v-if="colorOn"> 팀컬러 OVR은 세부 능력치 보너스를 제외한 값입니다.</template>
         </p>
       </div>
+      <p v-else-if="clubWithoutColor" class="team-color-note" data-testid="team-color-none">
+        {{ clubWithoutColor }} 팀컬러 보너스는 아직 지원하지 않습니다. 추천과 표시 능력치는 기본값입니다.
+      </p>
 
       <!-- 넓은 전술 보드 (좌) + 통합 다크 스카우팅 인스펙터 (우) -->
-      <div v-if="showSquad && final.squad && final.conditions" class="squad-layout">
+      <StretchPanel
+        v-if="stretchAllowed && v2 && !expired && canStretch(v2)"
+        :base="v2"
+        :outcome="stretchOutcome ?? null"
+        :running="stretchRunning ?? false"
+        :expired="stretchExpired ?? false"
+        @ask="emit('stretch')"
+      />
+
+      <div v-if="showSquad && shownSquad && final.conditions" class="squad-layout">
         <FormationPitch
           class="pitch-col"
           :formation="final.conditions.formation"
-          :rows="final.squad.rows"
+          :rows="shownSquad.rows"
           :selected-slot="selectedSlot"
           :show-score="scored"
           :team-color="colorOn"
@@ -850,8 +909,8 @@ function versionText(v: Record<string, string>): string {
       </template>
 
       <SquadTable
-        v-if="showSquad && final.squad"
-        :squad="final.squad"
+        v-if="showSquad && shownSquad"
+        :squad="shownSquad"
         :scores="scored"
         :team-color="colorOn"
         :pinned-slots="pinnedSlots"
@@ -959,6 +1018,12 @@ function versionText(v: Record<string, string>): string {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 1rem;
+  font-size: 0.8125rem;
+  color: var(--ink-primary);
+}
+
+.diagnosis,
+.tie-line {
   font-size: 0.8125rem;
   color: var(--ink-primary);
 }

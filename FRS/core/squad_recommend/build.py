@@ -4,6 +4,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime
+from time import monotonic
 from typing import Callable, Iterable
 
 from FRS.core.candidate_search.search import BatchSelection
@@ -14,6 +15,8 @@ from FRS.core.request_normalization import (
     normalize_conditions,
 )
 from FRS.core.squad_recommend.adjustments import Adjustments, check_adjustments
+from FRS.core.squad_recommend.diagnosis import Diagnosis, diagnose
+from FRS.core.squad_recommend.lowest_cost import Tie, lowest_cost
 from FRS.core.squad_recommend.objective import (
     MultiFactorObjective,
     OvrValueObjective,
@@ -49,6 +52,14 @@ class SquadBuildResult:
     engine: EngineResult | None = None
     # (코드, 안내). 있으면 스냅샷과 엔진 없이 되묻는다.
     adjustment_issues: tuple[tuple[str, str], ...] = ()
+    # infeasible 진단. 요청했고 증명한 경우에만 있다.
+    diagnosis: Diagnosis | None = None
+    # 같은 OVR 합의 최저 비용 비교. 요청했고 OVR 방식이 optimal일 때만 있다.
+    tie: Tie | None = None
+
+
+# 추천 계산을 시작한 지 이 시간이 지났으면 추가 계산을 하지 않는다.
+EXTRA_SEARCH_START_SECONDS = 60.0
 
 
 def build_spec(*, fixed_salary_cap=None):
@@ -98,8 +109,11 @@ def build_squad_request(
     player: PlayerConditions | None = None,
     adjustments: Adjustments | None = None,
     team_color_basis: bool = False,
+    extra_checks: bool = False,
+    budget_stretch: int | None = None,
 ) -> SquadBuildResult:
     """objective는 내부 명시 호출 전용이다. 생략하면 기존 OVR 목적을 쓴다."""
+    started = monotonic()
     normalized = normalize_conditions(
         original, extracted, fixed_salary_cap=fixed_salary_cap
     )
@@ -118,6 +132,7 @@ def build_squad_request(
         t0=t0,
         player=player,
         adjustments=adjustments,
+        budget_stretch=budget_stretch,
     )
     if query.adjustments is not None:
         # 검사와 스냅샷이 같은 행을 읽도록 한 번만 순회한 사본을 함께 쓴다.
@@ -136,16 +151,39 @@ def build_squad_request(
         )
         if issues:
             return SquadBuildResult(normalized, version, adjustment_issues=issues)
-    snapshot = build_snapshot(
-        query,
+    if extra_checks:
+        # 추가 계산이 같은 자료를 다시 읽으므로 한 번만 순회한 사본을 쓴다.
+        cards, salaries, prices, reinforcements, team_colors = (
+            tuple(rows)
+            for rows in (cards, salaries, prices, reinforcements, team_colors)
+        )
+    material = dict(
         cards=cards,
         salaries=salaries,
         prices=prices,
         reinforcements=reinforcements,
         team_colors=team_colors,
-        objective=objective,
-        team_color=team_color_basis,
     )
-    # 비용이 큰 검증·만료 확인은 기존 엔진이 마친다. 이후 자료 재조회/표 생성은 없다.
+    snapshot = build_snapshot(
+        query, **material, objective=objective, team_color=team_color_basis
+    )
+    # 비용이 큰 검증·만료 확인은 기존 엔진이 마친다. 이후 표 생성은 없다.
     engine = solve_squad(snapshot, clock=clock)
-    return SquadBuildResult(normalized, version, snapshot, engine)
+    diagnosis = tie = None
+    if extra_checks:
+        in_time = monotonic() - started < EXTRA_SEARCH_START_SECONDS
+        if engine.status == "infeasible" and in_time:
+            diagnosis = diagnose(query, objective=objective, clock=clock, **material)
+        elif (
+            engine.status == "optimal"
+            and objective is None
+            and query.budget_stretch is None
+        ):
+            tie = (
+                lowest_cost(snapshot, engine, clock=clock)
+                if in_time
+                else Tie("unchecked")
+            )
+    return SquadBuildResult(
+        normalized, version, snapshot, engine, diagnosis=diagnosis, tie=tie
+    )

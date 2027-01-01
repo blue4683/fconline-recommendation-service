@@ -33,3 +33,7 @@ class AgentDependencies:
     adjustments: Adjustments | None = None
     # 웹 v2만 켠다. 조건에 해당하면 팀컬러를 적용한 OVR로 고른다.
     team_color_basis: bool = False
+    # 웹 v2만 켠다. 추천 뒤의 추가 계산(해 없음 진단, 최저 비용 비교)을 한다.
+    extra_checks: bool = False
+    # 웹 v2의 확장 버튼 요청만 10이다. 원문이나 모델에서 받지 않는다.
+    budget_stretch: int | None = None

@@ -20,7 +20,7 @@ from FRS.schema.models import (
     TeamColorType,
     Text,
 )
-from FRS.schema.scope import PRIORITY_CLUBS
+from FRS.schema.scope import SERVICE_CLUBS
 
 
 class BatchSelection(BaseModel):
@@ -169,7 +169,7 @@ def candidate_search(
     prices: Iterable[CardPrice],
     reinforcements: Iterable[ReinforceStats],
     team_colors: Iterable[TeamColor],
-    supported_clubs=PRIORITY_CLUBS,
+    supported_clubs=SERVICE_CLUBS,
     group_cache: dict | None = None,
     free_spids: frozenset[int] = frozenset(),
 ) -> SearchResult:

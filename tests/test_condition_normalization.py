@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
+from FRS.agent.candidates import prepare_candidates
 from FRS.core.request_normalization import SourceSpan
 from FRS.core.request_normalization.conditions import (
     ConditionValueError,
@@ -19,6 +20,7 @@ from FRS.core.request_normalization.conditions import (
     parse_reinforcements,
     parse_salary,
 )
+from FRS.schema.scope import SERVICE_CLUBS
 
 DEFAULT_TEXTS = {
     "price_cap": "1조 5천억",
@@ -502,3 +504,14 @@ def test_unknown_fields_or_numeric_extractions_are_not_silently_discarded():
         ExtractedConditions(price_cap=1500000000000)
     with pytest.raises(ValidationError):
         ExtractedConditions(nation="가상 국적")
+
+
+@pytest.mark.parametrize("club", SERVICE_CLUBS[3:])
+def test_added_clubs_work_only_with_the_fixed_salary_contract(club):
+    message = f"예산 1조, {club}, 4-2-3-1, 5강으로 구성해줘."
+    prepared = prepare_candidates(message, fixed_salary_cap=315)
+    assert prepared.status == "ready"
+    spaced = prepare_candidates(f"예산 1조 {club} 4-2-3-1 5강", fixed_salary_cap=315)
+    assert spaced.status == "ready"
+    legacy = prepare_candidates(f"{message[:-1]} 급여 300.")
+    assert legacy.status != "ready"

@@ -7,6 +7,9 @@ import { arr, decimalString, exactKeys, fail, int, obj, str, type Obj } from './
 
 export const SCHEMA_VERSION_TEAM_COLOR = 'agent-card-team-color.v1';
 
+/** 서버에 팀컬러 보너스 규칙이 있는 클럽. 그 밖의 클럽 결과에는 squad.team_color가 없는 것이 정상이다. */
+export const TEAM_COLOR_CLUBS: readonly string[] = ['리버풀', '첼시', '바이에른 뮌헨'];
+
 export interface ClubColor {
   name: string;
   tier: number;

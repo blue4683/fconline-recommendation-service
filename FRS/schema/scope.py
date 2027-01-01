@@ -14,7 +14,19 @@ LOCAL_PATHS = MappingProxyType(
         "models": ROOT / "artifacts/models",
     }
 )
+# 합성 시연 자료와 기존 수집 도구의 클럽. 바꾸면 합성 자료 bytes가 달라진다.
 PRIORITY_CLUBS = ("리버풀", "첼시", "바이에른 뮌헨")
+# 추천·조회·묶음 검사가 받는 클럽. 이름은 공식 검색 화면 표기다.
+SERVICE_CLUBS = PRIORITY_CLUBS + (
+    "레알 마드리드",
+    "FC 바르셀로나",
+    "맨체스터 유나이티드",
+    "맨체스터 시티",
+    "아스널",
+    "토트넘 홋스퍼",
+    "파리 생제르맹",
+    "유벤투스",
+)
 SUPPORTED_REINFORCEMENTS = tuple(range(5, 12))
 SUPPORTED_TEAM_COLOR_TYPES = frozenset({TeamColorType.CLUB})
 

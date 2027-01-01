@@ -45,7 +45,7 @@ from FRS.api.agent_runtime import (
     utc_now,
 )
 from FRS.api.log import log_event, log_failure
-from FRS.schema.scope import PRIORITY_CLUBS
+from FRS.schema.scope import SERVICE_CLUBS
 
 
 class RunStopped(RuntimeError):
@@ -242,13 +242,30 @@ def requested_names(service, body, material):
     )
     if not needs_names(body.message, preparation):
         return None
-    records = load_scope(material, service.batches, teams=PRIORITY_CLUBS)
+    records = load_scope(material, service.batches, teams=SERVICE_CLUBS)
     return club_names(records["cards"], records["team_colors"], service.batches)
+
+
+def log_extras(result, request_id):
+    """추가 계산의 종류만 남긴다. 금액, 자리, 카드 ID는 남기지 않는다."""
+    build = None if result.agent_result is None else result.agent_result.build
+    if build is None:
+        return
+    if build.diagnosis is not None:
+        log_event(
+            "diagnosis",
+            app="agent",
+            request_id=request_id,
+            reason=build.diagnosis.reason,
+        )
+    if build.tie is not None:
+        log_event("tie", app="agent", request_id=request_id, status=build.tie.status)
 
 
 def execute(service, body, lease, clock, t0):
     objective = requested_objective(service, body)
     adjustments = requested_adjustments(body)
+    budget_stretch = getattr(body, "budget_stretch", None)
 
     def guarded_clock():
         lease.check()
@@ -276,8 +293,11 @@ def execute(service, body, lease, clock, t0):
             adjustments=adjustments,
             names=names,
             team_color_basis=body.contract_version == WEB_CONTRACT_V2,
+            extra_checks=body.contract_version == WEB_CONTRACT_V2,
+            budget_stretch=budget_stretch,
         ).run(body.message, t0=t0)
         lease.check()
+        log_extras(result, body.request_id)
         if result.outcome == "free_text_unavailable":
             # 사유 코드만 남긴다. 원문과 모델 응답은 기록하지 않는다.
             log_event(
@@ -301,6 +321,7 @@ def execute(service, body, lease, clock, t0):
             free_rules=True,
             adjustments=adjustments,
             names=names,
+            budget_stretch=budget_stretch,
         )
     except RunStopped:
         return error_outcome("request_deadline")
@@ -492,6 +513,9 @@ def create_agent_app(
                 name: len(getattr(adjustments, name))
                 for name in ("exclude", "pin", "owned")
             }
+        if getattr(body, "budget_stretch", None) is not None:
+            # 확장 요청인지 여부만 남긴다. 예산과 초과액은 남기지 않는다.
+            record["budget_stretch"] = True
         state = readiness()
         if state["status"] != "ready":
             return reject("agent_unavailable", 503, state["reason"])

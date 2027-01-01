@@ -15,7 +15,11 @@ import statistics
 from datetime import datetime, timezone
 from pathlib import Path
 
-from FRS.agent.real_material import ObservedMaterial, RealMaterialError
+from FRS.agent.real_material import (
+    ObservedMaterial,
+    RealMaterialError,
+    read_team_colors,
+)
 from FRS.agent.release import (
     CARD_BOUND,
     RELEASE_VERSION,
@@ -25,7 +29,7 @@ from FRS.agent.release import (
     release_path,
 )
 from FRS.schema.models import DataStatus, TeamColorType
-from FRS.schema.scope import PRIORITY_CLUBS
+from FRS.schema.scope import PRIORITY_CLUBS, SERVICE_CLUBS
 
 # 첫 전체 수집 뒤에 다시 정할 값이다.
 MAX_LOST_CARDS = 0.01
@@ -41,6 +45,13 @@ def _open(processed_root, run_id):
     try:
         material = ObservedMaterial(processed_root, run_id)
         return material, material.load(material.batches)
+    except RealMaterialError as error:
+        raise ReleaseRefused(f"{run_id}: {error}") from None
+
+
+def _open_team_colors(processed_root, run_id):
+    try:
+        return read_team_colors(processed_root, run_id)
     except RealMaterialError as error:
         raise ReleaseRefused(f"{run_id}: {error}") from None
 
@@ -114,20 +125,22 @@ def _club_counts(rows):
                 if row.type == TeamColorType.CLUB and row.name == club
             }
         )
-        for club in PRIORITY_CLUBS
+        for club in SERVICE_CLUBS
     }
 
 
 def check_team_colors(rows, base_rows):
+    """기준에 있던 클럽의 소속 수를 비교한다. 처음 넣는 클럽은 수만 남긴다."""
     after, before = _club_counts(rows), _club_counts(base_rows)
     clubs = {
-        club: dict(cards=after[club], reference=before[club]) for club in PRIORITY_CLUBS
+        club: dict(cards=after[club], reference=before[club]) for club in SERVICE_CLUBS
     }
     return dict(
         passed=all(
             before[club] > 0
             and abs(after[club] - before[club]) / before[club] <= MAX_TEAM_COLOR_CHANGE
-            for club in PRIORITY_CLUBS
+            for club in SERVICE_CLUBS
+            if before[club] or club in PRIORITY_CLUBS
         ),
         clubs=clubs,
         limit=MAX_TEAM_COLOR_CHANGE,
@@ -163,12 +176,21 @@ def build_release(
         team_color=team_colors,
     )
     assert len({roles[name] for name in CARD_BOUND}) == 1
-    opened = {}
     for run_id in (cards, prices, team_colors):
         if is_release_id(run_id):
             raise ReleaseRefused(f"{run_id}: 자료에는 완료 실행을 지정해야 합니다.")
+    opened = {}
+    for run_id in (cards, prices):
         if run_id not in opened:
             opened[run_id] = _open(processed_root, run_id)
+    # 팀컬러는 소속만 받은 실행도 쓸 수 있다.
+    if team_colors in opened:
+        material, data = opened[team_colors]
+        team_rows, team_report = data["team_colors"], material.report
+    else:
+        team_rows, team_report = _open_team_colors(processed_root, team_colors)
+    reports = {run_id: material.report for run_id, (material, _) in opened.items()}
+    reports[team_colors] = team_report
     reference_id = previous or baseline_run
     reference, base = _open(processed_root, reference_id)
     card_material, card_data = opened[cards]
@@ -180,18 +202,14 @@ def build_release(
             # 이전 묶음의 시즌 대조는 그 카드 실행의 보고서에 있다.
             json.loads((reference.path / "report.json").read_text(encoding="utf-8")),
         ),
-        truncated_cells=check_truncated(
-            [material.report for material, _ in opened.values()]
-        ),
+        truncated_cells=check_truncated(list(reports.values())),
         price_change=check_price_change(opened[prices][1]["prices"], base["prices"]),
-        team_color_cards=check_team_colors(
-            opened[team_colors][1]["team_colors"], base["team_colors"]
-        ),
+        team_color_cards=check_team_colors(team_rows, base["team_colors"]),
     )
     resources = {
         name: dict(
             run_id=roles[name],
-            sha256=opened[roles[name]][0].report["processed_hashes"][f"{name}.jsonl"],
+            sha256=reports[roles[name]]["processed_hashes"][f"{name}.jsonl"],
         )
         for name in RESOURCE_NAMES
     }

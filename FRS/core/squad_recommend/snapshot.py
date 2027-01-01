@@ -66,7 +66,39 @@ from FRS.schema.models import (
     TeamColorType,
     Text,
 )
-from FRS.schema.scope import FORMATION_SLOTS, PRIORITY_CLUBS
+from FRS.schema.scope import FORMATION_SLOTS, SERVICE_CLUBS
+
+# 사용자가 확장 버튼으로 요청한 경우에만 예산의 110%까지 쓴다.
+BUDGET_STRETCH = 10
+_PRICE_LIMIT = 10**34 - 1
+
+
+def stretched_cap(price_cap, percent=BUDGET_STRETCH):
+    """예산을 percent만큼 넓힌 상한. 정수로만 계산한다."""
+    return price_cap * (100 + percent) // 100
+
+
+def spend_cap(query):
+    """지불할 수 있는 상한. query.price_cap은 입력한 원래 예산 그대로 둔다."""
+    if query.budget_stretch is None:
+        return query.price_cap
+    return stretched_cap(query.price_cap, query.budget_stretch)
+
+
+def over_budget(paid, price_cap):
+    """예산을 넘긴 금액과 0.1% 단위로 올림한 초과율. 넘지 않았으면 None이다."""
+    if paid <= price_cap:
+        return None
+    tenths = ((paid - price_cap) * 1000 + price_cap - 1) // price_cap
+    return dict(amount=str(paid - price_cap), percent=f"{tenths // 10}.{tenths % 10}")
+
+
+def budget_stretch_spec():
+    return dict(
+        percent=BUDGET_STRETCH,
+        spend_cap="price_cap_times_100_plus_percent_floor_divided_by_100",
+        price_cap="kept_as_entered",
+    )
 
 
 class SnapshotQuery(BaseModel):
@@ -84,15 +116,20 @@ class SnapshotQuery(BaseModel):
     t0: AwareDatetime
     player: PlayerConditions | None = None
     adjustments: Adjustments | None = None
+    budget_stretch: (
+        Annotated[int, Field(strict=True, ge=BUDGET_STRETCH, le=BUDGET_STRETCH)] | None
+    ) = None
 
     @model_serializer(mode="wrap")
     def _omit_player(self, handler):
-        # 선수 조건·지정이 없는 스냅샷의 bytes를 도입 전과 같게 유지한다.
+        # 선수 조건·지정·예산 확장이 없는 스냅샷의 bytes를 도입 전과 같게 유지한다.
         data = handler(self)
         if self.player is None:
             data.pop("player", None)
         if self.adjustments is None:
             data.pop("adjustments", None)
+        if self.budget_stretch is None:
+            data.pop("budget_stretch", None)
         return data
 
     @field_validator("adjustments")
@@ -307,7 +344,7 @@ def build_snapshot(
     prices: Iterable[CardPrice],
     reinforcements: Iterable[ReinforceStats],
     team_colors: Iterable[TeamColor],
-    supported_clubs=PRIORITY_CLUBS,
+    supported_clubs=SERVICE_CLUBS,
     objective: MultiFactorObjective
     | StatScoreObjective
     | OvrValueObjective
@@ -332,6 +369,8 @@ def build_snapshot(
     scored_mode = objective is not None and not value_mode
     if query.player and query.player.focus and not stat_mode:
         raise ValueError("공격 점수 우선은 능력치 점수 목적에서만 지원합니다.")
+    if query.budget_stretch is not None and objective is not None:
+        raise ValueError("예산 확장은 OVR 목적에서만 지원합니다.")
     field_positions = tuple(p for p in Position if p != GK_SLOT)
     if query.team_color not in supported_clubs:
         raise ValueError("지원하지 않는 클럽입니다.")
@@ -372,7 +411,7 @@ def build_snapshot(
                     search_query = CandidateQuery(
                         position=position,
                         salary_cap=query.salary_cap,
-                        price_cap=query.price_cap,
+                        price_cap=min(spend_cap(query), _PRICE_LIMIT),
                         team_color=query.team_color,
                         reinforce_level=level,
                         when=query.t0,
@@ -561,6 +600,8 @@ def build_snapshot(
         metadata["player_conditions"] = player_conditions_spec()
     if query.adjustments is not None:
         metadata["adjustments"] = adjustments_spec()
+    if query.budget_stretch is not None:
+        metadata["budget_stretch"] = budget_stretch_spec()
     content = dict(
         query=query.model_dump(mode="json"),
         metadata=metadata,

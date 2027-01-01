@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import type { SquadV2 } from '../contracts/webAgentV2';
 import type { AnyFinalResult, Outcome } from '../services/agentSession';
 import type { Phase } from '../services/useRecommendation';
+import { diagnosisText } from '../utils/diagnosis';
 import { bigIntRatioPercent, formatTime, groupDigits, koreanUnits } from '../utils/format';
 
 const props = defineProps<{
@@ -44,6 +45,9 @@ const view = computed<{
         return { tone: 'info', badge: 'VERIFIED · FEASIBLE (UNPROVEN)', alertReason: null };
       case 'infeasible': {
         const c = o.result.conditions;
+        if (c && 'diagnosis' in o.result && o.result.diagnosis) {
+          return { tone: 'alert', badge: 'INFEASIBLE · NO SOLUTION', alertReason: diagnosisText(o.result.diagnosis, c) };
+        }
         const reason = c
           ? `예산 ${koreanUnits(c.price_cap)} · 급여 ${groupDigits(c.salary_cap)} 이하 · ${c.team_color} ${c.formation} 조건을 만족하는 11인 조합이 현재 자료에 없습니다.`
           : '주어진 예산·급여 상한 조건을 만족하는 11인 조합이 현재 자료에 없습니다.';

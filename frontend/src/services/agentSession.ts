@@ -116,6 +116,10 @@ export async function runStream(
         if (event.payload.data_mode !== dataMode) throw new ContractError('final.data_mode: started의 자료 모드와 다릅니다');
         if (request.contract_version === CONTRACT_VERSION_V2 && 'objective' in event.payload) {
           if (event.payload.objective.id !== request.objective) throw new ContractError('final.objective.id: 요청한 방식과 다릅니다');
+          const { conditions } = event.payload as FinalResultV2;
+          if (conditions && conditions.budget_stretch !== request.budget_stretch) {
+            throw new ContractError('final.conditions.budget_stretch: 요청의 예산 확장과 다릅니다');
+          }
         }
         return { kind: 'final', result: event.payload };
       case 'error':

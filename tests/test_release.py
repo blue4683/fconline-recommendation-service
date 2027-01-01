@@ -309,3 +309,78 @@ def test_service_opens_a_release_by_its_id(processed):
     assert service.health(OBSERVED + timedelta(hours=1))["status"] == "ready"
     records_ = load_scope(service.material, service.batches, teams=PRIORITY_CLUBS[:1])
     assert records_["cards"]
+
+
+def write_club_run(processed, run_id, **overrides):
+    """클럽 검색 가격 실행. 소속·가격·목록 급여 파일만 있다."""
+    write_run(processed, run_id)
+    path = processed / run_id
+    report = json.loads((path / "report.json").read_text(encoding="utf-8"))
+    for name in ("player_card", "card_salary", "reinforce_stats"):
+        (path / f"{name}.jsonl").unlink()
+        del report["processed_hashes"][f"{name}.jsonl"]
+    report.update(mode="prices_only", status="prices_collected", **overrides)
+    (path / "report.json").write_text(json.dumps(report), encoding="utf-8")
+
+
+def test_team_colours_can_come_from_a_club_only_run(processed):
+    write_club_run(processed, "real-data-members")
+    release = build(processed, team_colors="real-data-members")
+    assert release["checks"]["team_color_cards"]["passed"]
+    write_release(processed, release)
+
+    material = ObservedMaterial(processed, RELEASE)
+    rows = material.load(material.batches)
+    assert {row.batch_id for row in rows["team_colors"]} == {"real-data-members"}
+    assert {row.batch_id for row in rows["cards"]} == {A}
+    assert material.report["eligibility_basis"] == "club_career_search"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        dict(status="stopped"),
+        dict(eligibility_basis="season_search_without_membership"),
+        dict(run_id="real-data-other"),
+    ],
+)
+def test_unfinished_or_memberless_club_runs_are_refused(processed, overrides):
+    run_id = "real-data-members"
+    write_run(processed, run_id)
+    path = processed / run_id / "report.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report.update(mode="prices_only", status="prices_collected")
+    report.update(overrides)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ReleaseRefused):
+        build(processed, team_colors=run_id)
+
+
+def test_a_club_only_run_cannot_supply_cards_or_prices(processed):
+    write_club_run(processed, "real-data-members")
+    for options in (dict(cards="real-data-members"), dict(prices="real-data-members")):
+        with pytest.raises(ReleaseRefused):
+            build(processed, **options)
+
+
+def test_new_clubs_are_counted_and_old_clubs_are_still_compared(processed):
+    def add_club(rows):
+        first = rows["team_colors"][0]
+        rows["team_colors"].append({**first, "name": "레알 마드리드"})
+
+    write_run(processed, "real-data-wider", change=add_club)
+    check = build(processed, team_colors="real-data-wider")["checks"]
+    assert check["team_color_cards"]["passed"]
+    assert check["team_color_cards"]["clubs"]["레알 마드리드"] == dict(
+        cards=1, reference=0
+    )
+    # 기준에 있던 클럽이 사라지면 여전히 실패한다.
+    write_run(
+        processed,
+        "real-data-lost",
+        change=lambda rows: rows.update(
+            team_colors=[r for r in rows["team_colors"] if r["name"] != "첼시"]
+        ),
+    )
+    lost = build(processed, team_colors="real-data-lost")
+    assert not lost["checks"]["team_color_cards"]["passed"]

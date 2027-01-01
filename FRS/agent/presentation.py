@@ -17,10 +17,15 @@ from FRS.core.squad_recommend.objective import (
     OVR_CONCESSION,
     OVR_VALUE,
 )
+from FRS.core.squad_recommend.performance import PerformanceQuery
 from FRS.core.squad_recommend.player_conditions import weak_foot
-from FRS.core.squad_recommend.snapshot import RequestSnapshot
+from FRS.core.squad_recommend.snapshot import RequestSnapshot, over_budget
 from FRS.core.squad_recommend.solver import EngineResult
-from FRS.core.squad_recommend.stat_score import STAT_SCORE, stat_score_spec
+from FRS.core.squad_recommend.stat_score import (
+    STAT_SCORE,
+    StatScoreObjective,
+    stat_score_spec,
+)
 from FRS.core.squad_recommend.validator import (
     SnapshotError,
     SnapshotExpired,
@@ -197,6 +202,36 @@ def ovr_value_presentation_spec():
 
 
 _ADJUSTMENT_NOTE = " 고정·제외를 줄이거나 예산을 늘려 보세요."
+# 해 없음 진단(web-agent.v2). docs/budget-options-contract.md §2 A.
+_DIAGNOSIS_NOTES = {
+    "budget": " 이 조건의 11명을 맞추려면 최소 {price} BP가 필요합니다. "
+    "참고가격 기준입니다.",
+    "position": " 예산과 관계없이 {slots}에 넣을 수 있는 카드가 없습니다. "
+    "포메이션이나 선수 조건을 바꿔 보세요.",
+    "combination": " 예산을 늘려도 급여 {salary}와 선수 중복 조건을 함께 "
+    "만족하는 11명이 없습니다.",
+}
+
+
+def diagnosis_presentation_spec(base):
+    """해 없음 진단을 붙인 응답의 출력 사양. 진단이 없으면 base를 그대로 쓴다."""
+    spec = dict(
+        base=base,
+        diagnosis="budget_released_reason_and_proven_minimum_paid_price",
+        notes=dict(_DIAGNOSIS_NOTES),
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
+def _diagnosis_note(diagnosis, salary_cap):
+    return _DIAGNOSIS_NOTES[diagnosis.reason].format(
+        price=f"{diagnosis.min_price:,}" if diagnosis.min_price is not None else "",
+        slots=", ".join(diagnosis.slots),
+        salary=salary_cap,
+    )
 
 
 def adjustments_presentation_spec(base):
@@ -230,8 +265,138 @@ def team_color_presentation_spec(base):
     }
 
 
+# 예산 확장 요청(web-agent.v2 ovr). docs/budget-options-contract.md §2 C.
+_STRETCH_SUCCESS = {
+    "optimal": "{basis} 예산의 110% 안에서 OVR 합이 가장 높고 그중 비용이 가장 적은 "
+    "11명을 검증했고 최적성을 확인했습니다.",
+    "feasible": "{basis} 예산의 110% 안에서 조건을 만족하는 11명을 검증했습니다. "
+    "OVR 합 최댓값이나 최소 비용의 일부는 확인하지 못했습니다.",
+}
+_STRETCH_OVER = " 입력한 예산을 {amount} BP({percent}%) 넘습니다."
+_STRETCH_WITHIN = " 입력한 예산을 넘지 않습니다."
+_STRETCH_INFEASIBLE = " 예산의 110%까지 넓혀 확인한 결과입니다."
+
+
+def budget_stretch_presentation_spec(base):
+    """확장 요청의 출력 사양. 확장이 아닌 요청은 base를 그대로 쓴다."""
+    spec = dict(
+        base=base,
+        conditions="budget_stretch_with_price_cap_as_entered",
+        success=dict(_STRETCH_SUCCESS),
+        over=_STRETCH_OVER,
+        within=_STRETCH_WITHIN,
+        infeasible_note=_STRETCH_INFEASIBLE,
+        over_budget="amount_and_percent_ceiled_to_tenths_only_when_paid_exceeds_cap",
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
 def score_text(units):
     return f"{units // 100}.{units % 100:02d}"
+
+
+def _squad_payload(report, formation, prepared, *, rules, scored):
+    """독립 재검증한 11명을 포메이션 순서의 표로 만든다."""
+    by_slot = {player.slot: player for player in report.players}
+    squad = dict(
+        rows=[
+            {
+                **by_slot[slot].model_dump(mode="json"),
+                "spid": str(by_slot[slot].spid),
+                "person_id": str(by_slot[slot].person_id),
+                "price": str(by_slot[slot].price),
+                "salary": str(by_slot[slot].salary),
+            }
+            for slot in FORMATION_SLOTS[formation]
+        ],
+        total_price=str(report.total_price),
+        total_salary=str(report.total_salary),
+        total_ovr=report.total_ovr,
+        performance=report.performance,
+    )
+    if report.purchase_price is not None:
+        squad["purchase_price"] = str(report.purchase_price)
+    if rules:
+        feet = {
+            (c.slot, c.spid): weak_foot(c.observations.player_card)
+            for c in prepared.candidates
+        }
+        for row in squad["rows"]:
+            row["weak_foot"] = feet[(row["slot"], int(row["spid"]))]
+    if scored:
+        for row in squad["rows"]:
+            row["score"] = score_text(row["score_units"])
+        squad.update(
+            total_score_units=report.total_score_units,
+            total_score=score_text(report.total_score_units),
+        )
+    return squad
+
+
+def _tie_stat_scores(prepared, formation, base, other):
+    """두 스쿼드의 능력치 점수. 한 명이라도 계산할 수 없으면 None이다.
+
+    관측한 카드·강화 능력치만 쓰고 팀컬러 보너스는 더하지 않는다.
+    """
+    objective = StatScoreObjective()
+    candidates = {(c.slot, c.spid, c.reinforce_level): c for c in prepared.candidates}
+    squads = []
+    for report in (base, other):
+        units = {}
+        for player in report.players:
+            candidate = candidates[(player.slot, player.spid, player.reinforce_level)]
+            scored = objective.units(
+                PerformanceQuery(
+                    spid=player.spid,
+                    slot=player.slot,
+                    reinforce_level=player.reinforce_level,
+                    when=prepared.query.t0,
+                ),
+                card=candidate.observations.player_card,
+                reinforcement=candidate.observations.reinforce_stats,
+                # OVR 방식은 등록 포지션 계열에만 배치한다.
+                off_position=False,
+            )
+            if scored.exclusion is not None:
+                return None
+            units[player.slot] = scored.score_units
+        squads.append(units)
+    first, second = squads
+    return dict(
+        policy=stat_score_policy(),
+        base=score_text(sum(first.values())),
+        lowest_cost=score_text(sum(second.values())),
+        slots=[
+            dict(
+                slot=slot,
+                base=score_text(first[slot]),
+                lowest_cost=score_text(second[slot]),
+            )
+            for slot in FORMATION_SLOTS[formation]
+        ],
+    )
+
+
+def _tie_payload(tie, snapshot, prepared, formation, *, t0, rules):
+    if tie.status != "found":
+        return dict(status=tie.status)
+    selection = SquadSelection(
+        snapshot_id=snapshot.snapshot_id,
+        picks=tuple(
+            SquadPick(spid=p.spid, slot=p.slot, reinforce_level=p.reinforce_level)
+            for p in tie.validation.players
+        ),
+    )
+    report = validate_squad(snapshot, selection, when=t0)
+    if not report.valid or report != tie.validation:
+        raise ValueError
+    return dict(
+        status="found",
+        squad=_squad_payload(report, formation, prepared, rules=rules, scored=False),
+    )
 
 
 def _canonical(value):
@@ -278,9 +443,15 @@ class CodePresentation:
 
 
 def present_agent_result(
-    result: AgentRunResult, *, clock, data_mode="synthetic", objective="ovr"
+    result: AgentRunResult,
+    *,
+    clock,
+    data_mode="synthetic",
+    objective="ovr",
+    budget_stretch=None,
 ) -> CodePresentation:
-    """objective는 실행 서비스가 요청에서 받은 방식이며 엔진 결과와 일치해야 한다."""
+    """objective와 budget_stretch는 실행 서비스가 요청에서 받은 값이며 엔진 결과와
+    일치해야 한다."""
     if not isinstance(result, AgentRunResult):
         raise TypeError("내부 AgentRunResult가 필요합니다.")
     if data_mode not in _MODES:
@@ -293,6 +464,8 @@ def present_agent_result(
     }
     if objective not in specs:
         raise ValueError("지원하는 추천 방식이 필요합니다.")
+    if budget_stretch is not None and objective != "ovr":
+        raise ValueError("예산 확장은 OVR 방식에서만 지원합니다.")
     multi_factor = objective == GK_PRIORITY
     stat_mode = objective == STAT_SCORE
     value_mode = objective == OVR_VALUE
@@ -303,6 +476,8 @@ def present_agent_result(
     adjusted = False
     missing_data = False
     team_color = False
+    diagnosis = None
+    tie = None
     payload = dict(
         kind="code_presentation",
         data_mode=data_mode,
@@ -337,6 +512,18 @@ def present_agent_result(
             # 점수가 가능해에 그치면 사용액 단계도 실행하지 않는다.
             if price_status != "optimal":
                 answer += _STAT_PRICE_INCOMPLETE
+        elif budget_stretch is not None and status in _STRETCH_SUCCESS:
+            answer = _STRETCH_SUCCESS[status].format(basis=_MF_BASIS[data_mode])
+            over = payload["squad"].get("over_budget")
+            answer += (
+                _STRETCH_WITHIN
+                if over is None
+                else _STRETCH_OVER.format(
+                    amount=f"{int(over['amount']):,}", percent=over["percent"]
+                )
+            )
+            if data_mode == "observed":
+                answer += _OBSERVED_PRICE_NOTE
         elif value_mode and status in _VALUE_SUCCESS:
             answer = _VALUE_SUCCESS[status].format(basis=_MF_BASIS[data_mode])
             if data_mode == "observed":
@@ -345,6 +532,8 @@ def present_agent_result(
             answer += _PRICE_INCOMPLETE
         if missing_data and status == "infeasible":
             answer = _MISSING_DATA
+        if budget_stretch is not None and status == "infeasible":
+            answer += _STRETCH_INFEASIBLE
         if status in ("optimal", "feasible"):
             if player.get("rules"):
                 answer += _RULE_NOTE
@@ -355,6 +544,22 @@ def present_agent_result(
         body = {**payload, "status": status, "code": code, "answer": answer}
         if status == "infeasible" and adjusted:
             body["answer"] += _ADJUSTMENT_NOTE
+        if status == "infeasible" and diagnosis is not None:
+            # 진단 기한이 먼저 지나면 투영이 쓸 원래 답을 함께 넘긴다.
+            deadline = diagnosis.valid_until
+            body["diagnosis"] = diagnosis.payload()
+            body["diagnosis_fallback"] = dict(
+                answer=body["answer"],
+                presentation_version=payload["presentation_version"],
+                valid_until=None if deadline is None else deadline.isoformat(),
+            )
+            note = _diagnosis_note(diagnosis, payload["conditions"]["salary_cap"])
+            body["answer"] = answer + note + (_ADJUSTMENT_NOTE if adjusted else "")
+            body["presentation_version"] = diagnosis_presentation_spec(
+                payload["presentation_version"]
+            )["presentation_version"]
+        if status == "optimal" and tie is not None:
+            body["tie"] = tie
         if status not in ("optimal", "feasible"):
             body["squad"] = None
         return CodePresentation(_canonical(body))
@@ -387,6 +592,8 @@ def present_agent_result(
         "price_cap": str(values["price_cap"]),
         "salary_cap": str(values["salary_cap"]),
     }
+    if budget_stretch is not None:
+        payload["conditions"]["budget_stretch"] = budget_stretch
     build = result.build
     if build is None or build.normalization != normalized or build.engine is None:
         return finish("internal_error", "inconsistent_build")
@@ -405,6 +612,8 @@ def present_agent_result(
         ):
             raise ValueError
         contents = snapshot.to_dict()
+        if contents["query"].get("budget_stretch") != budget_stretch:
+            raise ValueError
         player = contents["query"].get("player") or {}
         if player:
             payload["presentation_version"] = player_presentation_spec()[
@@ -424,6 +633,10 @@ def present_agent_result(
         team_color = "team_color_basis" in contents["metadata"]
         if team_color:
             payload["presentation_version"] = team_color_presentation_spec(
+                payload["presentation_version"]
+            )["presentation_version"]
+        if budget_stretch is not None:
+            payload["presentation_version"] = budget_stretch_presentation_spec(
                 payload["presentation_version"]
             )["presentation_version"]
         if engine.status in ("internal_error", "data_expired"):
@@ -507,39 +720,46 @@ def present_agent_result(
             report = validate_squad(snapshot, selection, when=t0)
             if not report.valid or report != engine.validation:
                 raise ValueError
-            by_slot = {player.slot: player for player in report.players}
-            payload["squad"] = dict(
-                rows=[
-                    {
-                        **by_slot[slot].model_dump(mode="json"),
-                        "spid": str(by_slot[slot].spid),
-                        "person_id": str(by_slot[slot].person_id),
-                        "price": str(by_slot[slot].price),
-                        "salary": str(by_slot[slot].salary),
-                    }
-                    for slot in FORMATION_SLOTS[prepared.query.formation]
-                ],
-                total_price=str(report.total_price),
-                total_salary=str(report.total_salary),
-                total_ovr=report.total_ovr,
-                performance=report.performance,
+            payload["squad"] = _squad_payload(
+                report,
+                prepared.query.formation,
+                prepared,
+                rules=player.get("rules"),
+                scored=multi_factor or stat_mode,
             )
-            if report.purchase_price is not None:
-                payload["squad"]["purchase_price"] = str(report.purchase_price)
-            if player.get("rules"):
-                feet = {
-                    (c.slot, c.spid): weak_foot(c.observations.player_card)
-                    for c in prepared.candidates
-                }
-                for row in payload["squad"]["rows"]:
-                    row["weak_foot"] = feet[(row["slot"], int(row["spid"]))]
-            if multi_factor or stat_mode:
-                for row in payload["squad"]["rows"]:
-                    row["score"] = score_text(row["score_units"])
-                payload["squad"].update(
-                    total_score_units=report.total_score_units,
-                    total_score=score_text(report.total_score_units),
+            if budget_stretch is not None:
+                over = over_budget(
+                    report.total_price
+                    if report.purchase_price is None
+                    else report.purchase_price,
+                    prepared.query.price_cap,
                 )
+                if over is not None:
+                    payload["squad"]["over_budget"] = over
+            if build.tie is not None:
+                if (
+                    engine.status != "optimal"
+                    or objective != "ovr"
+                    or budget_stretch is not None
+                ):
+                    raise ValueError
+                tie = _tie_payload(
+                    build.tie,
+                    snapshot,
+                    prepared,
+                    prepared.query.formation,
+                    t0=t0,
+                    rules=player.get("rules"),
+                )
+                if build.tie.status == "found":
+                    stat_scores = _tie_stat_scores(
+                        prepared,
+                        prepared.query.formation,
+                        report,
+                        build.tie.validation,
+                    )
+                    if stat_scores is not None:
+                        tie["stat_scores"] = stat_scores
             reached = report.total_ovr
             if team_color:
                 reached = report.team_color_ovr
@@ -572,4 +792,13 @@ def present_agent_result(
     payload["evaluated_at"] = checked["evaluated_at"]
     if checked["status"] == "data_expired":
         return finish("data_expired")
+    diagnosis = build.diagnosis
+    if diagnosis is not None:
+        if engine.status != "infeasible":
+            return finish("internal_error", "inconsistent_diagnosis")
+        deadline = diagnosis.valid_until
+        if deadline is not None and (
+            datetime.fromisoformat(checked["evaluated_at"]) >= deadline
+        ):
+            diagnosis = None
     return finish(engine.status)

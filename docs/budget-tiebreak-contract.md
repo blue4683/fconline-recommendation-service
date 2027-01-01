@@ -12,6 +12,8 @@
 
 `EngineResult.price_optimization_status`는 not_run/optimal/incomplete로 OVR 상태와 구분한다. 기존 optimal은 OVR 최적을 뜻하며, 보조 목적 미확정을 가격 최적으로 보고하지 않는다. 코드 최종 답변에 "동일 OVR 내 최대 예산 활용은 시간 내 확인하지 못했습니다."를 붙인다. 실패/만료 응답에는 이 안내나 표를 남기지 않는다. 웹v1/healthv2 구조는 바꾸지 않고 기존 answer를 사용한다. 엔진/코드 출력 버전 해시를 갱신하며 과거 실행/평가를 덮어쓰지 않는다. 탐욕 비교 두 방식의 순서/동점 규칙은 변경하지 않는다.
 
+2027-01-01 후속: 이 규칙은 그대로이며, `web-agent.v2`는 같은 OVR 합의 최저 비용 조합을 함께 보여 준다([계약](budget-options-contract.md)).
+
 ## 회귀와 합성 성능
 
 추가 검증은 OVR 동점에서 최대 사용액, OVR1점 우선,34자리/64비트 초과/1BP·자리올림 경계, 전체 시간 공유와 단계별 남은 시간, primary feasible, secondary unknown/feasible/모델 오류/예외, 임시 해의 사용액 악화 방지, 만료와 출력 안내를 확인한다. 추가19개를 포함해 전체 pytest **1,883개(29.92초/4 worker)**·Ruff/format·pip check·환경 import를 통과했다. 실제 선수/원본은 fixture로 넣지 않는다.

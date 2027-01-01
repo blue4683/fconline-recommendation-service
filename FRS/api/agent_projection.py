@@ -19,6 +19,7 @@ from FRS.agent.candidates import (
 from FRS.agent.graph import agent_spec
 from FRS.agent.presentation import (
     adjustments_presentation_spec,
+    budget_stretch_presentation_spec,
     diagnosis_presentation_spec,
     missing_data_presentation_spec,
     multi_factor_presentation_spec,
@@ -56,7 +57,7 @@ from FRS.core.squad_recommend.objective import (
     MultiFactorObjective,
     OvrValueObjective,
 )
-from FRS.core.squad_recommend.snapshot import RequestSnapshot
+from FRS.core.squad_recommend.snapshot import RequestSnapshot, budget_stretch_spec
 from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
 from FRS.core.team_color import basis_applies, rules_version, squad_team_color
 
@@ -184,6 +185,10 @@ def projection_v2_spec():
         diagnosis_expiry="dropped_with_original_answer_after_its_observation_deadline",
         tie="lowest_paid_price_at_the_same_reference_ovr_on_the_same_snapshot",
         tie_stat_scores=stat_score_policy(),
+        budget_stretch=budget_stretch_spec(),
+        budget_stretch_presentation=budget_stretch_presentation_spec(
+            presentation_spec()["presentation_version"]
+        )["presentation_version"],
     )
     return {**spec, "projection_version": hashlib.sha256(canonical(spec)).hexdigest()}
 
@@ -294,6 +299,7 @@ def project_result(
     free_rules=False,
     adjustments=None,
     names=None,
+    budget_stretch=None,
 ):
     """복구/모델 호출 없이 원문-준비-도메인 결과의 결합을 검사한다.
 
@@ -304,7 +310,11 @@ def project_result(
             raise ValueError("명시한 자료 모드가 필요합니다.")
         if contract not in _FINAL or (
             contract == WEB_CONTRACT
-            and (objective is not None or adjustments is not None)
+            and (
+                objective is not None
+                or adjustments is not None
+                or budget_stretch is not None
+            )
         ):
             raise ValueError("요청 계약과 방식이 일치하지 않습니다.")
         if type(objective) not in _OBJECTIVE_IDS:
@@ -322,6 +332,7 @@ def project_result(
             free_rules=free_rules,
             adjustments=adjustments,
             names=names,
+            budget_stretch=budget_stretch,
         )
     except (ValueError, TypeError, KeyError, ValidationError):
         return error_outcome()
@@ -426,6 +437,7 @@ def _project(
     free_rules,
     adjustments,
     names,
+    budget_stretch,
 ):
     if (
         type(result) is not CandidateRunResult
@@ -593,6 +605,8 @@ def _project(
         if agent.build.snapshot.to_dict()["query"].get("adjustments") != applied:
             raise ValueError("요청의 지정과 스냅샷이 다릅니다.")
         contents = agent.build.snapshot.to_dict()
+        if contents["query"].get("budget_stretch") != budget_stretch:
+            raise ValueError("요청의 예산 확장과 스냅샷이 다릅니다.")
         expected = (
             contract == WEB_CONTRACT_V2
             and type(objective) in (type(None), OvrValueObjective)
@@ -626,6 +640,7 @@ def _project(
         clock=clock,
         data_mode=data_mode,
         objective=_OBJECTIVE_IDS[type(objective)],
+        budget_stretch=budget_stretch,
     ).to_dict()
     versions.update(
         selection="unused"

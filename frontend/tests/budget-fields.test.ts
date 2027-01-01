@@ -52,6 +52,7 @@ function found(): FinalResultV2 {
 /** 예산을 price_cap으로 낮춘 확장 결과. */
 function stretched(priceCap: string): FinalResultV2 {
   const final = optimal();
+  delete final.tie;
   final.conditions!.price_cap = priceCap;
   final.conditions!.budget_stretch = 10;
   const amount = BigInt(final.squad!.total_price) - BigInt(priceCap);
@@ -61,7 +62,7 @@ function stretched(priceCap: string): FinalResultV2 {
 
 describe('새 필드가 없는 기존 응답', () => {
   it('지금과 같이 읽고 새 키를 만들지 않는다', () => {
-    const parsed = parseFinalV2(optimal());
+    const parsed = parseFinalV2(clone(finalForV2('feasible', FIXED_NOW, 'ovr')!));
     expect(parsed).not.toHaveProperty('tie');
     expect(parsed).not.toHaveProperty('diagnosis');
     expect(parsed.squad).not.toHaveProperty('over_budget');
@@ -164,6 +165,12 @@ describe('동점 비교', () => {
     rejects(final, /고정/);
   });
 
+  it('확장이 아닌 OVR 방식의 optimal에 비교가 없으면 거부한다', () => {
+    const final = optimal();
+    delete final.tie;
+    rejects(final, /비교가 필요합니다/);
+  });
+
   it('OVR 방식의 optimal이 아닌 결과에는 없어야 한다', () => {
     rejects({ ...infeasible(), tie: { status: 'same' } }, /tie/);
     rejects({ ...clone(finalForV2('feasible', FIXED_NOW, 'ovr')!), tie: { status: 'same' } }, /tie/);
@@ -196,6 +203,7 @@ describe('예산 10% 확장', () => {
 
   it('2^53을 넘는 금액에서도 1 BP를 구분한다', () => {
     const huge = clone(finalForV2('huge_numbers', FIXED_NOW, 'ovr')!);
+    delete huge.tie;
     const total = BigInt(huge.squad!.total_price);
     huge.conditions!.price_cap = (total - 1n).toString();
     huge.conditions!.budget_stretch = 10;

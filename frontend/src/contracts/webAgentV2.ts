@@ -197,7 +197,7 @@ export interface FinalResultV2 extends Omit<FinalResult, 'squad' | 'conditions'>
   objective: ObjectiveResult;
   /** infeasible에만 있다. */
   diagnosis?: Diagnosis;
-  /** ovr의 optimal에만 있다. */
+  /** 확장이 아닌 ovr의 optimal에는 항상 있고 다른 결과에는 없다. */
   tie?: Tie;
 }
 
@@ -700,9 +700,10 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
     if (base.status !== 'infeasible' || conditions === null) fail(`${path}.diagnosis`, '해 없음 결과에만 있습니다');
     result.diagnosis = parseDiagnosis(o.diagnosis, `${path}.diagnosis`, conditions);
   }
+  const comparable = base.status === 'optimal' && objective.id === DEFAULT_OBJECTIVE && !conditions?.budget_stretch;
+  if (comparable && !has(o, 'tie')) fail(`${path}.tie`, '확장이 아닌 OVR 방식의 optimal 결과에는 비교가 필요합니다');
   if (has(o, 'tie')) {
     const tp = `${path}.tie`;
-    const comparable = base.status === 'optimal' && objective.id === DEFAULT_OBJECTIVE && !conditions?.budget_stretch;
     if (!comparable || squad === null) fail(tp, '확장이 아닌 OVR 방식의 optimal 결과에만 있습니다');
     const tie = obj(o.tie, tp);
     const status = oneOf(tie.status, ['found', 'same', 'unchecked'] as const, `${tp}.status`);

@@ -119,6 +119,8 @@ BONUSES = (0, 1, 2, 4, 6, 8, 11, 15, 17, 19, 21, 24, 27)
 # 가격만 갱신하는 실행(2026-10-26 사용자 결정)의 가공 파일. 능력치·강화 파일은 없고,
 # 기존 완료 배치와 합칠 때 쓰는 목록 급여(5강)를 따로 남긴다.
 PRICE_FILES = ("card_price", "team_color", "catalog_salary")
+# 가격 실행이 변화 감지용으로 남기는 5강 목록 값. 없는 옛 실행도 그대로 검증한다.
+LIST_VALUE_FILE = "catalog_card"
 PRICES_COLLECTED = "prices_collected"
 
 
@@ -736,12 +738,15 @@ class RealDataRun:
         parse_list=None,
         cells=None,
         cells_from=(),
+        list_values=False,
     ):
         validate_run_id(run_id)
         if catalog_only and prices_only:
             raise ValueError("측정 실행과 가격 갱신 실행은 함께 쓸 수 없습니다.")
         if list_stats and (catalog_only or prices_only):
             raise ValueError("능력치 목록 수집은 측정·가격 갱신과 함께 쓸 수 없습니다.")
+        if list_values and not prices_only:
+            raise ValueError("목록 값 저장은 가격 갱신 실행에서만 씁니다.")
         if type(timing_version) is not int or timing_version not in (1, 2):
             raise ValueError("지원하는 요청 시각 형식은 1 또는 2입니다.")
         self.timing_version = timing_version
@@ -814,6 +819,7 @@ class RealDataRun:
         self.split_ovr = split_ovr
         self.split_detail = split_detail
         self.list_stats = list_stats
+        self.list_values = list_values
         self.card_stats = {}  # spid -> {저장 이름: 값}
         self.card_entries = {}  # spid -> 회차 순서의 응답 기록
         if split_ovr:
@@ -906,6 +912,8 @@ class RealDataRun:
             self.state["mode"] = "prices_only"
         if list_stats:
             self.state["mode"] = LIST_STATS
+        if list_values:
+            self.state["list_values"] = True
         if timing_version == 2:
             self.state["timing_version"] = 2
         if season_policy is not None:
@@ -1118,7 +1126,7 @@ class RealDataRun:
             first = self.rows.setdefault(row.spid, row)
             if first.salary != row.salary:
                 raise CatalogStopped("conflict", "같은 카드의 급여 관측이 충돌합니다.")
-            if self.list_stats:
+            if self.list_stats or self.list_values:
                 if _identity(first) != _identity(row):
                     raise CatalogStopped(
                         "conflict", f"{row.spid}: 칸마다 목록 값이 다릅니다."
@@ -1414,7 +1422,15 @@ class RealDataRun:
             team_color=list(self.memberships.values()),
             catalog_salary=self.catalog_salaries(),
         )
-        for name in PRICE_FILES:
+        names = PRICE_FILES
+        if self.list_values:
+            names += (LIST_VALUE_FILE,)
+            # 가격은 card_price에 있으므로 빼고 남긴다.
+            records[LIST_VALUE_FILE] = [
+                row.model_copy(update={"prices": ()})
+                for _, row in sorted(self.rows.items())
+            ]
+        for name in names:
             path = self.processed_path / f"{name}.jsonl"
             path.write_text(
                 "".join(row.model_dump_json() + "\n" for row in records[name]),
@@ -1828,6 +1844,7 @@ def main(argv=None):
             allow_empty_cells=args.allow_empty_cells,
             catalog_only=args.catalog_only,
             prices_only=args.prices_only,
+            list_values=args.prices_only,
             split_ovr=args.split_ovr,
             split_detail=args.split_detail,
             list_stats=args.list_stats,

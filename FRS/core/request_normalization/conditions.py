@@ -20,6 +20,7 @@ from FRS.schema.models import NonNegative
 from FRS.schema.scope import (
     FORMATION_SLOTS,
     PRIORITY_CLUBS,
+    SERVICE_CLUBS,
     SUPPORTED_REINFORCEMENTS,
 )
 
@@ -70,7 +71,7 @@ class NormalizedConditions(_FrozenModel):
     @field_validator("team_color")
     @classmethod
     def supported_club(cls, value):
-        if value not in PRIORITY_CLUBS:
+        if value not in SERVICE_CLUBS:
             raise ValueError("정식 지원 클럽이 필요합니다.")
         return value
 
@@ -186,6 +187,11 @@ def _exact(text, supported, code, message):
     return value
 
 
+def supported_clubs(fixed_salary_cap):
+    """급여를 고정하지 않는 옛 계약은 기록한 3개 클럽을 그대로 쓴다."""
+    return PRIORITY_CLUBS if fixed_salary_cap is None else SERVICE_CLUBS
+
+
 def conditions_spec(*, fixed_salary_cap=None):
     validate_salary_policy(fixed_salary_cap)
     spec = dict(
@@ -196,7 +202,7 @@ def conditions_spec(*, fixed_salary_cap=None):
         salary=dict(
             grammar="ASCII integer or valid three-digit comma groups", max=MAX_SALARY
         ),
-        clubs=list(PRIORITY_CLUBS),
+        clubs=list(supported_clubs(fixed_salary_cap)),
         formations=list(FORMATION_SLOTS),
         reinforcements=list(SUPPORTED_REINFORCEMENTS),
         reinforcement_grammar=["N강", "N~M강", "N강,M강,..."],
@@ -254,7 +260,9 @@ def normalize_conditions(
             conditions=None if issues else NormalizedConditions(**values),
             issues=tuple(issues),
             evidence=ExtractedConditions(**verified),
-            supported=SupportedConditions(required_fields=required),
+            supported=SupportedConditions(
+                required_fields=required, clubs=supported_clubs(fixed_salary_cap)
+            ),
             normalizer_version=conditions_spec(fixed_salary_cap=fixed_salary_cap)[
                 "normalizer_version"
             ],
@@ -305,7 +313,7 @@ def normalize_conditions(
         "salary_cap": parse_salary,
         "team_color": lambda text: _exact(
             text,
-            PRIORITY_CLUBS,
+            supported_clubs(fixed_salary_cap),
             "unsupported_club",
             "정식 지원 클럽 이름을 사용해야 합니다.",
         ),

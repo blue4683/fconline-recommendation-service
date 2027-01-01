@@ -20,6 +20,7 @@ from FRS.core.request_normalization.conditions import (
     normalize_conditions,
     parse_reinforcements,
     parse_salary,
+    supported_clubs,
 )
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "SupportedConditions",
     "conditions_spec",
     "normalize_conditions",
+    "supported_clubs",
     "parse_reinforcements",
     "parse_salary",
     "NormalizationError",

@@ -45,6 +45,7 @@ from FRS.core.request_normalization import (
     SupportedConditions,
     conditions_spec,
     normalize_conditions,
+    supported_clubs,
 )
 from FRS.core.squad_recommend.adjustments import adjustments_spec
 from FRS.core.squad_recommend.objective import (
@@ -421,9 +422,10 @@ def _project(
             conditions=None,
             issues=issues,
             supported=SupportedConditions(
+                clubs=supported_clubs(fixed_salary_cap),
                 required_fields=conditions_spec(fixed_salary_cap=fixed_salary_cap)[
                     "required_fields"
-                ]
+                ],
             ).model_dump(mode="json"),
             squad=None,
             snapshot=None,
@@ -626,9 +628,10 @@ def _project(
     body["versions"] = versions
     if body["supported"] is None:
         body["supported"] = SupportedConditions(
+            clubs=supported_clubs(fixed_salary_cap),
             required_fields=conditions_spec(fixed_salary_cap=fixed_salary_cap)[
                 "required_fields"
-            ]
+            ],
         ).model_dump(mode="json")
     return _final(
         body, snapshot, contract=contract, objective=objective, presented=presented

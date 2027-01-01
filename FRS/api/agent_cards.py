@@ -13,7 +13,7 @@ from FRS.core.team_color import (
     rules_version,
 )
 from FRS.schema.models import DataStatus
-from FRS.schema.scope import PRIORITY_CLUBS
+from FRS.schema.scope import SERVICE_CLUBS
 
 CARD_SCHEMA = "agent-card.v1"
 TEAM_COLOR_SCHEMA = "agent-card-team-color.v1"
@@ -159,7 +159,7 @@ def search_cards(records, club_name, query, level, labels, now: datetime):
     """결과에 없는 카드를 지정할 수 있게 요청 클럽 카드를 이름으로 찾는다."""
     if level not in CARD_LEVELS:
         raise CardUnavailable("unsupported_level", 422)
-    if club_name not in PRIORITY_CLUBS:
+    if club_name not in SERVICE_CLUBS:
         raise CardUnavailable("unsupported_club", 422)
     needle = _squash(query)
     if not needle or len(query) > SEARCH_QUERY_LENGTH:

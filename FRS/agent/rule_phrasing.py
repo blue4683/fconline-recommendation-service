@@ -35,11 +35,11 @@ from FRS.core.squad_recommend.adjustments import EXCLUDE_LIMIT, Adjustments
 from FRS.core.squad_recommend.player_conditions import PlayerConditions
 from FRS.core.squad_recommend.stat_score import StatScoreObjective
 from FRS.schema.models import TeamColorType
-from FRS.schema.scope import PRIORITY_CLUBS
+from FRS.schema.scope import SERVICE_CLUBS
 
 RULE_ISSUE_PREFIX = "rule"
 _CLUBS = {
-    **{name: name for name in PRIORITY_CLUBS},
+    **{name: name for name in SERVICE_CLUBS},
     **_CLUB_ALIASES,
     "바이언": "바이에른 뮌헨",
     "리버풀FC": "리버풀",
@@ -166,7 +166,7 @@ def club_names(cards, team_colors, batches):
     for row in team_colors:
         if row.batch_id == batches.team_color and row.type == TeamColorType.CLUB:
             members.setdefault(row.spid, set()).add(row.name)
-    found = {club: set() for club in PRIORITY_CLUBS}
+    found = {club: set() for club in SERVICE_CLUBS}
     for card in cards:
         if card.batch_id == batches.player_card:
             for club in members.get(card.spid, ()):

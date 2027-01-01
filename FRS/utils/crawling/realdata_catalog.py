@@ -16,6 +16,7 @@
 import argparse
 import hashlib
 import json
+import math
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -363,6 +364,170 @@ def check_season_options(teams, *, catalog_only, official, salary_range, trait):
         raise ValueError("특성 이름이 필요합니다.")
 
 
+def team_ids(form):
+    """목록 폼의 검색 대상 조건. 같은 값이면 같은 클럽·국가·시즌이다."""
+    # 국적 조건이 생기기 전 실행의 폼에도 n4NationId=0이 들어 있다.
+    return (
+        form["n4LeagueId"],
+        form["n4TeamId"],
+        form.get("n4NationId", "0"),
+        form.get("strSeason", ""),
+    )
+
+
+def _team_from_form(name, form):
+    league, team, nation, season = team_ids(form)
+    if season.strip(","):
+        first, *rest = (int(i) for i in season.strip(",").split(","))
+        return SeasonSpec(name, first, tuple(rest))
+    if league == team == "0":
+        return NationSpec(name, int(nation))
+    return ClubSpec(name, int(league), int(team))
+
+
+def cell_from_description(item, teams):
+    """`Cell.describe`로 남긴 기록을 칸으로 되돌린다."""
+    ranges = {
+        name: (item[f"{name}_low"], item[f"{name}_high"])
+        for name in ("ovr", *DETAIL_FIELDS)
+        if f"{name}_low" in item
+    }
+    return Cell(
+        teams[item["club"]], item["low"], item["high"], item["position"], **ranges
+    )
+
+
+def leaf_cells(manifest, position_field):
+    """끝난 실행의 manifest에서 마지막까지 나눈 칸을 복원한다. 빈 칸도 포함한다.
+
+    포지션 칸은 나누기 전 칸으로 되돌린다. 그 칸이 다시 200장이면 수집기가 같은
+    방식으로 나누고 카드가 빠지지 않았는지 확인한다.
+    """
+    if manifest.get("status") not in ("completed", PRICES_COLLECTED):
+        raise ValueError("완료한 실행의 칸만 다시 씁니다.")
+    if manifest.get("truncated_cells"):
+        raise ValueError("잘린 칸이 있는 실행의 칸은 다시 쓰지 않습니다.")
+    lists = [
+        entry["form"]
+        for entry in manifest["responses"]
+        if entry["resource"] == "player_list" and entry["form"]["n1Strong"] == "5"
+    ]
+    names = dict(
+        zip(
+            dict.fromkeys(team_ids(form) for form in lists),
+            manifest["clubs"],
+            strict=True,
+        )
+    )
+    teams = {}
+    for form in lists:
+        name = names[team_ids(form)]
+        teams.setdefault(name, _team_from_form(name, form))
+    split = {cell_from_description(item, teams).key() for item in manifest["split_log"]}
+    # 첫 요청은 나누기 전 칸이라 그 포지션 값이 조건 없음이다.
+    blank = lists[0].get(position_field)
+    ranges = []
+    if manifest.get("split_ovr"):
+        ranges.append(("ovr", "n4OvrMin", "n4OvrMax", (OVR_MIN, OVR_MAX)))
+    if manifest.get("split_detail"):
+        ranges += [
+            (name, low, high, full)
+            for name, (low, high, full, _) in DETAIL_FIELDS.items()
+        ]
+    leaves = {}
+    for form in lists:
+        value = form.get(position_field)
+        cell = Cell(
+            teams[names[team_ids(form)]],
+            int(form["n4SalaryMin"]),
+            int(form["n4SalaryMax"]),
+            None if value == blank else value.strip(","),
+        )
+        for name, low, high, full in ranges:
+            span = (int(form[low]), int(form[high]))
+            if span != full:
+                cell = replace(cell, **{name: span})
+        if cell.key() not in split:
+            cell = replace(cell, position=None)
+            leaves[cell.key()] = cell
+    return tuple(leaves.values())
+
+
+def _volume(cell):
+    """칸이 덮는 급여 × OVR × 출생 연도 × 키 조합의 수."""
+    spans = (
+        (cell.low, cell.high),
+        cell.ovr or (OVR_MIN, OVR_MAX),
+        cell.birth or DETAIL_FIELDS["birth"][2],
+        cell.height or DETAIL_FIELDS["height"][2],
+    )
+    return math.prod(high - low + 1 for low, high in spans)
+
+
+def previous_cells(manifests, position_field):
+    """여러 실행의 마지막 칸을 대상별로 모은다.
+
+    한 대상이 여러 실행에 있으면 급여 범위가 겹치지 않아야 하고, 합쳐서 전체 급여를
+    덮어야 한다. 요청 전에 거른다.
+    """
+    teams, cells, spans = {}, {}, {}
+    for manifest in manifests:
+        found = {}
+        for cell in leaf_cells(manifest, position_field):
+            name = cell.club.name
+            if teams.setdefault(name, cell.club) != cell.club:
+                raise ValueError(f"{name}: 실행마다 검색 조건이 다릅니다.")
+            cells.setdefault(name, []).append(cell)
+            found.setdefault(name, []).append(cell)
+        for name, own in found.items():
+            low, high = min(c.low for c in own), max(c.high for c in own)
+            # 복원에서 칸이 하나라도 빠지면 그 조건의 카드를 조용히 놓친다.
+            if sum(map(_volume, own)) != _volume(Cell(teams[name], low, high)):
+                raise ValueError(
+                    f"{name}: 복원한 칸이 검색 범위를 다 덮지 않습니다. "
+                    "포지션 필드를 확인하세요."
+                )
+            spans.setdefault(name, []).append((low, high))
+    for name, ranges in spans.items():
+        edge = SALARY_MIN
+        for low, high in sorted(ranges):
+            if low != edge:
+                raise ValueError(f"{name}: 고른 실행의 급여 범위가 비었거나 겹칩니다.")
+            edge = high + 1
+        if edge != SALARY_MAX + 1:
+            raise ValueError(f"{name}: 고른 실행이 전체 급여를 덮지 않습니다.")
+
+    def order(cell):
+        return (
+            cell.low,
+            cell.high,
+            cell.ovr or (),
+            cell.birth or (),
+            cell.height or (),
+        )
+
+    return tuple(cell for own in cells.values() for cell in sorted(own, key=order))
+
+
+def check_seed_cells(clubs, cells, *, salary_range, trait, split_ovr, split_detail):
+    """지난 실행의 칸으로 시작하는 실행의 조건을 요청 전에 확인한다."""
+    if salary_range is not None or trait is not None:
+        raise ValueError("지난 칸을 쓸 때는 급여 범위와 특성을 지정하지 않습니다.")
+    if not cells or list(dict.fromkeys(c.club for c in cells)) != list(clubs):
+        raise ValueError("칸의 대상과 실행 대상이 다릅니다.")
+    if len({club.name for club in clubs}) != len(clubs):
+        raise ValueError("대상 이름이 겹칩니다.")
+    seasons = [i for c in clubs if c.kind == "season" for i in c.season_ids]
+    if len(set(seasons)) != len(seasons):
+        raise ValueError("시즌이 겹칩니다.")
+    if len({c.key() for c in cells}) != len(cells):
+        raise ValueError("같은 칸이 두 번 있습니다.")
+    if not split_ovr and any(c.ovr is not None for c in cells):
+        raise ValueError("OVR로 나눈 칸에는 --split-ovr가 필요합니다.")
+    if not split_detail and any(c.birth or c.height for c in cells):
+        raise ValueError("출생 연도·키로 나눈 칸에는 --split-detail이 필요합니다.")
+
+
 def _midpoint(low, high, dense):
     """카드가 몰린 구간 안에서 자른다. 빈 반쪽을 나누는 요청을 줄인다."""
     start, end = max(low, dense[0]), min(high, dense[1])
@@ -569,6 +734,8 @@ class RealDataRun:
         salary_range=None,
         trait=None,
         parse_list=None,
+        cells=None,
+        cells_from=(),
     ):
         validate_run_id(run_id)
         if catalog_only and prices_only:
@@ -594,12 +761,23 @@ class RealDataRun:
         )
         self.salary_range = None if salary_range is None else tuple(salary_range)
         self.trait = trait
-        self.cells = initial_cells(
-            clubs,
-            official=catalog,
-            salary_range=self.salary_range,
-            single=trait is not None,
-        )
+        if cells is None:
+            self.cells = initial_cells(
+                clubs,
+                official=catalog,
+                salary_range=self.salary_range,
+                single=trait is not None,
+            )
+        else:
+            self.cells = tuple(cells)
+            check_seed_cells(
+                clubs,
+                self.cells,
+                salary_range=self.salary_range,
+                trait=trait,
+                split_ovr=split_ovr,
+                split_detail=split_detail,
+            )
         self.teams = {cell.club.name: cell.club for cell in self.cells}
         # 요청한 시즌의 공식 카드만 남긴다. 시즌 실행이 아니면 비어 있다.
         self.official = {
@@ -706,6 +884,10 @@ class RealDataRun:
             self.state["split_ovr"] = True
         if split_detail:
             self.state["split_detail"] = True
+        if cells is not None:
+            # 검증기가 같은 칸에서 다시 시작한다.
+            self.state["cells_from"] = list(cells_from)
+            self.state["seed_cells"] = [cell.describe() for cell in self.cells]
         if self.official:
             record = json.dumps(
                 {str(k): sorted(v) for k, v in sorted(self.official.items())},
@@ -1314,6 +1496,8 @@ class RealDataRun:
             )
         if self.prices_only:
             report["mode"] = "prices_only"
+        if "cells_from" in self.state:
+            report["cells_from"] = self.state["cells_from"]
         if self.list_stats:
             report.update(
                 mode=LIST_STATS,
@@ -1344,6 +1528,8 @@ def plan(
     catalog=None,
     salary_range=None,
     trait=None,
+    cells=None,
+    cells_from=(),
 ):
     clubs = tuple(clubs)
     if split_detail and not split_ovr:
@@ -1355,9 +1541,22 @@ def plan(
         salary_range=salary_range,
         trait=trait,
     )
-    cells = initial_cells(
-        clubs, official=catalog, salary_range=salary_range, single=trait is not None
-    )
+    if cells is None:
+        cells = initial_cells(
+            clubs,
+            official=catalog,
+            salary_range=salary_range,
+            single=trait is not None,
+        )
+    else:
+        check_seed_cells(
+            clubs,
+            cells,
+            salary_range=salary_range,
+            trait=trait,
+            split_ovr=split_ovr,
+            split_detail=split_detail,
+        )
     if catalog_only and prices_only:
         raise ValueError("측정 실행과 가격 갱신 실행은 함께 쓸 수 없습니다.")
     mode = "catalog_only" if catalog_only else "prices_only" if prices_only else "full"
@@ -1383,6 +1582,12 @@ def plan(
         max_attempts=max_attempts,
         approval_required="exact run-id and max-attempts before --run",
     )
+    if cells_from:
+        result.update(cells_from=list(cells_from))
+        if catalog is not None:
+            # 지난 실행에 없던 시즌은 이 실행이 받지 않는다. 눈에 띄게 남긴다.
+            requested = {i for c in clubs if c.kind == "season" for i in c.season_ids}
+            result["uncovered_seasons"] = sorted(set(catalog) - requested)
     if list_stats:
         result.update(
             mode=LIST_STATS,
@@ -1493,6 +1698,12 @@ def main(argv=None):
     )
     parser.add_argument("--catalog-index", type=Path, help="저장한 공식 spid.json")
     parser.add_argument(
+        "--cells-from",
+        action="append",
+        default=[],
+        help="지난 완료 실행 ID. 그 실행의 마지막 칸에서 시작한다(--prices-only)",
+    )
+    parser.add_argument(
         "--salary-range", type=_salary_range, help="조각의 급여 범위(저:고)"
     )
     parser.add_argument("--trait", help="확인용 특성 이름(strTrait1)")
@@ -1542,7 +1753,12 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     teams = [*args.club, *args.nation, *args.season]
-    if not teams:
+    if args.cells_from:
+        if teams or not args.prices_only:
+            parser.error("--cells-from은 --prices-only에서 대상 옵션 없이 씁니다.")
+        if not args.position_field or not args.position:
+            parser.error("--cells-from에는 --position-field, --position이 필요합니다.")
+    elif not teams:
         parser.error("--club, --nation, --season 중 하나 이상 명시해야 합니다.")
     if args.list_stats and (args.catalog_only or args.prices_only or args.nation):
         parser.error(
@@ -1559,6 +1775,15 @@ def main(argv=None):
         options = dict(
             catalog=catalog, salary_range=args.salary_range, trait=args.trait
         )
+        if args.cells_from:
+            manifests = []
+            for run_id in args.cells_from:
+                validate_run_id(run_id)
+                path = args.root / "data/raw" / run_id / "manifest.json"
+                manifests.append(json.loads(path.read_text(encoding="utf-8")))
+            cells = previous_cells(manifests, args.position_field)
+            teams = list(dict.fromkeys(cell.club for cell in cells))
+            options.update(cells=cells, cells_from=args.cells_from)
         # 계획 계산이 옵션 조합을 요청 전에 검사한다.
         planned = plan(
             teams,
@@ -1570,7 +1795,7 @@ def main(argv=None):
             list_stats=args.list_stats,
             **options,
         )
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, KeyError, CatalogStopped) as error:
         parser.error(str(error))
     if not args.run:
         print(

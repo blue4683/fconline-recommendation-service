@@ -59,7 +59,9 @@ from FRS.utils.crawling.realdata_catalog import (
     RealDataRun,
     SeasonSpec,
     ability_form,
+    cell_from_description,
     list_context,
+    team_ids,
     validate_run_id,
 )
 from FRS.utils.crawling.request_timing import SECOND_NS, SendStamp, TimedBody
@@ -415,7 +417,7 @@ def replay(
     lists = [e for e in responses if e["resource"] == "player_list"]
     require(bool(lists) and lists[0]["url"] == CATALOG_URL, "목록 요청이 없습니다")
     template = dict(lists[0]["form"])
-    ids = list(dict.fromkeys(_team_ids(e["form"]) for e in lists))
+    ids = list(dict.fromkeys(team_ids(e["form"]) for e in lists))
     require(len(ids) == len(state["clubs"]), "클럽 기록과 목록 요청이 다릅니다")
     clubs = [_team(name, key) for name, key in zip(state["clubs"], ids, strict=True)]
     require(
@@ -423,11 +425,18 @@ def replay(
         "국가 기록과 목록 요청이 다릅니다",
     )
     # 클럽 칸의 폼은 템플릿 값을, 국가 칸의 폼은 리그·클럽 0을 쓴다. 클럽 칸에서 다시 만든다.
-    first = next((e for e in lists if _team_ids(e["form"])[2] == "0"), None)
+    first = next((e for e in lists if team_ids(e["form"])[2] == "0"), None)
     if first is not None:
         template = dict(first["form"])
     else:
         template.update(n4LeagueId="0", n4TeamId="0", n4NationId="0")
+    # 지난 칸에서 시작한 실행은 첫 요청이 이미 좁은 범위일 수 있다.
+    for low_key, high_key, span in narrowed_keys(state):
+        template.update({low_key: str(span[0]), high_key: str(span[1])})
+    seeds = None
+    if "seed_cells" in state:
+        named = {c.name: c for c in clubs}
+        seeds = [cell_from_description(item, named) for item in state["seed_cells"]]
     holder = {}
 
     def clock():
@@ -479,6 +488,8 @@ def replay(
             catalog=catalog,
             salary_range=state.get("salary_range"),
             parse_list=parse_list,
+            cells=seeds,
+            cells_from=state.get("cells_from", ()),
         )
         holder["run"] = run
         replayed = run.execute()
@@ -535,14 +546,15 @@ def replay(
             )
 
 
-def _team_ids(form):
-    # 국적 조건이 생기기 전 실행의 폼에도 n4NationId=0이 들어 있다.
-    return (
-        form["n4LeagueId"],
-        form["n4TeamId"],
-        form.get("n4NationId", "0"),
-        form.get("strSeason", ""),
-    )
+def narrowed_keys(state):
+    """지난 칸에서 시작한 실행이 나눴을 수 있는 (시작 키, 끝 키, 전체 범위)."""
+    if "seed_cells" not in state:
+        return
+    if state.get("split_ovr"):
+        yield "n4OvrMin", "n4OvrMax", (OVR_MIN, OVR_MAX)
+    if state.get("split_detail"):
+        for low_key, high_key, span, _ in DETAIL_FIELDS.values():
+            yield low_key, high_key, span
 
 
 def _team(name, key):
@@ -561,7 +573,7 @@ def _team(name, key):
 
 def _club_names(state):
     lists = [e for e in state["responses"] if e["resource"] == "player_list"]
-    ids = list(dict.fromkeys(_team_ids(e["form"]) for e in lists))
+    ids = list(dict.fromkeys(team_ids(e["form"]) for e in lists))
     return dict(zip(ids, state["clubs"], strict=True))
 
 
@@ -718,6 +730,9 @@ def check_independently(
     range_keys = [("n4OvrMin", "n4OvrMax")] + [s[:2] for s in DETAIL_FIELDS.values()]
     # 첫 요청은 나누기 전 칸이므로 그 폼의 값이 범위 없음이다.
     full = [tuple(map(lists[0]["form"].get, keys)) for keys in range_keys]
+    for low_key, _, span in narrowed_keys(state):
+        index = [keys[0] for keys in range_keys].index(low_key)
+        full[index] = tuple(map(str, span))
     for entry, body in zip(state["responses"], bodies, strict=True):
         form = entry["form"]
         if entry["resource"] == "ability":
@@ -736,7 +751,7 @@ def check_independently(
             span = tuple(map(form.get, keys))
             ranges.append(None if span == default else (int(span[0]), int(span[1])))
         cell = (
-            names[_team_ids(form)],
+            names[team_ids(form)],
             int(form["n4SalaryMin"]),
             int(form["n4SalaryMax"]),
             None if position == blank else position,
@@ -759,7 +774,7 @@ def check_independently(
         leaves[cell] = rows
         leaf_requests.append((entry, body))
         catalog |= {int(spid) for spid in rows}
-        season = _team_ids(form)[3]
+        season = team_ids(form)[3]
         if season:
             wanted = {int(i) for i in season.strip(",").split(",")}
             require(

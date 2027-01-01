@@ -19,7 +19,7 @@ from FRS.core.squad_recommend.objective import (
 )
 from FRS.core.squad_recommend.performance import PerformanceQuery
 from FRS.core.squad_recommend.player_conditions import weak_foot
-from FRS.core.squad_recommend.snapshot import RequestSnapshot
+from FRS.core.squad_recommend.snapshot import RequestSnapshot, over_budget
 from FRS.core.squad_recommend.solver import EngineResult
 from FRS.core.squad_recommend.stat_score import (
     STAT_SCORE,
@@ -265,6 +265,35 @@ def team_color_presentation_spec(base):
     }
 
 
+# 예산 확장 요청(web-agent.v2 ovr). docs/budget-options-contract.md §2 C.
+_STRETCH_SUCCESS = {
+    "optimal": "{basis} 예산의 110% 안에서 OVR 합이 가장 높고 그중 비용이 가장 적은 "
+    "11명을 검증했고 최적성을 확인했습니다.",
+    "feasible": "{basis} 예산의 110% 안에서 조건을 만족하는 11명을 검증했습니다. "
+    "OVR 합 최댓값이나 최소 비용의 일부는 확인하지 못했습니다.",
+}
+_STRETCH_OVER = " 입력한 예산을 {amount} BP({percent}%) 넘습니다."
+_STRETCH_WITHIN = " 입력한 예산을 넘지 않습니다."
+_STRETCH_INFEASIBLE = " 예산의 110%까지 넓혀 확인한 결과입니다."
+
+
+def budget_stretch_presentation_spec(base):
+    """확장 요청의 출력 사양. 확장이 아닌 요청은 base를 그대로 쓴다."""
+    spec = dict(
+        base=base,
+        conditions="budget_stretch_with_price_cap_as_entered",
+        success=dict(_STRETCH_SUCCESS),
+        over=_STRETCH_OVER,
+        within=_STRETCH_WITHIN,
+        infeasible_note=_STRETCH_INFEASIBLE,
+        over_budget="amount_and_percent_ceiled_to_tenths_only_when_paid_exceeds_cap",
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
 def score_text(units):
     return f"{units // 100}.{units % 100:02d}"
 
@@ -414,9 +443,15 @@ class CodePresentation:
 
 
 def present_agent_result(
-    result: AgentRunResult, *, clock, data_mode="synthetic", objective="ovr"
+    result: AgentRunResult,
+    *,
+    clock,
+    data_mode="synthetic",
+    objective="ovr",
+    budget_stretch=None,
 ) -> CodePresentation:
-    """objective는 실행 서비스가 요청에서 받은 방식이며 엔진 결과와 일치해야 한다."""
+    """objective와 budget_stretch는 실행 서비스가 요청에서 받은 값이며 엔진 결과와
+    일치해야 한다."""
     if not isinstance(result, AgentRunResult):
         raise TypeError("내부 AgentRunResult가 필요합니다.")
     if data_mode not in _MODES:
@@ -429,6 +464,8 @@ def present_agent_result(
     }
     if objective not in specs:
         raise ValueError("지원하는 추천 방식이 필요합니다.")
+    if budget_stretch is not None and objective != "ovr":
+        raise ValueError("예산 확장은 OVR 방식에서만 지원합니다.")
     multi_factor = objective == GK_PRIORITY
     stat_mode = objective == STAT_SCORE
     value_mode = objective == OVR_VALUE
@@ -475,6 +512,18 @@ def present_agent_result(
             # 점수가 가능해에 그치면 사용액 단계도 실행하지 않는다.
             if price_status != "optimal":
                 answer += _STAT_PRICE_INCOMPLETE
+        elif budget_stretch is not None and status in _STRETCH_SUCCESS:
+            answer = _STRETCH_SUCCESS[status].format(basis=_MF_BASIS[data_mode])
+            over = payload["squad"].get("over_budget")
+            answer += (
+                _STRETCH_WITHIN
+                if over is None
+                else _STRETCH_OVER.format(
+                    amount=f"{int(over['amount']):,}", percent=over["percent"]
+                )
+            )
+            if data_mode == "observed":
+                answer += _OBSERVED_PRICE_NOTE
         elif value_mode and status in _VALUE_SUCCESS:
             answer = _VALUE_SUCCESS[status].format(basis=_MF_BASIS[data_mode])
             if data_mode == "observed":
@@ -483,6 +532,8 @@ def present_agent_result(
             answer += _PRICE_INCOMPLETE
         if missing_data and status == "infeasible":
             answer = _MISSING_DATA
+        if budget_stretch is not None and status == "infeasible":
+            answer += _STRETCH_INFEASIBLE
         if status in ("optimal", "feasible"):
             if player.get("rules"):
                 answer += _RULE_NOTE
@@ -541,6 +592,8 @@ def present_agent_result(
         "price_cap": str(values["price_cap"]),
         "salary_cap": str(values["salary_cap"]),
     }
+    if budget_stretch is not None:
+        payload["conditions"]["budget_stretch"] = budget_stretch
     build = result.build
     if build is None or build.normalization != normalized or build.engine is None:
         return finish("internal_error", "inconsistent_build")
@@ -559,6 +612,8 @@ def present_agent_result(
         ):
             raise ValueError
         contents = snapshot.to_dict()
+        if contents["query"].get("budget_stretch") != budget_stretch:
+            raise ValueError
         player = contents["query"].get("player") or {}
         if player:
             payload["presentation_version"] = player_presentation_spec()[
@@ -578,6 +633,10 @@ def present_agent_result(
         team_color = "team_color_basis" in contents["metadata"]
         if team_color:
             payload["presentation_version"] = team_color_presentation_spec(
+                payload["presentation_version"]
+            )["presentation_version"]
+        if budget_stretch is not None:
+            payload["presentation_version"] = budget_stretch_presentation_spec(
                 payload["presentation_version"]
             )["presentation_version"]
         if engine.status in ("internal_error", "data_expired"):
@@ -668,8 +727,21 @@ def present_agent_result(
                 rules=player.get("rules"),
                 scored=multi_factor or stat_mode,
             )
+            if budget_stretch is not None:
+                over = over_budget(
+                    report.total_price
+                    if report.purchase_price is None
+                    else report.purchase_price,
+                    prepared.query.price_cap,
+                )
+                if over is not None:
+                    payload["squad"]["over_budget"] = over
             if build.tie is not None:
-                if engine.status != "optimal" or objective != "ovr":
+                if (
+                    engine.status != "optimal"
+                    or objective != "ovr"
+                    or budget_stretch is not None
+                ):
                     raise ValueError
                 tie = _tie_payload(
                     build.tie,

@@ -265,6 +265,7 @@ def log_extras(result, request_id):
 def execute(service, body, lease, clock, t0):
     objective = requested_objective(service, body)
     adjustments = requested_adjustments(body)
+    budget_stretch = getattr(body, "budget_stretch", None)
 
     def guarded_clock():
         lease.check()
@@ -293,6 +294,7 @@ def execute(service, body, lease, clock, t0):
             names=names,
             team_color_basis=body.contract_version == WEB_CONTRACT_V2,
             extra_checks=body.contract_version == WEB_CONTRACT_V2,
+            budget_stretch=budget_stretch,
         ).run(body.message, t0=t0)
         lease.check()
         log_extras(result, body.request_id)
@@ -319,6 +321,7 @@ def execute(service, body, lease, clock, t0):
             free_rules=True,
             adjustments=adjustments,
             names=names,
+            budget_stretch=budget_stretch,
         )
     except RunStopped:
         return error_outcome("request_deadline")
@@ -510,6 +513,9 @@ def create_agent_app(
                 name: len(getattr(adjustments, name))
                 for name in ("exclude", "pin", "owned")
             }
+        if getattr(body, "budget_stretch", None) is not None:
+            # 확장 요청인지 여부만 남긴다. 예산과 초과액은 남기지 않는다.
+            record["budget_stretch"] = True
         state = readiness()
         if state["status"] != "ready":
             return reject("agent_unavailable", 503, state["reason"])

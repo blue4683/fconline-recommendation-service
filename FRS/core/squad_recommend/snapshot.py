@@ -73,11 +73,24 @@ BUDGET_STRETCH = 10
 _PRICE_LIMIT = 10**34 - 1
 
 
+def stretched_cap(price_cap, percent=BUDGET_STRETCH):
+    """예산을 percent만큼 넓힌 상한. 정수로만 계산한다."""
+    return price_cap * (100 + percent) // 100
+
+
 def spend_cap(query):
     """지불할 수 있는 상한. query.price_cap은 입력한 원래 예산 그대로 둔다."""
     if query.budget_stretch is None:
         return query.price_cap
-    return query.price_cap * (100 + query.budget_stretch) // 100
+    return stretched_cap(query.price_cap, query.budget_stretch)
+
+
+def over_budget(paid, price_cap):
+    """예산을 넘긴 금액과 0.1% 단위로 올림한 초과율. 넘지 않았으면 None이다."""
+    if paid <= price_cap:
+        return None
+    tenths = ((paid - price_cap) * 1000 + price_cap - 1) // price_cap
+    return dict(amount=str(paid - price_cap), percent=f"{tenths // 10}.{tenths % 10}")
 
 
 def budget_stretch_spec():

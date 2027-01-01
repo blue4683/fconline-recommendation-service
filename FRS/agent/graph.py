@@ -121,6 +121,7 @@ class SquadAgent:
                     player=dependencies.player,
                     adjustments=dependencies.adjustments,
                     team_color_basis=dependencies.team_color_basis,
+                    extra_checks=dependencies.extra_checks,
                     **material,
                 ),
                 "stages": state["stages"] + ("build",),

@@ -467,10 +467,37 @@ class WebObjective(WireModel):
         return self
 
 
+class WebBudgetDiagnosis(WireModel):
+    reason: Literal["budget"]
+    # 증명한 최소 구매 비용. 참고가격 기준이며 반올림하지 않는다.
+    min_price: BP
+
+
+class WebPositionDiagnosis(WireModel):
+    reason: Literal["position"]
+    slots: Annotated[list[Text], Field(min_length=1, max_length=11)]
+
+
+class WebCombinationDiagnosis(WireModel):
+    reason: Literal["combination"]
+
+
+WebDiagnosis = Annotated[
+    WebBudgetDiagnosis | WebPositionDiagnosis | WebCombinationDiagnosis,
+    Field(discriminator="reason"),
+]
+
+
 class WebFinalV2(WebFinal):
     conditions: WebConditionsV2 | None
     squad: WebSquadV2 | None
     objective: WebObjective
+    # 해 없음 결과에서 증명한 경우에만 싣는다.
+    diagnosis: WebDiagnosis | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent(self, handler):
+        return _without_absent(handler(self), ("diagnosis",))
 
     @model_validator(mode="after")
     def consistent(self):
@@ -491,7 +518,7 @@ class WebFinalV2(WebFinal):
             )
         WebFinal.model_validate(
             {
-                **self.model_dump(mode="json", exclude={"objective"}),
+                **self.model_dump(mode="json", exclude={"objective", "diagnosis"}),
                 "conditions": conditions,
                 "squad": None
                 if self.squad is None
@@ -527,6 +554,7 @@ class WebFinalV2(WebFinal):
             raise ValueError("팀컬러 클럽이 요청과 다릅니다.")
         self._player_conditions()
         self._adjusted()
+        self._diagnosed()
         success = self.status in ("optimal", "feasible")
         scored = self.objective.id in SCORED_OBJECTIVES
         value = self.objective.value
@@ -566,6 +594,23 @@ class WebFinalV2(WebFinal):
             # 웹 파서와 같게 세 단계를 엔진 순서대로 한 번씩만 받는다.
             raise ValueError("다요소 성공 결과에는 세 단계 요약이 순서대로 필요합니다.")
         return self
+
+    def _diagnosed(self):
+        found = self.diagnosis
+        if found is None:
+            return
+        if self.status != "infeasible" or self.conditions is None:
+            raise ValueError("진단은 해 없음 결과에만 있습니다.")
+        if found.reason == "budget" and int(found.min_price) <= int(
+            self.conditions.price_cap
+        ):
+            raise ValueError("최소 예산이 요청 예산보다 커야 합니다.")
+        if found.reason == "position":
+            slots = FORMATION_SLOTS[self.conditions.formation]
+            if len(set(found.slots)) != len(found.slots) or not set(
+                found.slots
+            ).issubset(slots):
+                raise ValueError("진단한 자리가 포메이션에 없습니다.")
 
     def _adjusted(self):
         """지정과 결과 행, 보유 표시, 구매 비용을 대조한다."""

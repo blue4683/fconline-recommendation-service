@@ -189,9 +189,7 @@ def build_fixture(synthetic, observed):
         )
 
     # 예산 10% 확장. 앞에서 기록한 해 없음 진단의 최소 예산으로 110%가 닿는 예산을 정한다.
-    needed = int(
-        final_of(streams, "observed_ovr_infeasible")["diagnosis"]["min_price"]
-    )
+    needed = int(final_of(streams, "observed_ovr_infeasible")["diagnosis"]["min_price"])
     short = READY.replace("예산 6조", f"예산 {-(-needed * 100 // 110)}BP")
     for name, message, stretch in [
         ("observed_ovr_short", short, False),

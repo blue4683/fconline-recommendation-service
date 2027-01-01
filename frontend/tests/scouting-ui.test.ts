@@ -76,7 +76,15 @@ describe('전술 보드 · 스카우팅 리포트 UI', () => {
     mounted.push(wAlert);
     expect(wAlert.get('[data-testid=status-strip]').attributes('data-tone')).toBe('alert');
     expect(wAlert.text()).toContain('INFEASIBLE · NO SOLUTION');
-    expect(wAlert.text()).toContain('11인 조합이 현재 자료에 없습니다');
+    // 진단이 있으면 확인한 사유와 최소 필요 예산을, 없으면 기존 안내를 보인다.
+    expect(wAlert.text()).toContain('최소 필요 예산은 1,705억 BP(170,500,000,000 BP)입니다');
+    const plain = { ...infeasible };
+    delete plain.diagnosis;
+    const wPlain = mount(StatusStrip, {
+      props: { phase: 'done', outcome: { kind: 'final', result: plain }, expired: false, observedAt: null },
+    });
+    mounted.push(wPlain);
+    expect(wPlain.text()).toContain('11인 조합이 현재 자료에 없습니다');
 
     const optimal = finalForV2('optimal', FIXED_NOW, 'ovr')!;
     const wExpired = mount(StatusStrip, {

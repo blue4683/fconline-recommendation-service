@@ -23,6 +23,7 @@ import {
 import type { CardFetchResult } from '../services/cards';
 import {
   CONTRACT_VERSION_V2,
+  DEFAULT_OBJECTIVE,
   isScored,
   OVR_VALUE,
   MULTI_FACTOR,
@@ -33,6 +34,7 @@ import {
   type ObjectivePolicy,
   type ObjectiveStage,
   type SquadV2,
+  type Tie,
 } from '../contracts/webAgentV2';
 
 export const SUPPORTED: Supported = {
@@ -147,6 +149,7 @@ const HUGE_SEEDS: RowSeed[] = [
 
 export type ScenarioId =
   | 'optimal'
+  | 'tie_found'
   | 'feasible'
   | 'huge_numbers'
   | 'needs_clarification'
@@ -170,6 +173,7 @@ export interface ScenarioInfo {
 /** 화면의 모의 시나리오 선택지. 원문을 해석하지 않으며 선택한 결과를 그대로 재생한다. */
 export const SCENARIOS: ScenarioInfo[] = [
   { id: 'optimal', label: '최적 스쿼드' },
+  { id: 'tie_found', label: '같은 OVR의 더 싼 조합' },
   { id: 'feasible', label: '가능 스쿼드 (최적성 미확인)' },
   { id: 'expiring_soon', label: '곧 만료되는 결과 (30초)' },
   { id: 'needs_clarification', label: '조건 누락 (예산 없음)' },
@@ -265,7 +269,8 @@ const FORMAT_ISSUES: ConditionIssue[] = [
 /** 시나리오의 final payload(v1). 'selection_error'·'request_deadline'·'objective_unavailable'·'protocol_error'·'disconnect'는 final이 없다. */
 export function finalFor(id: ScenarioId, now: number): FinalResult | null {
   switch (id) {
-    case 'optimal': {
+    case 'optimal':
+    case 'tie_found': {
       const r = rows(LIVERPOOL.formation, NORMAL_SEEDS, 1000);
       return {
         ...base('optimal'),
@@ -510,7 +515,35 @@ const STAT_ANSWER: Partial<Record<FinalStatus, string>> = {
 /** 시나리오의 v2 final payload. */
 export function finalForV2(id: ScenarioId, now: number, objective: ObjectiveId): FinalResultV2 | null {
   const v1 = finalFor(id, now);
-  return v1 === null ? null : withObjective(v1, objective);
+  if (v1 === null) return null;
+  const result = withObjective(v1, objective);
+  return id === 'tie_found' && result.tie ? { ...result, tie: mockTie(result.squad!) } : result;
+}
+
+/** 두 자리를 OVR·급여가 같은 더 싼 가상 선수로 바꾼 비교. 점수는 가상 값이다. */
+function mockTie(base: SquadV2): Tie {
+  const swaps: Record<number, { name: string; price: string }> = {
+    3: { name: '모아 하늘', price: '250000000' },
+    9: { name: '소리 카람', price: '610000000' },
+  };
+  const rows = base.rows.map((row, i) => {
+    const swap = swaps[i];
+    return swap ? { ...row, ...swap, spid: String(Number(row.spid) + 500), person_id: String(Number(row.person_id) + 500) } : row;
+  });
+  const total_price = rows.reduce((a, r) => a + BigInt(r.price), 0n).toString();
+  const first = rows.map((_, i) => mockStatScoreUnits(i));
+  const second = first.map((units, i) => (swaps[i] ? units - 140 : units));
+  const sum = (units: number[]) => scoreText(units.reduce((a, x) => a + x, 0));
+  return {
+    status: 'found',
+    squad: { ...base, rows, total_price },
+    stat_scores: {
+      policy: { ...MOCK_STAT_POLICY },
+      base: sum(first),
+      lowest_cost: sum(second),
+      slots: rows.map((row, i) => ({ slot: row.slot, base: scoreText(first[i]!), lowest_cost: scoreText(second[i]!) })),
+    },
+  };
 }
 
 /** v1 모의 결과에 방식·필드/GK OVR·(다요소일 때) 가상 점수와 단계를 더해 v2 payload로 만든다. */
@@ -526,6 +559,11 @@ export function withObjective(v1: FinalResult, objective: ObjectiveId): FinalRes
     squad,
     answer,
     narration_source: answer !== v1.answer ? 'template' : v1.narration_source,
+    // 합성 데모처럼 OVR 방식의 최적 결과는 더 싼 조합이 없다. 해 없음은 최소 예산을 알린다.
+    ...(objective === DEFAULT_OBJECTIVE && v1.status === 'optimal' ? { tie: { status: 'same' as const } } : {}),
+    ...(v1.status === 'infeasible' && v1.conditions
+      ? { diagnosis: { reason: 'budget' as const, min_price: String(BigInt(v1.conditions.price_cap) + 20_500_000_000n) } }
+      : {}),
     objective: {
       id: objective,
       policy: multi ? { ...MOCK_POLICY } : objective === STAT_SCORE ? { ...MOCK_STAT_POLICY } : null,

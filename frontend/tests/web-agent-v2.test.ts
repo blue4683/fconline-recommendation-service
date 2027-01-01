@@ -145,7 +145,8 @@ describe('parseFinalV2 — 서버 기록', () => {
 
   it('OVR 방식은 점수·정책·단계가 없고 필드/GK OVR만 더한다', () => {
     const result = parseFinalV2(ovr());
-    expect(result.objective).toEqual({ id: 'ovr', policy: null, stages: [] });
+    // 5~8강 요청은 팀컬러 적용 OVR 합으로 고른다.
+    expect(result.objective).toEqual({ id: 'ovr', policy: null, stages: [], ovr_basis: 'team_color' });
     expect(result.squad!.total_score_units).toBeNull();
     expect(result.squad!.rows.every((r) => r.score === null && r.score_units === null)).toBe(true);
   });

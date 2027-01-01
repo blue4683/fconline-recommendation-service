@@ -30,25 +30,33 @@ def season_codes(bodies):
     }
 
 
+def run_season_codes(data_root, run_id):
+    """저장해 둔 실행 응답의 시즌 코드. 원본이 없으면 비어 있다."""
+    return season_codes(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in sorted((Path(data_root) / "raw" / run_id).glob("*.body"))
+    )
+
+
+def write_season_labels(processed, run_id, seasons):
+    (Path(processed) / SEASON_LABEL_FILE).write_text(
+        json.dumps(dict(run_id=run_id, seasons=seasons), ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--root", type=Path, default=Path("."))
     args = parser.parse_args(argv)
-    raw = args.root / "data/raw" / args.run_id
     processed = args.root / "data/processed" / args.run_id
     if not (processed / "report.json").is_file():
         raise SystemExit("완료된 실행의 보고서가 없습니다.")
-    seasons = season_codes(
-        path.read_text(encoding="utf-8", errors="replace")
-        for path in sorted(raw.glob("*.body"))
-    )
+    seasons = run_season_codes(args.root / "data", args.run_id)
     if not seasons:
         raise SystemExit("시즌 코드를 찾지 못했습니다.")
-    (processed / SEASON_LABEL_FILE).write_text(
-        json.dumps(dict(run_id=args.run_id, seasons=seasons), ensure_ascii=False),
-        encoding="utf-8",
-    )
+    write_season_labels(processed, args.run_id, seasons)
     print(f"{args.run_id}: 시즌 {len(seasons)}개")
     return 0
 

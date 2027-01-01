@@ -11,6 +11,7 @@ from test_refresh_prices import collect as club_collect
 from test_season_collector import SeasonServer, collect, index, season_cards
 
 from FRS.agent.real_material import ObservedMaterial
+from FRS.api.agent_cards import SEASON_LABEL_FILE, season_labels
 from FRS.utils.crawling import verify_realdata
 from FRS.utils.crawling.realdata_catalog import (
     PRICES_COLLECTED,
@@ -133,11 +134,35 @@ def test_only_changed_cards_are_left_out_of_the_refreshed_batch(tmp_path):
     assert verify_refreshed(root, REFRESHED)["catalog_cards"] == len(kept)
 
 
+def test_the_refreshed_batch_gets_season_codes_for_card_lookups(tmp_path):
+    base_run(tmp_path)
+    price_run(tmp_path)
+    root = tmp_path / "data/processed"
+    # 기준 배치의 코드는 이어받고, 이번 응답에 있는 시즌은 새 코드를 쓴다.
+    (root / BASE / SEASON_LABEL_FILE).write_text(
+        json.dumps(dict(run_id=BASE, seasons={"300": "OLD", "813": "OLDER"})),
+        encoding="utf-8",
+    )
+    (tmp_path / "data/raw" / PRICES / "season-icon.body").write_text(
+        '<div class="season"><img src="https://x.test/season/NEW.png"></div>'
+        f'<span name="Strong{OVR_UP}"></span>',
+        encoding="utf-8",
+    )
+    report = refresh(root, BASE, PRICES, REFRESHED)
+    assert report["unlabelled_seasons"] == []
+    labels = season_labels(ObservedMaterial(root, REFRESHED))
+    assert labels == {300: "OLD", 813: "NEW"}
+    assert verify_refreshed(root, REFRESHED)["verified"] is True
+
+
 def test_an_unchanged_site_keeps_every_card(tmp_path):
     base_run(tmp_path)
     price_run(tmp_path, change=None)
     report = refresh(tmp_path / "data/processed", BASE, PRICES, REFRESHED)
     assert report["excluded"]["value_changed"] == []
+    # 코드를 찾지 못하면 파일 없이 합치고 남은 시즌을 알린다.
+    assert report["unlabelled_seasons"] == [300, 813]
+    assert not (tmp_path / "data/processed" / REFRESHED / SEASON_LABEL_FILE).exists()
     assert report["changed_seasons"] == {} and report["recollect_seasons"] == []
     assert report["catalog_cards"] == len(CARDS) - 1
 

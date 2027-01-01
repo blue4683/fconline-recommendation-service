@@ -47,6 +47,7 @@
 - [골키퍼 급여 배분과 팀컬러 표시](gk-concession-team-color.md)
 - [선수 조건과 자연스러운 문장 입력](player-conditions-contract.md)
 - [사용 불가 판정·가성비·제외/고정/보유·팀컬러 반영](squad-options-contract.md)
+- [해 없음 진단·동점 비교·예산 10% 확장](budget-options-contract.md)
 - [다요소 설계(초안)](multi-factor-performance-design.md)
 - [선호 평가](multi-factor-preference-evaluation.md)
 

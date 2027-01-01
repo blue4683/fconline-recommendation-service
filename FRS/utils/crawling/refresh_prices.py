@@ -15,6 +15,9 @@ FP-8(docs/full-collection-pipeline.md)의 변화 감지: 가격 실행에 목록
 보고만 하고 받지 않는다. 시즌 가격 실행은 목록 값이 있고 기존 배치에 팀컬러 소속이
 없을 때만 합친다.
 
+카드 조회가 쓰는 시즌 코드 파일은 기준 배치의 것에 가격 실행의 저장 응답에서 읽은 것을
+덮어 새 배치에 함께 쓴다. 해시·검증 대상이 아닌 부속 파일이다.
+
 관측 시각·기한·버전은 원래 값을 유지하고 `batch_id`만 새 배치 ID로 바꾼다. 원본은 읽기만
 하고, 새 넥슨 요청·DB 쓰기는 없다. 기본 CLI는 계획만 출력한다.
 """
@@ -27,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from FRS.agent.real_material import ObservedMaterial, RealMaterialError
+from FRS.api.agent_cards import season_labels
 from FRS.core.freshness import load_season_policy
 from FRS.schema.models import CardPrice, CardSalary, SourceKind, TeamColor
 from FRS.utils.crawling.merge_realdata import FILES, ORDER
@@ -39,6 +43,7 @@ from FRS.utils.crawling.realdata_catalog import (
     CatalogStopped,
     validate_run_id,
 )
+from FRS.utils.crawling.season_labels import run_season_codes, write_season_labels
 
 DERIVATION = "price_refresh"
 CHANGED_FILE = "changed_cards.json"
@@ -260,6 +265,11 @@ def refresh(processed_root, base_id, prices_id, refreshed_id, *, clock=None):
         (target / f"{FILES[key]}.jsonl").write_text(
             lines, encoding="utf-8", newline="\n"
         )
+    seasons = season_labels(material) | run_season_codes(
+        processed_root.parent, prices_id
+    )
+    if seasons:
+        write_season_labels(target, prices_id, dict(sorted(seasons.items())))
     report = dict(
         run_id=refreshed_id,
         status="completed",
@@ -282,6 +292,9 @@ def refresh(processed_root, base_id, prices_id, refreshed_id, *, clock=None):
         profile_cards=len(merged["cards"]),
         cards_by_club=dict(Counter(row.name for row in merged["team_colors"])),
         excluded=excluded,
+        unlabelled_seasons=sorted(
+            {row.spid // 1_000_000 for row in merged["cards"]} - set(seasons)
+        ),
         network_requests=0,
         auto_activation=False,
         created_at=(clock or (lambda: datetime.now(timezone.utc)))().isoformat(),

@@ -20,7 +20,7 @@
 
 오류는 `{"detail":{"code":…}}`: `card_not_found`·`level_not_observed`(404), `data_expired`(409), `unsupported_level`(422), `agent_unavailable`(503).
 
-시즌 코드는 저장해 둔 목록 응답에서 네트워크 없이 만든다. 배치마다 한 번 실행하며 가공 파일 해시에는 들어가지 않는다.
+시즌 코드는 저장해 둔 목록 응답에서 네트워크 없이 만든다. 배치마다 한 번 실행하며 가공 파일 해시에는 들어가지 않는다. 가격 갱신 합치기(`refresh_prices`)는 기준 배치의 코드에 가격 실행 응답의 코드를 덮어 이 파일을 함께 만들고, 코드가 없는 시즌을 보고서의 `unlabelled_seasons`에 남긴다.
 
 ```sh
 python -m FRS.utils.crawling.season_labels --run-id real-data-… --root <자료 체크아웃>

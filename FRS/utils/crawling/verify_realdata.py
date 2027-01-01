@@ -38,7 +38,7 @@ from FRS.schema.models import (
     TeamColor,
 )
 from FRS.utils.crawling.ability_parser import ParseContext, keyword_map
-from FRS.utils.crawling.player_list_parser import parse_player_list
+from FRS.utils.crawling.player_list_parser import PlayerListRow, parse_player_list
 from FRS.utils.crawling.realdata_catalog import (
     ABILITY_URL,
     BANDS,
@@ -48,6 +48,7 @@ from FRS.utils.crawling.realdata_catalog import (
     ELIGIBILITY_BASIS,
     LIST_CAP,
     LIST_STATS,
+    LIST_VALUE_FILE,
     MIXED_ELIGIBILITY_BASIS,
     OVR_MAX,
     OVR_MIN,
@@ -222,7 +223,10 @@ def _columns(form):
 
 
 def expected_files(state):
-    return PRICE_FILES if prices_only(state) else PROCESSED_FILES
+    if not prices_only(state):
+        return PROCESSED_FILES
+    extra = (LIST_VALUE_FILE,) if state.get("list_values") else ()
+    return PRICE_FILES + extra
 
 
 def read_catalog_record(raw_path, state):
@@ -488,6 +492,7 @@ def replay(
             catalog=catalog,
             salary_range=state.get("salary_range"),
             parse_list=parse_list,
+            list_values=state.get("list_values", False),
             cells=seeds,
             cells_from=state.get("cells_from", ()),
         )
@@ -811,6 +816,8 @@ def check_independently(
             and report["profile_cards"] == 0,
             "목록 급여가 목록 카드와 다릅니다",
         )
+        if state.get("list_values"):
+            check_list_values(state, processed_path, leaf_requests, list_rows)
     elif list_stats(state):
         require(not abilities, "능력치 목록 수집에 상세 요청이 있습니다")
         require(not truncated, "잘린 칸이 있는 실행입니다")
@@ -1029,6 +1036,46 @@ def check_list_stats(state, report, bodies, processed_path, leaves, list_rows=No
             f"{spid}: 확인하지 않은 값이 채워져 있습니다",
         )
     check_derivations(stored, processed_path)
+
+
+def check_list_values(state, processed_path, leaves, list_rows=None):
+    """가격 실행이 남긴 목록 값을 원본에서 따로 읽은 값과 대조한다."""
+    read = list_rows or _list_rows
+    shown = {}  # spid -> (원본 값, 그 카드를 보여 준 응답 해시)
+    for entry, body in leaves:
+        for spid, row in read(body).items():
+            value = (
+                row["name"],
+                row["salary"],
+                dict(row["positions"]),
+                row["feet"],
+                {
+                    COLUMN_NAMES[c]: v
+                    for c, v in zip(row["columns"], row["values"], strict=True)
+                },
+            )
+            known, versions = shown.setdefault(spid, (value, set()))
+            require(known == value, f"{spid}: 칸마다 목록 값이 다릅니다")
+            versions.add(entry["sha256"])
+    path = processed_path / f"{LIST_VALUE_FILE}.jsonl"
+    stored = {row.spid: row for row in read_jsonl(path, PlayerListRow)}
+    require(sorted(stored) == sorted(shown), "목록 값 파일의 카드가 원본과 다릅니다")
+    for spid, (value, versions) in shown.items():
+        row = stored[spid]
+        require(
+            (
+                row.name,
+                row.salary,
+                dict(row.listed_position_ovr),
+                (row.left_foot, row.right_foot),
+                dict(row.displayed_stats),
+            )
+            == value
+            and row.version in versions
+            and row.batch_id == state["run_id"]
+            and not row.prices,
+            f"{spid}: 저장한 목록 값이 원본과 다릅니다",
+        )
 
 
 def check_memberships_and_prices(state, report, processed_path, memberships):

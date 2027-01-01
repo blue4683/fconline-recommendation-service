@@ -14,6 +14,9 @@
 우선순위로 고르지 않는다. 모든 조각이 검증을 통과하고 계획한 시즌의 급여 4~99가 빈틈과
 겹침 없이 모였을 때만 합치며, 같은 카드가 두 조각에 있으면 거부한다.
 
+`--memberships`를 주면 클럽 검색으로 받은 실행들의 소속만 합쳐 팀컬러 자료를 만든다.
+같은 클럽이 두 실행에 있으면 어느 쪽인지 고르지 않고 거부한다.
+
 원본 실행은 읽기만 하고, 새 넥슨 요청·DB 쓰기는 없다. 기본 CLI는 계획만 출력한다.
 """
 
@@ -24,7 +27,13 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from FRS.agent.real_material import ObservedMaterial, RealMaterialError
+from FRS.agent.real_material import (
+    MEMBERSHIP_DERIVATION,
+    TEAM_COLOR_FILE,
+    ObservedMaterial,
+    RealMaterialError,
+    read_team_colors,
+)
 from FRS.utils.crawling.realdata_catalog import (
     ELIGIBILITY_BASIS,
     LIST_STATS,
@@ -174,6 +183,104 @@ def merge(processed_root, run_ids, merged_id, *, clock=None):
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
     )
     return report
+
+
+def _memberships(processed_root, run_ids, merged_id):
+    """합친 소속 파일의 내용과 원본 기록. 원본은 읽기만 한다."""
+    validate_run_id(merged_id)
+    if len(run_ids) < 2 or len(set(run_ids)) != len(run_ids) or merged_id in run_ids:
+        raise MergeRefused(
+            "새 ID와 겹치지 않는 서로 다른 실행을 둘 이상 명시해야 합니다."
+        )
+    rows, sources, clubs = [], [], {}
+    for run_id in run_ids:
+        try:
+            found, report = read_team_colors(processed_root, run_id)
+        except RealMaterialError as error:
+            raise MergeRefused(f"{run_id}: {error}") from None
+        if report.get("source_mode") is not None:
+            raise MergeRefused(f"{run_id}: 파생 배치나 묶음은 다시 합치지 않습니다.")
+        if report.get("eligibility_basis") != ELIGIBILITY_BASIS:
+            raise MergeRefused(f"{run_id}: 클럽 검색으로 받은 소속이 아닙니다.")
+        for name, count in Counter(row.name for row in found).items():
+            if name in clubs:
+                raise MergeRefused(f"{name}의 소속이 두 실행에 있습니다.")
+            clubs[name] = count
+        rows += found
+        sources.append(
+            dict(
+                run_id=run_id,
+                report_sha256=_sha256(processed_root / run_id / "report.json"),
+                processed_hashes={
+                    TEAM_COLOR_FILE: report["processed_hashes"][TEAM_COLOR_FILE]
+                },
+            )
+        )
+    text = "".join(
+        row.model_copy(update={"batch_id": merged_id}).model_dump_json() + "\n"
+        for row in sorted(rows, key=ORDER["team_colors"])
+    )
+    return text.encode("utf-8"), sources, clubs
+
+
+def merge_memberships(processed_root, run_ids, merged_id, *, write=False, clock=None):
+    """소속만 합친 팀컬러 자료 실행을 만든다. `write`가 아니면 계획만 돌려준다."""
+    processed_root = Path(processed_root)
+    data, sources, clubs = _memberships(processed_root, run_ids, merged_id)
+    summary = dict(
+        merged_id=merged_id,
+        derivation=MEMBERSHIP_DERIVATION,
+        priority=list(run_ids),
+        cards_by_club=clubs,
+        network_requests=0,
+    )
+    if not write:
+        return summary
+    target = processed_root / merged_id
+    if target.exists():
+        raise MergeRefused(f"{merged_id}가 이미 있습니다. 덮어쓰지 않습니다.")
+    target.mkdir(parents=True)
+    (target / TEAM_COLOR_FILE).write_bytes(data)
+    report = dict(
+        summary,
+        run_id=merged_id,
+        status="completed",
+        source_mode="derived",
+        sources=sources,
+        eligibility_basis=ELIGIBILITY_BASIS,
+        auto_activation=False,
+        created_at=(clock or (lambda: datetime.now(timezone.utc)))().isoformat(),
+        processed_hashes={TEAM_COLOR_FILE: _sha256(target / TEAM_COLOR_FILE)},
+    )
+    (target / "report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
+    )
+    return report
+
+
+def verify_memberships(processed_root, merged_id):
+    """원본 실행으로 다시 합쳐 소속 파일과 원본 기록이 같은지 본다."""
+    processed_root = Path(processed_root)
+    try:
+        _, report = read_team_colors(processed_root, merged_id)
+    except RealMaterialError as error:
+        raise MergeRefused(f"{merged_id}: {error}") from None
+    if report.get("derivation") != MEMBERSHIP_DERIVATION:
+        raise MergeRefused("소속을 합친 배치의 보고서가 아닙니다.")
+    data, sources, clubs = _memberships(processed_root, report["priority"], merged_id)
+    if (
+        data != (processed_root / merged_id / TEAM_COLOR_FILE).read_bytes()
+        or sources != report["sources"]
+        or clubs != report["cards_by_club"]
+    ):
+        raise MergeRefused("원본 실행으로 다시 합친 결과가 다릅니다.")
+    return dict(
+        merged_id=merged_id,
+        verified=True,
+        sources=report["priority"],
+        cards_by_club=clubs,
+        network_requests=0,
+    )
 
 
 def read_slice_plan(path):
@@ -436,6 +543,9 @@ def main(argv=None):
         help="합칠 완료 실행 ID. 앞에 둔 실행의 관측이 우선한다",
     )
     parser.add_argument("--slice-plan", type=Path, help="시즌 조각 계획(JSON)")
+    parser.add_argument(
+        "--memberships", action="store_true", help="--source 실행들의 소속만 합친다"
+    )
     parser.add_argument("--merged-id", required=True)
     parser.add_argument("--root", type=Path, default=Path("."))
     action = parser.add_mutually_exclusive_group()
@@ -452,10 +562,15 @@ def main(argv=None):
             derivation = json.loads(report_path.read_text(encoding="utf-8")).get(
                 "derivation"
             )
-            result = (
-                verify_slices(processed_root, raw_root, args.merged_id)
-                if derivation == SLICE_DERIVATION
-                else verify_merged(processed_root, args.merged_id)
+            if derivation == SLICE_DERIVATION:
+                result = verify_slices(processed_root, raw_root, args.merged_id)
+            elif derivation == MEMBERSHIP_DERIVATION:
+                result = verify_memberships(processed_root, args.merged_id)
+            else:
+                result = verify_merged(processed_root, args.merged_id)
+        elif args.memberships:
+            result = merge_memberships(
+                processed_root, args.source, args.merged_id, write=args.run
             )
         elif args.slice_plan:
             planned, positions, position_field = read_slice_plan(args.slice_plan)

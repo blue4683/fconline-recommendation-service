@@ -26,8 +26,14 @@ SERVICE_CLUBS = PRIORITY_CLUBS + (
     "토트넘 홋스퍼",
     "파리 생제르맹",
     "유벤투스",
+    "AS 로마",
+    "피오렌티나",
+    "코모 1907",
 )
 SUPPORTED_REINFORCEMENTS = tuple(range(5, 12))
+# 게임에서 사용할 수 없어 추천·조회에서 빼는 시즌(2027-01-01 사용자 결정).
+# 110은 ICONTM_B다. 수집·보관 자료는 그대로 둔다.
+UNUSABLE_SEASONS = frozenset({110})
 SUPPORTED_TEAM_COLOR_TYPES = frozenset({TeamColorType.CLUB})
 
 FORMATION_SLOTS = MappingProxyType(
@@ -82,6 +88,11 @@ FORMATION_SLOTS = MappingProxyType(
         ),
     }
 )
+
+
+def usable_card(spid: int) -> bool:
+    """시즌 번호는 spid의 앞자리다."""
+    return spid // 1_000_000 not in UNUSABLE_SEASONS
 
 
 def formation_slots(formation: str) -> tuple[Position, ...]:

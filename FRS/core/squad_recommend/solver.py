@@ -977,34 +977,26 @@ def _solve_ovr_value(snapshot, prepared, *, config, clock):
     return finish(status, chosen=chosen, raw=name, max_ovr=best)
 
 
-def _solve_team_color(snapshot, prepared, *, config, clock, value):
-    """달성 조합마다 모델을 나눠 팀컬러 적용 OVR 합을 최대화한다.
+class _TeamColorModels:
+    """팀컬러 조합별 모델. 적용 합 최대와 최저 비용 탐색이 같은 모델을 쓴다."""
 
-    "n명 이상"은 하한이라 조합의 계산값은 실제 적용값을 넘지 않고, 실제 달성
-    조합에서는 같다. 소속 보너스는 11명 모두 같아 탐색에서 빼고 결과에만 더한다.
-    """
-    searched = _without_dominated(prepared, graded=True)
-    candidates = searched.candidates
-    query = prepared.query
-    prices = _costs(query, candidates)
-    levels = [c.reinforce_level for c in candidates]
-    cases = enhancement_cases(query.allowed_reinforcements)
-    club = club_color(query.team_color)
-    constant = club["all_stats"] * club["members"]
-    slots = FORMATION_SLOTS[query.formation]
+    def __init__(self, searched, config, deadline):
+        self.config, self.deadline = config, deadline
+        self.query = searched.query
+        self.candidates = searched.candidates
+        self.prices = _costs(self.query, self.candidates)
+        self.levels = [c.reinforce_level for c in self.candidates]
+        self.cases = enhancement_cases(self.query.allowed_reinforcements)
+        club = club_color(self.query.team_color)
+        self.constant = club["all_stats"] * club["members"]
+        self.shared = _base_model(searched)
 
-    def total(weights, values):
-        return sum(w * x for w, x in zip(weights, values, strict=True))
+    def weights_of(self, bonus):
+        return [c.raw_ovr + bonus[c.reinforce_level] for c in self.candidates]
 
-    def term(weights, variables):
-        return sum(w * x for w, x in zip(weights, variables, strict=True))
-
-    def weights_of(bonus):
-        return [c.raw_ovr + bonus[c.reinforce_level] for c in candidates]
-
-    def applied(values):
+    def applied(self, values):
         """고른 11명이 실제로 받는 적용 합(소속 보너스 제외)."""
-        picked = [(c, x) for c, x in zip(candidates, values, strict=True) if x]
+        picked = [(c, x) for c, x in zip(self.candidates, values, strict=True) if x]
 
         def count(minimum):
             return sum(c.reinforce_level >= minimum for c, _ in picked)
@@ -1016,34 +1008,45 @@ def _solve_team_color(snapshot, prepared, *, config, clock, value):
             for c, _ in picked
         )
 
-    def reachable(weights):
+    def reachable(self, weights):
         """자리별 최댓값의 합. 이보다 높은 목표는 풀지 않아도 불가능하다."""
         return sum(
-            max(w for c, w in zip(candidates, weights, strict=True) if c.slot == slot)
-            for slot in slots
+            max(
+                w
+                for c, w in zip(self.candidates, weights, strict=True)
+                if c.slot == slot
+            )
+            for slot in FORMATION_SLOTS[self.query.formation]
         )
 
-    def build(needed, weights, floor, cost_cap=None):
+    def build(self, needed, weights, floor, cost_cap=None):
         # 조합이 달라도 공통 제약은 같으므로 한 번 만든 모델을 복제한다.
-        base, base_variables, base_digits = shared
+        base, base_variables, base_digits = self.shared
         model = base.clone()
         variables = [
             model.get_bool_var_from_proto_index(v.index) for v in base_variables
         ]
         digits = tuple(model.get_int_var_from_proto_index(d.index) for d in base_digits)
         for minimum, size in needed:
-            model.add(term([level >= minimum for level in levels], variables) >= size)
-        model.add(term(weights, variables) >= floor)
+            model.add(
+                sum(
+                    x
+                    for level, x in zip(self.levels, variables, strict=True)
+                    if level >= minimum
+                )
+                >= size
+            )
+        model.add(sum(w * x for w, x in zip(weights, variables, strict=True)) >= floor)
         if cost_cap is not None:
             # 잔액 자리 계산은 상한보다 비싼 카드의 윗자리를 보지 못하므로 먼저 뺀다.
-            for price, variable in zip(prices, variables, strict=True):
+            for price, variable in zip(self.prices, variables, strict=True):
                 if price > cost_cap:
                     model.add(variable == 0)
-            _add_exact_cap(model, variables, prices, cost_cap, "value_price")
+            _add_exact_cap(model, variables, self.prices, cost_cap, "value_price")
         return model, variables, digits
 
-    def attempt(model, variables, hint):
-        raw, values = _solve_stage(model, variables, hint, config, deadline)
+    def attempt(self, model, variables, hint):
+        raw, values = _solve_stage(model, variables, hint, self.config, self.deadline)
         if raw not in (
             None,
             cp_model.OPTIMAL,
@@ -1053,6 +1056,55 @@ def _solve_team_color(snapshot, prepared, *, config, clock, value):
         ):
             raise RuntimeError("조합 탐색 모델이 올바르지 않습니다.")
         return raw, values
+
+    def cheapest(self, floor, ceilings, chosen, cost):
+        """적용 합 floor 이상에서 cost보다 싼 해를 찾는다. (해, 비용, 증명)."""
+        proven = True
+        for (needed, bonus), ceiling in zip(self.cases, ceilings, strict=True):
+            weights = self.weights_of(bonus)
+            if ceiling < floor:
+                continue
+            model, variables, digits = self.build(needed, weights, floor, cost)
+            raw, values = self.attempt(model, variables, None)
+            if raw == cp_model.INFEASIBLE:
+                continue
+            if values is None:
+                proven = False
+                continue
+            values, cheapest = _minimize_price(
+                model,
+                variables,
+                self.prices,
+                digits,
+                self.query.price_cap,
+                values,
+                self.config,
+                self.deadline,
+            )
+            proven &= cheapest
+            total = sum(p * x for p, x in zip(self.prices, values, strict=True))
+            if total < cost:
+                chosen, cost = values, total
+        return chosen, cost, proven
+
+
+def _solve_team_color(snapshot, prepared, *, config, clock, value):
+    """달성 조합마다 모델을 나눠 팀컬러 적용 OVR 합을 최대화한다.
+
+    "n명 이상"은 하한이라 조합의 계산값은 실제 적용값을 넘지 않고, 실제 달성
+    조합에서는 같다. 소속 보너스는 11명 모두 같아 탐색에서 빼고 결과에만 더한다.
+    """
+    searched = _without_dominated(prepared, graded=True)
+    candidates = searched.candidates
+    query = prepared.query
+    prices = _costs(query, candidates)
+    levels = [c.reinforce_level for c in candidates]
+
+    def total(weights, values):
+        return sum(w * x for w, x in zip(weights, values, strict=True))
+
+    def term(weights, variables):
+        return sum(w * x for w, x in zip(weights, variables, strict=True))
 
     def finish(status, *, chosen=(), raw=None, reasons=(), **extra):
         picks = tuple(
@@ -1084,7 +1136,10 @@ def _solve_team_color(snapshot, prepared, *, config, clock, value):
 
     deadline = monotonic() + config.max_time_seconds
     try:
-        shared = _base_model(searched)
+        models = _TeamColorModels(searched, config, deadline)
+        cases, constant = models.cases, models.constant
+        weights_of, applied = models.weights_of, models.applied
+        reachable, build, attempt = models.reachable, models.build, models.attempt
         # 1. 적용 합 최대. 뒤 조합은 지금까지의 최댓값보다 높은 해만 찾는다.
         chosen, best, proven = None, -1, True
         # 조합별로 확인한 계산 합의 상한. 뒤 단계에서 해가 없는 조합을 다시 풀지 않는다.
@@ -1155,32 +1210,10 @@ def _solve_team_color(snapshot, prepared, *, config, clock, value):
             )
 
         # 2. 양보 폭 안에서 비용 최소.
-        floor = best - OVR_CONCESSION
-        cost = total(prices, chosen)
-        for (needed, bonus), ceiling in zip(cases, ceilings, strict=True):
-            weights = weights_of(bonus)
-            if ceiling < floor:
-                continue
-            model, variables, digits = build(needed, weights, floor, cost)
-            raw, values = attempt(model, variables, None)
-            if raw == cp_model.INFEASIBLE:
-                continue
-            if values is None:
-                proven = False
-                continue
-            values, cheapest = _minimize_price(
-                model,
-                variables,
-                prices,
-                digits,
-                query.price_cap,
-                values,
-                config,
-                deadline,
-            )
-            proven &= cheapest
-            if total(prices, values) < cost:
-                chosen, cost = values, total(prices, values)
+        chosen, cost, cheapest = models.cheapest(
+            best - OVR_CONCESSION, ceilings, chosen, total(prices, chosen)
+        )
+        proven &= cheapest
         if not proven:
             return finish("feasible", chosen=chosen, raw="FEASIBLE", **top)
 

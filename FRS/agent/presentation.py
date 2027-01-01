@@ -17,10 +17,15 @@ from FRS.core.squad_recommend.objective import (
     OVR_CONCESSION,
     OVR_VALUE,
 )
+from FRS.core.squad_recommend.performance import PerformanceQuery
 from FRS.core.squad_recommend.player_conditions import weak_foot
 from FRS.core.squad_recommend.snapshot import RequestSnapshot
 from FRS.core.squad_recommend.solver import EngineResult
-from FRS.core.squad_recommend.stat_score import STAT_SCORE, stat_score_spec
+from FRS.core.squad_recommend.stat_score import (
+    STAT_SCORE,
+    StatScoreObjective,
+    stat_score_spec,
+)
 from FRS.core.squad_recommend.validator import (
     SnapshotError,
     SnapshotExpired,
@@ -264,6 +269,107 @@ def score_text(units):
     return f"{units // 100}.{units % 100:02d}"
 
 
+def _squad_payload(report, formation, prepared, *, rules, scored):
+    """독립 재검증한 11명을 포메이션 순서의 표로 만든다."""
+    by_slot = {player.slot: player for player in report.players}
+    squad = dict(
+        rows=[
+            {
+                **by_slot[slot].model_dump(mode="json"),
+                "spid": str(by_slot[slot].spid),
+                "person_id": str(by_slot[slot].person_id),
+                "price": str(by_slot[slot].price),
+                "salary": str(by_slot[slot].salary),
+            }
+            for slot in FORMATION_SLOTS[formation]
+        ],
+        total_price=str(report.total_price),
+        total_salary=str(report.total_salary),
+        total_ovr=report.total_ovr,
+        performance=report.performance,
+    )
+    if report.purchase_price is not None:
+        squad["purchase_price"] = str(report.purchase_price)
+    if rules:
+        feet = {
+            (c.slot, c.spid): weak_foot(c.observations.player_card)
+            for c in prepared.candidates
+        }
+        for row in squad["rows"]:
+            row["weak_foot"] = feet[(row["slot"], int(row["spid"]))]
+    if scored:
+        for row in squad["rows"]:
+            row["score"] = score_text(row["score_units"])
+        squad.update(
+            total_score_units=report.total_score_units,
+            total_score=score_text(report.total_score_units),
+        )
+    return squad
+
+
+def _tie_stat_scores(prepared, formation, base, other):
+    """두 스쿼드의 능력치 점수. 한 명이라도 계산할 수 없으면 None이다.
+
+    관측한 카드·강화 능력치만 쓰고 팀컬러 보너스는 더하지 않는다.
+    """
+    objective = StatScoreObjective()
+    candidates = {(c.slot, c.spid, c.reinforce_level): c for c in prepared.candidates}
+    squads = []
+    for report in (base, other):
+        units = {}
+        for player in report.players:
+            candidate = candidates[(player.slot, player.spid, player.reinforce_level)]
+            scored = objective.units(
+                PerformanceQuery(
+                    spid=player.spid,
+                    slot=player.slot,
+                    reinforce_level=player.reinforce_level,
+                    when=prepared.query.t0,
+                ),
+                card=candidate.observations.player_card,
+                reinforcement=candidate.observations.reinforce_stats,
+                # OVR 방식은 등록 포지션 계열에만 배치한다.
+                off_position=False,
+            )
+            if scored.exclusion is not None:
+                return None
+            units[player.slot] = scored.score_units
+        squads.append(units)
+    first, second = squads
+    return dict(
+        policy=stat_score_policy(),
+        base=score_text(sum(first.values())),
+        lowest_cost=score_text(sum(second.values())),
+        slots=[
+            dict(
+                slot=slot,
+                base=score_text(first[slot]),
+                lowest_cost=score_text(second[slot]),
+            )
+            for slot in FORMATION_SLOTS[formation]
+        ],
+    )
+
+
+def _tie_payload(tie, snapshot, prepared, formation, *, t0, rules):
+    if tie.status != "found":
+        return dict(status=tie.status)
+    selection = SquadSelection(
+        snapshot_id=snapshot.snapshot_id,
+        picks=tuple(
+            SquadPick(spid=p.spid, slot=p.slot, reinforce_level=p.reinforce_level)
+            for p in tie.validation.players
+        ),
+    )
+    report = validate_squad(snapshot, selection, when=t0)
+    if not report.valid or report != tie.validation:
+        raise ValueError
+    return dict(
+        status="found",
+        squad=_squad_payload(report, formation, prepared, rules=rules, scored=False),
+    )
+
+
 def _canonical(value):
     return json.dumps(
         value,
@@ -334,6 +440,7 @@ def present_agent_result(
     missing_data = False
     team_color = False
     diagnosis = None
+    tie = None
     payload = dict(
         kind="code_presentation",
         data_mode=data_mode,
@@ -400,6 +507,8 @@ def present_agent_result(
             body["presentation_version"] = diagnosis_presentation_spec(
                 payload["presentation_version"]
             )["presentation_version"]
+        if status == "optimal" and tie is not None:
+            body["tie"] = tie
         if status not in ("optimal", "feasible"):
             body["squad"] = None
         return CodePresentation(_canonical(body))
@@ -552,39 +661,33 @@ def present_agent_result(
             report = validate_squad(snapshot, selection, when=t0)
             if not report.valid or report != engine.validation:
                 raise ValueError
-            by_slot = {player.slot: player for player in report.players}
-            payload["squad"] = dict(
-                rows=[
-                    {
-                        **by_slot[slot].model_dump(mode="json"),
-                        "spid": str(by_slot[slot].spid),
-                        "person_id": str(by_slot[slot].person_id),
-                        "price": str(by_slot[slot].price),
-                        "salary": str(by_slot[slot].salary),
-                    }
-                    for slot in FORMATION_SLOTS[prepared.query.formation]
-                ],
-                total_price=str(report.total_price),
-                total_salary=str(report.total_salary),
-                total_ovr=report.total_ovr,
-                performance=report.performance,
+            payload["squad"] = _squad_payload(
+                report,
+                prepared.query.formation,
+                prepared,
+                rules=player.get("rules"),
+                scored=multi_factor or stat_mode,
             )
-            if report.purchase_price is not None:
-                payload["squad"]["purchase_price"] = str(report.purchase_price)
-            if player.get("rules"):
-                feet = {
-                    (c.slot, c.spid): weak_foot(c.observations.player_card)
-                    for c in prepared.candidates
-                }
-                for row in payload["squad"]["rows"]:
-                    row["weak_foot"] = feet[(row["slot"], int(row["spid"]))]
-            if multi_factor or stat_mode:
-                for row in payload["squad"]["rows"]:
-                    row["score"] = score_text(row["score_units"])
-                payload["squad"].update(
-                    total_score_units=report.total_score_units,
-                    total_score=score_text(report.total_score_units),
+            if build.tie is not None:
+                if engine.status != "optimal" or objective != "ovr":
+                    raise ValueError
+                tie = _tie_payload(
+                    build.tie,
+                    snapshot,
+                    prepared,
+                    prepared.query.formation,
+                    t0=t0,
+                    rules=player.get("rules"),
                 )
+                if build.tie.status == "found":
+                    stat_scores = _tie_stat_scores(
+                        prepared,
+                        prepared.query.formation,
+                        report,
+                        build.tie.validation,
+                    )
+                    if stat_scores is not None:
+                        tie["stat_scores"] = stat_scores
             reached = report.total_ovr
             if team_color:
                 reached = report.team_color_ovr

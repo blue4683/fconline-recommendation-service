@@ -21,7 +21,7 @@ import {
 } from '../contracts/webAgentV2';
 import type { AnyFinalResult, Outcome } from '../services/agentSession';
 import type { CardFetcher, TeamColorFetcher } from '../services/cards';
-import { BONUS_STAT_LABELS, type TeamColorCard } from '../contracts/teamColor';
+import { BONUS_STAT_LABELS, TEAM_COLOR_CLUBS, type TeamColorCard } from '../contracts/teamColor';
 import { bigIntRatioPercent, formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
 import { OBJECTIVE_COPY, placementLabel } from '../utils/objective';
 import type { AdjustAction } from '../utils/adjustments';
@@ -372,6 +372,12 @@ function footDisplay(card: CardDetail): string {
 const teamColor = computed(() => (showSquad.value ? (v2.value?.squad?.team_color ?? null) : null));
 const colorOn = computed(() => teamColorWanted.value && teamColor.value !== null);
 
+/** 보너스 규칙이 없는 클럽. 전환 버튼이 없는 이유를 오류가 아닌 안내로 적는다. */
+const clubWithoutColor = computed(() => {
+  const club = final.value?.conditions?.team_color;
+  return showSquad.value && !teamColor.value && club && !TEAM_COLOR_CLUBS.includes(club) ? club : null;
+});
+
 const colorSummary = computed(() => {
   const c = teamColor.value;
   if (!c) return '';
@@ -663,6 +669,9 @@ function versionText(v: Record<string, string>): string {
           {{ teamBasis ? '팀컬러를 적용한 OVR로 골랐습니다.' : '추천은 기본 능력치로 골랐습니다.' }}<template v-if="colorOn"> 팀컬러 OVR은 세부 능력치 보너스를 제외한 값입니다.</template>
         </p>
       </div>
+      <p v-else-if="clubWithoutColor" class="team-color-note" data-testid="team-color-none">
+        {{ clubWithoutColor }} 팀컬러 보너스는 아직 지원하지 않습니다. 추천과 표시 능력치는 기본값입니다.
+      </p>
 
       <!-- 넓은 전술 보드 (좌) + 통합 다크 스카우팅 인스펙터 (우) -->
       <div v-if="showSquad && final.squad && final.conditions" class="squad-layout">

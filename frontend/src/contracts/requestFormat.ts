@@ -1,3 +1,5 @@
+import { SUPPORTED_CLUBS } from './webAgentV1';
+
 /**
  * 요청 입력 안내용 예시. 브라우저는 이 형식을 검사하거나 원문을 고치지 않는다.
  *
@@ -23,7 +25,10 @@ export const REQUEST_EXAMPLES: readonly string[] = [
 export const REQUEST_FORMAT: readonly { label: string; example: string }[] = [
   { label: '예산', example: '50억, 예산 50억, 예산은 80억, 15억 이하 (10억~100억 중심 · 최고 2조 8000억, 끝에 BP를 붙이지 않음)' },
   { label: '급여 상한', example: '315 고정 · 입력 생략 가능 (다른 값은 수정 요청)' },
-  { label: '클럽', example: '리버풀, 첼시, 바이에른 뮌헨 (뮌헨, 바이에른, 바이언, 리버풀FC, liverpool)' },
+  {
+    label: '클럽',
+    example: `${SUPPORTED_CLUBS.join(', ')} (줄임말은 뮌헨, 바이에른, 바이언, 리버풀FC, liverpool만 · 그 밖은 정식 이름)`,
+  },
   { label: '포메이션', example: '4-2-3-1, 4-1-2-3, 4-2-2-2 (4231, 4123, 4222)' },
   { label: '강화', example: '7강, 5~8강, 5강,7강, 8강 이상(8~11), 8강 이하(5~8), 8강부터 10강, 5-8강, 5강부터 8강까지, 8카, +8' },
   { label: '선수 약발', example: '공격수 약발 4 이상, 공격수(2선 포함) 약발 5 (관측 자료만)' },

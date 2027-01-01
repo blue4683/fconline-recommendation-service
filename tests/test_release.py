@@ -361,3 +361,26 @@ def test_a_club_only_run_cannot_supply_cards_or_prices(processed):
     for options in (dict(cards="real-data-members"), dict(prices="real-data-members")):
         with pytest.raises(ReleaseRefused):
             build(processed, **options)
+
+
+def test_new_clubs_are_counted_and_old_clubs_are_still_compared(processed):
+    def add_club(rows):
+        first = rows["team_colors"][0]
+        rows["team_colors"].append({**first, "name": "레알 마드리드"})
+
+    write_run(processed, "real-data-wider", change=add_club)
+    check = build(processed, team_colors="real-data-wider")["checks"]
+    assert check["team_color_cards"]["passed"]
+    assert check["team_color_cards"]["clubs"]["레알 마드리드"] == dict(
+        cards=1, reference=0
+    )
+    # 기준에 있던 클럽이 사라지면 여전히 실패한다.
+    write_run(
+        processed,
+        "real-data-lost",
+        change=lambda rows: rows.update(
+            team_colors=[r for r in rows["team_colors"] if r["name"] != "첼시"]
+        ),
+    )
+    lost = build(processed, team_colors="real-data-lost")
+    assert not lost["checks"]["team_color_cards"]["passed"]

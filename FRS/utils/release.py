@@ -29,7 +29,7 @@ from FRS.agent.release import (
     release_path,
 )
 from FRS.schema.models import DataStatus, TeamColorType
-from FRS.schema.scope import PRIORITY_CLUBS
+from FRS.schema.scope import PRIORITY_CLUBS, SERVICE_CLUBS
 
 # 첫 전체 수집 뒤에 다시 정할 값이다.
 MAX_LOST_CARDS = 0.01
@@ -125,20 +125,22 @@ def _club_counts(rows):
                 if row.type == TeamColorType.CLUB and row.name == club
             }
         )
-        for club in PRIORITY_CLUBS
+        for club in SERVICE_CLUBS
     }
 
 
 def check_team_colors(rows, base_rows):
+    """기준에 있던 클럽의 소속 수를 비교한다. 처음 넣는 클럽은 수만 남긴다."""
     after, before = _club_counts(rows), _club_counts(base_rows)
     clubs = {
-        club: dict(cards=after[club], reference=before[club]) for club in PRIORITY_CLUBS
+        club: dict(cards=after[club], reference=before[club]) for club in SERVICE_CLUBS
     }
     return dict(
         passed=all(
             before[club] > 0
             and abs(after[club] - before[club]) / before[club] <= MAX_TEAM_COLOR_CHANGE
-            for club in PRIORITY_CLUBS
+            for club in SERVICE_CLUBS
+            if before[club] or club in PRIORITY_CLUBS
         ),
         clubs=clubs,
         limit=MAX_TEAM_COLOR_CHANGE,

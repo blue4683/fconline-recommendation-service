@@ -45,7 +45,7 @@ from FRS.api.agent_runtime import (
     utc_now,
 )
 from FRS.api.log import log_event, log_failure
-from FRS.schema.scope import PRIORITY_CLUBS
+from FRS.schema.scope import SERVICE_CLUBS
 
 
 class RunStopped(RuntimeError):
@@ -242,7 +242,7 @@ def requested_names(service, body, material):
     )
     if not needs_names(body.message, preparation):
         return None
-    records = load_scope(material, service.batches, teams=PRIORITY_CLUBS)
+    records = load_scope(material, service.batches, teams=SERVICE_CLUBS)
     return club_names(records["cards"], records["team_colors"], service.batches)
 
 

@@ -29,7 +29,7 @@ from FRS.core.squad_recommend.adjustments import (
 )
 from FRS.core.squad_recommend.player_conditions import GROUP_SLOTS
 from FRS.schema.models import Position
-from FRS.schema.scope import FORMATION_SLOTS, PRIORITY_CLUBS
+from FRS.schema.scope import FORMATION_SLOTS, SERVICE_CLUBS
 
 WEB_CONTRACT = "web-agent.v1"
 DataMode = Literal["synthetic", "observed"]
@@ -66,7 +66,7 @@ class WebConditions(WireModel):
     def supported(self):
         if (
             int(self.salary_cap) > 2**63 - 1
-            or self.team_color not in PRIORITY_CLUBS
+            or self.team_color not in SERVICE_CLUBS
             or self.formation not in FORMATION_SLOTS
             or not self.allowed_reinforcements
             or self.allowed_reinforcements != sorted(set(self.allowed_reinforcements))
@@ -166,10 +166,11 @@ class WebSupported(WireModel):
     @model_validator(mode="after")
     def fixed_scope(self):
         if self.model_dump() not in (
+            # 급여를 고정하지 않는 옛 계약은 기본값(3개 클럽)이다.
             SupportedConditions().model_dump(mode="json"),
-            SupportedConditions(required_fields=GAME_REQUIRED_FIELDS).model_dump(
-                mode="json"
-            ),
+            SupportedConditions(
+                required_fields=GAME_REQUIRED_FIELDS, clubs=SERVICE_CLUBS
+            ).model_dump(mode="json"),
         ):
             raise ValueError("고정 지원 목록이 일치하지 않습니다.")
         return self

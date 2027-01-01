@@ -9,7 +9,7 @@ from FRS.core.candidate_search.search import (
     request_errors,
 )
 from FRS.schema.models import DOCUMENT_MODELS
-from FRS.schema.scope import PRIORITY_CLUBS
+from FRS.schema.scope import SERVICE_CLUBS
 
 # 충돌 관측도 읽어야 하므로 unique·status·valid_until 필터를 적용하지 않는다.
 CANDIDATE_INDEXES = {
@@ -22,7 +22,7 @@ CANDIDATE_INDEXES = {
 
 
 class MongoCandidateRepository:
-    def __init__(self, database, *, supported_clubs=PRIORITY_CLUBS):
+    def __init__(self, database, *, supported_clubs=SERVICE_CLUBS):
         self.database = database.with_options(codec_options=CodecOptions(tz_aware=True))
         self.supported_clubs = tuple(supported_clubs)
 

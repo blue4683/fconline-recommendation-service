@@ -315,7 +315,8 @@ function parseRow(value: unknown, path: string): SquadRow {
   };
 }
 
-function parseSquad(value: unknown, path: string, conditions: Conditions, checkBudget: boolean): Squad {
+/** 11명 표의 불변 조건. v2가 최저 비용 스쿼드에도 같은 검사를 쓴다. */
+export function parseSquad(value: unknown, path: string, conditions: Conditions, checkBudget: boolean): Squad {
   const o = obj(value, path);
   exactKeys(o, path, ['rows', 'total_price', 'total_salary', 'total_ovr', 'performance']);
   const rows = arr(o.rows, `${path}.rows`).map((r, i) => parseRow(r, `${path}.rows[${i}]`));

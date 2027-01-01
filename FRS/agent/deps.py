@@ -33,3 +33,5 @@ class AgentDependencies:
     adjustments: Adjustments | None = None
     # 웹 v2만 켠다. 조건에 해당하면 팀컬러를 적용한 OVR로 고른다.
     team_color_basis: bool = False
+    # 웹 v2만 켠다. 추천 뒤의 추가 계산(해 없음 진단)을 한다.
+    extra_checks: bool = False

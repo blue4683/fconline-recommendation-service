@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 from pydantic import ValidationError
 
@@ -18,6 +19,7 @@ from FRS.agent.candidates import (
 from FRS.agent.graph import agent_spec
 from FRS.agent.presentation import (
     adjustments_presentation_spec,
+    diagnosis_presentation_spec,
     missing_data_presentation_spec,
     multi_factor_presentation_spec,
     ovr_value_presentation_spec,
@@ -176,6 +178,10 @@ def projection_v2_spec():
         player_presentation=player_presentation_spec()["presentation_version"],
         rule_kinds=dict(_RULE_KINDS),
         expiry="data_expired_drops_squad_and_stage_summary",
+        diagnosis_presentation=diagnosis_presentation_spec(
+            presentation_spec()["presentation_version"]
+        )["presentation_version"],
+        diagnosis_expiry="dropped_with_original_answer_after_its_observation_deadline",
     )
     return {**spec, "projection_version": hashlib.sha256(canonical(spec)).hexdigest()}
 
@@ -209,6 +215,8 @@ class WebOutcome:
     _payload: bytes
     _snapshot: RequestSnapshot | None = None
     contract: str = WEB_CONTRACT
+    # 진단이 있으면 그 기한이 지난 뒤 돌려줄 원래 답.
+    _fallback: dict | None = None
 
     def encode_payload(self, *, clock):
         if type(self._payload) is not bytes:
@@ -227,6 +235,8 @@ class WebOutcome:
         final = _FINAL[self.contract]
         body = final.model_validate(body).model_dump(mode="json")
         encoded = canonical(body)
+        if "diagnosis" in body and (self._snapshot is None or self._fallback is None):
+            raise ValueError("진단 결과의 원래 근거가 없습니다.")
         if self._snapshot is not None:
             if (
                 body["snapshot"] is None
@@ -240,7 +250,19 @@ class WebOutcome:
                 if self.contract == WEB_CONTRACT_V2:
                     body["objective"]["stages"] = []
                     body["objective"].pop("value", None)
+                    body.pop("diagnosis", None)
                 return canonical(final.model_validate(body).model_dump(mode="json"))
+            deadline = (self._fallback or {}).get("valid_until")
+            if "diagnosis" in body and deadline is not None:
+                when = datetime.fromisoformat(checked["evaluated_at"])
+                if when >= datetime.fromisoformat(deadline):
+                    # 예산을 푼 관측만 만료됐다. 원래 해 없음 답은 그대로 유효하다.
+                    body.pop("diagnosis")
+                    body["answer"] = self._fallback["answer"]
+                    body["versions"]["presentation"] = self._fallback[
+                        "presentation_version"
+                    ]
+                    return canonical(final.model_validate(body).model_dump(mode="json"))
         elif body["status"] in ("optimal", "feasible"):
             raise ValueError("성공 결과의 원래 스냅샷이 없습니다.")
         return encoded
@@ -350,6 +372,8 @@ def _final(body, snapshot, *, contract, objective, presented=None):
         body["objective"]["value"] = pinned["value"]
     if (presented or {}).get("ovr_basis"):
         body["objective"]["ovr_basis"] = presented["ovr_basis"]
+    if (presented or {}).get("diagnosis"):
+        body["diagnosis"] = presented["diagnosis"]
     squad = body["squad"]
     if squad is not None:
         for row in squad["rows"]:
@@ -370,7 +394,11 @@ def _final(body, snapshot, *, contract, objective, presented=None):
                 row["team_color_ovr"] = row["raw_ovr"] + bonus
     final = WebFinalV2.model_validate(body)
     return WebOutcome(
-        "final", canonical(final.model_dump(mode="json")), snapshot, WEB_CONTRACT_V2
+        "final",
+        canonical(final.model_dump(mode="json")),
+        snapshot,
+        WEB_CONTRACT_V2,
+        (presented or {}).get("diagnosis_fallback"),
     )
 
 

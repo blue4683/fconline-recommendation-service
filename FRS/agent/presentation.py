@@ -197,6 +197,36 @@ def ovr_value_presentation_spec():
 
 
 _ADJUSTMENT_NOTE = " 고정·제외를 줄이거나 예산을 늘려 보세요."
+# 해 없음 진단(web-agent.v2). docs/budget-options-contract.md §2 A.
+_DIAGNOSIS_NOTES = {
+    "budget": " 이 조건의 11명을 맞추려면 최소 {price} BP가 필요합니다. "
+    "참고가격 기준입니다.",
+    "position": " 예산과 관계없이 {slots}에 넣을 수 있는 카드가 없습니다. "
+    "포메이션이나 선수 조건을 바꿔 보세요.",
+    "combination": " 예산을 늘려도 급여 {salary}와 선수 중복 조건을 함께 "
+    "만족하는 11명이 없습니다.",
+}
+
+
+def diagnosis_presentation_spec(base):
+    """해 없음 진단을 붙인 응답의 출력 사양. 진단이 없으면 base를 그대로 쓴다."""
+    spec = dict(
+        base=base,
+        diagnosis="budget_released_reason_and_proven_minimum_paid_price",
+        notes=dict(_DIAGNOSIS_NOTES),
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
+def _diagnosis_note(diagnosis, salary_cap):
+    return _DIAGNOSIS_NOTES[diagnosis.reason].format(
+        price=f"{diagnosis.min_price:,}" if diagnosis.min_price is not None else "",
+        slots=", ".join(diagnosis.slots),
+        salary=salary_cap,
+    )
 
 
 def adjustments_presentation_spec(base):
@@ -303,6 +333,7 @@ def present_agent_result(
     adjusted = False
     missing_data = False
     team_color = False
+    diagnosis = None
     payload = dict(
         kind="code_presentation",
         data_mode=data_mode,
@@ -355,6 +386,20 @@ def present_agent_result(
         body = {**payload, "status": status, "code": code, "answer": answer}
         if status == "infeasible" and adjusted:
             body["answer"] += _ADJUSTMENT_NOTE
+        if status == "infeasible" and diagnosis is not None:
+            # 진단 기한이 먼저 지나면 투영이 쓸 원래 답을 함께 넘긴다.
+            deadline = diagnosis.valid_until
+            body["diagnosis"] = diagnosis.payload()
+            body["diagnosis_fallback"] = dict(
+                answer=body["answer"],
+                presentation_version=payload["presentation_version"],
+                valid_until=None if deadline is None else deadline.isoformat(),
+            )
+            note = _diagnosis_note(diagnosis, payload["conditions"]["salary_cap"])
+            body["answer"] = answer + note + (_ADJUSTMENT_NOTE if adjusted else "")
+            body["presentation_version"] = diagnosis_presentation_spec(
+                payload["presentation_version"]
+            )["presentation_version"]
         if status not in ("optimal", "feasible"):
             body["squad"] = None
         return CodePresentation(_canonical(body))
@@ -572,4 +617,13 @@ def present_agent_result(
     payload["evaluated_at"] = checked["evaluated_at"]
     if checked["status"] == "data_expired":
         return finish("data_expired")
+    diagnosis = build.diagnosis
+    if diagnosis is not None:
+        if engine.status != "infeasible":
+            return finish("internal_error", "inconsistent_diagnosis")
+        deadline = diagnosis.valid_until
+        if deadline is not None and (
+            datetime.fromisoformat(checked["evaluated_at"]) >= deadline
+        ):
+            diagnosis = None
     return finish(engine.status)

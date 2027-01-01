@@ -246,6 +246,18 @@ def requested_names(service, body, material):
     return club_names(records["cards"], records["team_colors"], service.batches)
 
 
+def log_extras(result, request_id):
+    """추가 계산의 종류만 남긴다. 금액, 자리, 카드 ID는 남기지 않는다."""
+    build = None if result.agent_result is None else result.agent_result.build
+    if build is not None and build.diagnosis is not None:
+        log_event(
+            "diagnosis",
+            app="agent",
+            request_id=request_id,
+            reason=build.diagnosis.reason,
+        )
+
+
 def execute(service, body, lease, clock, t0):
     objective = requested_objective(service, body)
     adjustments = requested_adjustments(body)
@@ -276,8 +288,10 @@ def execute(service, body, lease, clock, t0):
             adjustments=adjustments,
             names=names,
             team_color_basis=body.contract_version == WEB_CONTRACT_V2,
+            extra_checks=body.contract_version == WEB_CONTRACT_V2,
         ).run(body.message, t0=t0)
         lease.check()
+        log_extras(result, body.request_id)
         if result.outcome == "free_text_unavailable":
             # 사유 코드만 남긴다. 원문과 모델 응답은 기록하지 않는다.
             log_event(

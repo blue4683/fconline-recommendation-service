@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 지원 클럽 11곳(docs/agent-collaboration.md INT-CLUBS-001).
+ * 지원 클럽 14곳(docs/agent-collaboration.md INT-CLUBS-001·002).
  * 모의 가상 선수와 가상 수치만 쓴다.
  */
 import { flushPromises, mount } from '@vue/test-utils';
@@ -23,6 +23,9 @@ const NEW_CLUBS = [
   '토트넘 홋스퍼',
   '파리 생제르맹',
   '유벤투스',
+  'AS 로마',
+  '피오렌티나',
+  '코모 1907',
 ];
 const ALL_CLUBS = ['리버풀', '첼시', '바이에른 뮌헨', ...NEW_CLUBS];
 
@@ -38,7 +41,7 @@ function withClub(club: string) {
 }
 
 describe('지원 클럽', () => {
-  it('서버 순서의 11곳이며 선택 목록과 입력 안내에 모두 있다', () => {
+  it('서버 순서의 14곳이며 선택 목록과 입력 안내에 모두 있다', () => {
     expect([...SUPPORTED_CLUBS]).toEqual(ALL_CLUBS);
     const w = mount(AdjustmentPanel, { props: { items: [], search: null, canRerun: false } });
     mounted.push(w);

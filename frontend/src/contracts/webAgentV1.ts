@@ -31,6 +31,9 @@ export const SUPPORTED_CLUBS = [
   '토트넘 홋스퍼',
   '파리 생제르맹',
   '유벤투스',
+  'AS 로마',
+  '피오렌티나',
+  '코모 1907',
 ] as const;
 export const SUPPORTED_REINFORCEMENTS = [5, 6, 7, 8, 9, 10, 11] as const;
 

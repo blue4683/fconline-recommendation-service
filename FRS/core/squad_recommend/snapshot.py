@@ -68,6 +68,25 @@ from FRS.schema.models import (
 )
 from FRS.schema.scope import FORMATION_SLOTS, SERVICE_CLUBS
 
+# 사용자가 확장 버튼으로 요청한 경우에만 예산의 110%까지 쓴다.
+BUDGET_STRETCH = 10
+_PRICE_LIMIT = 10**34 - 1
+
+
+def spend_cap(query):
+    """지불할 수 있는 상한. query.price_cap은 입력한 원래 예산 그대로 둔다."""
+    if query.budget_stretch is None:
+        return query.price_cap
+    return query.price_cap * (100 + query.budget_stretch) // 100
+
+
+def budget_stretch_spec():
+    return dict(
+        percent=BUDGET_STRETCH,
+        spend_cap="price_cap_times_100_plus_percent_floor_divided_by_100",
+        price_cap="kept_as_entered",
+    )
+
 
 class SnapshotQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -84,15 +103,20 @@ class SnapshotQuery(BaseModel):
     t0: AwareDatetime
     player: PlayerConditions | None = None
     adjustments: Adjustments | None = None
+    budget_stretch: (
+        Annotated[int, Field(strict=True, ge=BUDGET_STRETCH, le=BUDGET_STRETCH)] | None
+    ) = None
 
     @model_serializer(mode="wrap")
     def _omit_player(self, handler):
-        # 선수 조건·지정이 없는 스냅샷의 bytes를 도입 전과 같게 유지한다.
+        # 선수 조건·지정·예산 확장이 없는 스냅샷의 bytes를 도입 전과 같게 유지한다.
         data = handler(self)
         if self.player is None:
             data.pop("player", None)
         if self.adjustments is None:
             data.pop("adjustments", None)
+        if self.budget_stretch is None:
+            data.pop("budget_stretch", None)
         return data
 
     @field_validator("adjustments")
@@ -332,6 +356,8 @@ def build_snapshot(
     scored_mode = objective is not None and not value_mode
     if query.player and query.player.focus and not stat_mode:
         raise ValueError("공격 점수 우선은 능력치 점수 목적에서만 지원합니다.")
+    if query.budget_stretch is not None and objective is not None:
+        raise ValueError("예산 확장은 OVR 목적에서만 지원합니다.")
     field_positions = tuple(p for p in Position if p != GK_SLOT)
     if query.team_color not in supported_clubs:
         raise ValueError("지원하지 않는 클럽입니다.")
@@ -372,7 +398,7 @@ def build_snapshot(
                     search_query = CandidateQuery(
                         position=position,
                         salary_cap=query.salary_cap,
-                        price_cap=query.price_cap,
+                        price_cap=min(spend_cap(query), _PRICE_LIMIT),
                         team_color=query.team_color,
                         reinforce_level=level,
                         when=query.t0,
@@ -561,6 +587,8 @@ def build_snapshot(
         metadata["player_conditions"] = player_conditions_spec()
     if query.adjustments is not None:
         metadata["adjustments"] = adjustments_spec()
+    if query.budget_stretch is not None:
+        metadata["budget_stretch"] = budget_stretch_spec()
     content = dict(
         query=query.model_dump(mode="json"),
         metadata=metadata,

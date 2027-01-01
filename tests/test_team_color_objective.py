@@ -63,7 +63,15 @@ def graded(data, spid, level, *, cost, salary, ovr):
     )
 
 
-def problem(seed, *, value=False, price_cap=400, salary_cap=100, levels=LEVELS):
+def problem(
+    seed,
+    *,
+    value=False,
+    price_cap=400,
+    salary_cap=100,
+    levels=LEVELS,
+    budget_stretch=None,
+):
     """강화마다 OVR·가격이 다른 카드. 5·8명 경계를 넘나들게 고정 자리를 섞는다."""
     random_ = random.Random(seed)
     data = data_set()
@@ -113,6 +121,7 @@ def problem(seed, *, value=False, price_cap=400, salary_cap=100, levels=LEVELS):
         allowed_reinforcements=levels,
         batches=BATCHES,
         t0=OBSERVED,
+        budget_stretch=budget_stretch,
     )
     return build_snapshot(
         query,

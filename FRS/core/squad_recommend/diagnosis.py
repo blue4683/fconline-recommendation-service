@@ -12,7 +12,11 @@ from typing import Literal
 from ortools.sat.python import cp_model
 
 from FRS.core.squad_recommend.objective import OvrValueObjective
-from FRS.core.squad_recommend.snapshot import SnapshotQuery, build_snapshot
+from FRS.core.squad_recommend.snapshot import (
+    SnapshotQuery,
+    build_snapshot,
+    spend_cap,
+)
 from FRS.core.squad_recommend.solver import (
     SolverConfig,
     _base_model,
@@ -71,7 +75,10 @@ def diagnose(query: SnapshotQuery, *, objective, clock, **material):
 
 
 def _diagnose(query, *, objective, clock, material):
-    relaxed = query.model_copy(update={"price_cap": PRICE_CAP_MAX})
+    # 확장 요청도 예산 자체를 풀고 확인한다.
+    relaxed = query.model_copy(
+        update={"price_cap": PRICE_CAP_MAX, "budget_stretch": None}
+    )
     snapshot = build_snapshot(relaxed, objective=objective, **material)
     prepared, invalid = _initial(snapshot, "cp_sat", clock())
     if invalid is not None:
@@ -142,6 +149,6 @@ def _diagnose(query, *, objective, clock, material):
     paid = (
         report.total_price if report.purchase_price is None else report.purchase_price
     )
-    if paid <= query.price_cap:
+    if paid <= spend_cap(query):
         return None
     return Diagnosis("budget", prepared.valid_until, min_price=paid)

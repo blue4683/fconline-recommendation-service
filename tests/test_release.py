@@ -18,6 +18,11 @@ from FRS.agent.real_material import ObservedMaterial, RealMaterialError
 from FRS.api.agent_runtime import AgentSettings, build_service
 from FRS.core.squad_recommend.snapshot import SnapshotQuery, build_snapshot
 from FRS.schema.scope import PRIORITY_CLUBS
+from FRS.utils.crawling.merge_realdata import (
+    MergeRefused,
+    merge_memberships,
+    verify_memberships,
+)
 from FRS.utils.db.load_observed import LoadRefused, load_observed_run
 from FRS.utils.release import ReleaseRefused, build_release, main, write_release
 
@@ -311,9 +316,9 @@ def test_service_opens_a_release_by_its_id(processed):
     assert records_["cards"]
 
 
-def write_club_run(processed, run_id, **overrides):
+def write_club_run(processed, run_id, *, change=None, **overrides):
     """클럽 검색 가격 실행. 소속·가격·목록 급여 파일만 있다."""
-    write_run(processed, run_id)
+    write_run(processed, run_id, change=change)
     path = processed / run_id
     report = json.loads((path / "report.json").read_text(encoding="utf-8"))
     for name in ("player_card", "card_salary", "reinforce_stats"):
@@ -384,3 +389,69 @@ def test_new_clubs_are_counted_and_old_clubs_are_still_compared(processed):
     )
     lost = build(processed, team_colors="real-data-lost")
     assert not lost["checks"]["team_color_cards"]["passed"]
+
+
+def rename_clubs(rows):
+    rows["team_colors"] = [{**row, "name": "AS 로마"} for row in rows["team_colors"]]
+
+
+def membership_runs(processed):
+    write_club_run(processed, "real-data-members")
+    write_club_run(processed, "real-data-minor", change=rename_clubs)
+    return ["real-data-members", "real-data-minor"]
+
+
+def test_membership_runs_merge_into_team_colour_material(processed):
+    sources = membership_runs(processed)
+    plan = merge_memberships(processed, sources, "real-data-clubs-all")
+    assert plan["network_requests"] == 0
+    assert not (processed / "real-data-clubs-all").exists()
+
+    merge_memberships(processed, sources, "real-data-clubs-all", write=True)
+    assert verify_memberships(processed, "real-data-clubs-all")["verified"]
+    released(processed, team_colors="real-data-clubs-all")
+    material = ObservedMaterial(processed, RELEASE)
+    rows = material.load(material.batches)["team_colors"]
+    assert {row.batch_id for row in rows} == {"real-data-clubs-all"}
+    assert {"AS 로마", *PRIORITY_CLUBS} <= {row.name for row in rows}
+
+
+def test_merged_memberships_are_team_colour_material_only(processed):
+    sources = membership_runs(processed)
+    merge_memberships(processed, sources, "real-data-clubs-all", write=True)
+    for options in (
+        dict(cards="real-data-clubs-all"),
+        dict(prices="real-data-clubs-all"),
+    ):
+        with pytest.raises(ReleaseRefused):
+            build(processed, **options)
+    # 합친 배치를 다시 합치지 않는다.
+    write_club_run(
+        processed,
+        "real-data-third",
+        change=lambda rows: rows.update(
+            team_colors=[{**r, "name": "피오렌티나"} for r in rows["team_colors"]]
+        ),
+    )
+    with pytest.raises(MergeRefused):
+        merge_memberships(
+            processed, ["real-data-clubs-all", "real-data-third"], "real-data-again"
+        )
+
+
+def test_a_club_in_two_runs_is_not_resolved_by_order(processed):
+    write_club_run(processed, "real-data-members")
+    write_club_run(processed, "real-data-other")
+    with pytest.raises(MergeRefused):
+        merge_memberships(
+            processed, ["real-data-members", "real-data-other"], "real-data-clubs-all"
+        )
+
+
+def test_a_changed_source_fails_verification(processed):
+    sources = membership_runs(processed)
+    merge_memberships(processed, sources, "real-data-clubs-all", write=True)
+    report = processed / "real-data-minor" / "report.json"
+    report.write_text(report.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    with pytest.raises(MergeRefused):
+        verify_memberships(processed, "real-data-clubs-all")

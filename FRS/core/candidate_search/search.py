@@ -20,7 +20,7 @@ from FRS.schema.models import (
     TeamColorType,
     Text,
 )
-from FRS.schema.scope import SERVICE_CLUBS
+from FRS.schema.scope import SERVICE_CLUBS, usable_card
 
 
 class BatchSelection(BaseModel):
@@ -215,6 +215,9 @@ def candidate_search(
     }
     candidates, exclusions = [], []
     for spid in sorted(groups["player_card"]):
+        if not usable_card(spid):
+            exclusions.append(Exclusion(spid, "player_card", "unusable_season"))
+            continue
         selected = {}
         failed = None
         # 모든 후보에 공통 순서를 적용하여 제외 건수의 중복 계산을 막는다.

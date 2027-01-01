@@ -6,6 +6,7 @@ from test_schema import OBSERVED
 from test_synthetic_agent_api import settings
 
 from FRS.api.agent_app import create_agent_app
+from FRS.api.agent_cards import CardUnavailable, card_detail, search_cards
 from FRS.api.agent_runtime import build_service
 from FRS.utils.crawling.season_labels import season_codes
 
@@ -74,3 +75,23 @@ def row(code, spid):
 def test_season_codes_come_from_rows_and_conflicts_are_dropped():
     bodies = [row("AAA", 100000001) + row("BBB", 101000002), row("CCC", 101000003)]
     assert season_codes(bodies) == {100: "AAA"}
+
+
+def test_cards_of_an_unusable_season_are_hidden_from_search_and_detail():
+    level = CARD.base_reinforce_level
+    club = next(r.name for r in RECORDS["team_colors"] if r.spid == CARD.spid)
+    spid = 110000001
+    records = {
+        **RECORDS,
+        "cards": [CARD.model_copy(update={"spid": spid, "season_id": 110})],
+        "team_colors": [
+            r.model_copy(update={"spid": spid})
+            for r in RECORDS["team_colors"]
+            if r.spid == CARD.spid
+        ],
+    }
+    found = search_cards(records, club, CARD.name, level, {}, OBSERVED)
+    assert found["items"] == []
+    with pytest.raises(CardUnavailable) as refused:
+        card_detail(records, spid, level, {}, OBSERVED)
+    assert (refused.value.code, refused.value.status_code) == ("card_not_found", 404)

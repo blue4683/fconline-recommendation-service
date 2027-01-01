@@ -430,3 +430,14 @@ def test_shared_group_cache_matches_uncached_search_across_positions_and_levels(
             assert cached == search(data, q)
     # 선수·팀컬러 1개씩, 급여·가격·강화는 강화별 1개씩이며 위치 수와 무관하다.
     assert len(cache) == 2 + 3 * 2
+
+
+def test_cards_of_an_unusable_season_are_never_candidates():
+    data = {
+        key: [changed(row, spid=110000001, **extra) for row in rows]
+        for key, rows in dataset().items()
+        for extra in [{"season_id": 110} if key == "cards" else {}]
+    }
+    result = search(data)
+    assert not result.candidates
+    assert result.exclusion_counts == {"player_card:unusable_season": 1}

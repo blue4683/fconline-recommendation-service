@@ -13,7 +13,7 @@ from FRS.core.team_color import (
     rules_version,
 )
 from FRS.schema.models import DataStatus
-from FRS.schema.scope import SERVICE_CLUBS
+from FRS.schema.scope import SERVICE_CLUBS, usable_card
 
 CARD_SCHEMA = "agent-card.v1"
 TEAM_COLOR_SCHEMA = "agent-card-team-color.v1"
@@ -55,7 +55,7 @@ def card_detail(records, spid, level, labels, now: datetime):
     if level not in CARD_LEVELS:
         raise CardUnavailable("unsupported_level", 422)
     card = _one(records["cards"], spid)
-    if card is None or card.status != DataStatus.OK:
+    if card is None or card.status != DataStatus.OK or not usable_card(card.spid):
         raise CardUnavailable("card_not_found", 404)
     if card.valid_until is None or now >= card.valid_until:
         raise CardUnavailable("data_expired", 409)
@@ -178,6 +178,7 @@ def search_cards(records, club_name, query, level, labels, now: datetime):
         card
         for card in records["cards"]
         if card.spid in members
+        and usable_card(card.spid)
         and card.status == DataStatus.OK
         and needle in _squash(card.name)
     ]

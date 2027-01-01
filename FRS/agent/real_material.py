@@ -30,6 +30,8 @@ from FRS.schema.models import (
 
 RUN_ID_PATTERN = r"real-data-[a-z0-9]+(?:-[a-z0-9]+)*"
 TEAM_COLOR_FILE = "team_color.jsonl"
+# 소속 실행 여럿의 소속만 합친 파생 배치다. 팀컬러 자료로만 쓴다.
+MEMBERSHIP_DERIVATION = "merge_memberships"
 _FILES = {
     "cards": (PlayerCard, "player_card"),
     "salaries": (CardSalary, "card_salary"),
@@ -100,12 +102,23 @@ def _completed_report(path, run_id):
 def team_color_report(path, run_id):
     """팀컬러 자료로 쓸 수 있는 실행의 보고서.
 
-    완료 실행이거나, 클럽 검색으로 소속을 받은 가격 실행(`--prices-only`)이다.
-    시즌 검색에는 소속이 없어 받지 않는다.
+    완료 실행이거나, 클럽 검색으로 소속을 받은 가격 실행(`--prices-only`)이거나, 그런
+    실행의 소속을 합친 파생 배치다. 시즌 검색에는 소속이 없어 받지 않는다.
     """
     report_path = path / "report.json"
     if report_path.is_file():
         report = json.loads(report_path.read_text(encoding="utf-8"))
+        if report.get("derivation") == MEMBERSHIP_DERIVATION:
+            if (
+                report.get("status") != "completed"
+                or report.get("source_mode") != "derived"
+                or report.get("run_id") != run_id
+                or report.get("auto_activation") is not False
+                or report.get("eligibility_basis") != "club_career_search"
+                or TEAM_COLOR_FILE not in (report.get("processed_hashes") or {})
+            ):
+                raise RealMaterialError("소속을 합친 배치의 보고서가 아닙니다.")
+            return report
         if report.get("mode") == "prices_only":
             if (
                 report.get("status") != "prices_collected"

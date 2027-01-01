@@ -16,6 +16,7 @@ import {
   oneOf,
   parseEnvelopeAs,
   parseFinal,
+  parseSquad,
   FORMATION_SLOTS,
   str,
   type Conditions,
@@ -91,10 +92,24 @@ export interface PlayerRule {
   min: number;
 }
 
+/** 예산 확장 요청의 유일한 값 (docs/budget-options-contract.md §3). */
+export const BUDGET_STRETCH = 10;
+
+/** 확장 요청의 지출 상한. 서버와 같은 정수 계산이다. */
+export const stretchedCap = (priceCap: string): bigint => (BigInt(priceCap) * 110n) / 100n;
+
+/** 예산 초과율. 0.1% 단위로 올림한 문자열이다. */
+export function overPercent(amount: bigint, priceCap: bigint): string {
+  const tenths = (amount * 1000n + priceCap - 1n) / priceCap;
+  return `${tenths / 10n}.${tenths % 10n}`;
+}
+
 export interface ConditionsV2 extends Conditions {
   player_rules?: PlayerRule[];
   focus?: { group: PlayerGroup };
   adjustments?: Adjustments;
+  /** 확장 요청의 결과에만 있다. price_cap은 입력한 원래 예산이다. */
+  budget_stretch?: typeof BUDGET_STRETCH;
 }
 
 export interface StreamRequestV2 {
@@ -126,7 +141,33 @@ export interface SquadV2 extends Squad {
   team_color?: TeamColor;
   /** 보유 지정이 있을 때만 있다. 보유 카드를 뺀 구매 비용이다. */
   purchase_price?: string;
+  /** 확장 결과가 실제로 예산을 넘었을 때만 있다. */
+  over_budget?: OverBudget;
 }
+
+export interface OverBudget {
+  amount: string;
+  percent: string;
+}
+
+/** 해 없음 진단. 예산만 풀고 확인한 사유다. */
+export type Diagnosis =
+  | { reason: 'budget'; min_price: string }
+  | { reason: 'position'; slots: string[] }
+  | { reason: 'combination' };
+
+/** 두 스쿼드의 능력치 점수(실험). 스쿼드를 고르는 데는 쓰지 않는다. */
+export interface TieStatScores {
+  policy: ObjectivePolicy;
+  base: string;
+  lowest_cost: string;
+  slots: { slot: string; base: string; lowest_cost: string }[];
+}
+
+/** 같은 OVR 합의 최저 비용 비교. found가 아니면 스쿼드가 없다. */
+export type Tie =
+  | { status: 'found'; squad: SquadV2; stat_scores?: TieStatScores }
+  | { status: 'same' | 'unchecked' };
 
 export interface ObjectivePolicy {
   policy_id: string;
@@ -154,6 +195,10 @@ export interface FinalResultV2 extends Omit<FinalResult, 'squad' | 'conditions'>
   conditions: ConditionsV2 | null;
   squad: SquadV2 | null;
   objective: ObjectiveResult;
+  /** infeasible에만 있다. */
+  diagnosis?: Diagnosis;
+  /** ovr의 optimal에만 있다. */
+  tie?: Tie;
 }
 
 export type AgentEventV2 = EnvelopeOf<FinalResultV2>;
@@ -289,7 +334,7 @@ function parsePlayerRule(value: unknown, path: string): PlayerRule {
 }
 
 /** 선택 항목을 떼어 검사한다. 항목이 있으면 비거나 null일 수 없다. */
-type ConditionExtras = Pick<ConditionsV2, 'player_rules' | 'focus' | 'adjustments'>;
+type ConditionExtras = Pick<ConditionsV2, 'player_rules' | 'focus' | 'adjustments' | 'budget_stretch'>;
 
 function splitConditions(value: unknown, path: string): { rest: unknown; extra: ConditionExtras } {
   if (value === null || value === undefined) return { rest: value, extra: {} };
@@ -310,6 +355,11 @@ function splitConditions(value: unknown, path: string): { rest: unknown; extra: 
   if (has(rest, 'adjustments')) {
     extra.adjustments = parseAdjustments(rest.adjustments, `${path}.adjustments`);
     delete rest.adjustments;
+  }
+  if (has(rest, 'budget_stretch')) {
+    if (rest.budget_stretch !== BUDGET_STRETCH) fail(`${path}.budget_stretch`, '예산 확장은 10만 지원합니다');
+    extra.budget_stretch = BUDGET_STRETCH;
+    delete rest.budget_stretch;
   }
   return { rest, extra };
 }
@@ -337,7 +387,8 @@ function withAdjustments(squad: SquadV2, rawRows: Obj[], rawPurchase: unknown, c
     fail(`${path}.purchase_price`, '보유 지정이 있을 때만 있어야 합니다');
   }
   const paid = rows.reduce((total, r) => total + (r.owned ? 0n : BigInt(r.price)), 0n);
-  if (paid > BigInt(conditions.price_cap)) fail(`${path}.purchase_price`, '예산 상한을 초과합니다');
+  const cap = conditions.budget_stretch ? stretchedCap(conditions.price_cap) : BigInt(conditions.price_cap);
+  if (paid > cap) fail(`${path}.purchase_price`, '예산 상한을 초과합니다');
   if (rawPurchase === undefined) return { ...squad, rows };
   const purchase = decimalString(rawPurchase, `${path}.purchase_price`, MAX_BP_DIGITS + 2);
   if (purchase !== paid.toString()) fail(`${path}.purchase_price`, '보유 카드를 뺀 합계와 일치하지 않습니다');
@@ -396,6 +447,186 @@ function withTeamColor(squad: SquadV2, raw: unknown, rowExtras: Obj[], club: str
   return { ...squad, rows, team_color: color };
 }
 
+/** 실제 지불액. 보유 지정이 있으면 구매 비용이다. */
+export const paidPrice = (squad: SquadV2): bigint => BigInt(squad.purchase_price ?? squad.total_price);
+
+/** OVR 합의 기준. 팀컬러를 적용해 고른 결과는 적용 합이다. */
+export const referenceOvr = (squad: SquadV2, objective: ObjectiveResult): number =>
+  objective.ovr_basis ? squad.team_color!.total_ovr : squad.total_ovr;
+
+/** 초과 표시는 지불액이 예산을 넘을 때만 있고, 값은 다시 계산한 것과 같아야 한다. */
+function withOverBudget(squad: SquadV2, raw: unknown, conditions: ConditionsV2, path: string): SquadV2 {
+  const cap = BigInt(conditions.price_cap);
+  const amount = paidPrice(squad) - cap;
+  const op = `${path}.over_budget`;
+  if (raw === undefined) {
+    if (amount > 0n) fail(op, '예산을 넘긴 결과에 초과 표시가 없습니다');
+    return squad;
+  }
+  if (!conditions.budget_stretch || amount <= 0n) fail(op, '예산을 넘긴 확장 결과에만 있습니다');
+  const over = obj(raw, op);
+  exactKeys(over, op, ['amount', 'percent']);
+  if (over.amount !== amount.toString()) fail(`${op}.amount`, '초과액이 지불액과 다릅니다');
+  if (over.percent !== overPercent(amount, cap)) fail(`${op}.percent`, '초과율이 초과액과 다릅니다');
+  return { ...squad, over_budget: { amount: amount.toString(), percent: overPercent(amount, cap) } };
+}
+
+/** v1 검사에 넘길 표와 v2 전용 값. */
+interface SplitSquad {
+  body: Obj;
+  extra: Obj;
+  rowExtras: Obj[];
+  rawRows: Obj[];
+  teamColor: unknown;
+  purchase: unknown;
+  overBudget: unknown;
+}
+
+function splitSquad(value: unknown, path: string, hasRules: boolean): SplitSquad {
+  const body: Obj = { ...obj(value, path) };
+  const hasTeamColor = has(body, 'team_color');
+  const teamColor = hasTeamColor ? body.team_color : undefined;
+  delete body.team_color;
+  const purchase = has(body, 'purchase_price') ? body.purchase_price : undefined;
+  delete body.purchase_price;
+  // null은 생략이 아니다. 아래 검사가 객체가 아닌 값을 거부한다.
+  const overBudget = has(body, 'over_budget') ? body.over_budget : undefined;
+  delete body.over_budget;
+  const rawRows = arr(body.rows, `${path}.rows`).map((r, i) => obj(r, `${path}.rows[${i}]`));
+  body.rows = rawRows.map((r) => {
+    const row = { ...r };
+    delete row.owned;
+    return row;
+  });
+  const squad = split(body, path, SQUAD_V2);
+  const rows = arr(squad.rest.rows, `${path}.rows`).map((r, i) =>
+    split(
+      obj(r, `${path}.rows[${i}]`),
+      `${path}.rows[${i}]`,
+      [...ROW_V2, ...(hasTeamColor ? ROW_TEAM_COLOR : []), ...(hasRules ? ['weak_foot'] : [])],
+    ),
+  );
+  return {
+    body: { ...squad.rest, rows: rows.map((r) => r.rest) },
+    extra: squad.extra,
+    rowExtras: rows.map((r) => r.extra),
+    rawRows,
+    teamColor,
+    purchase,
+    overBudget,
+  };
+}
+
+/** v1 검사를 통과한 표에 v2 검사를 더한다. 기본 스쿼드와 최저 비용 스쿼드가 함께 쓴다. */
+function completeSquad(
+  base: Squad,
+  parts: SplitSquad,
+  conditions: ConditionsV2,
+  objective: ObjectiveResult,
+  path: string,
+): SquadV2 {
+  // OVR 방식은 점수가 없어야 하며, 있으면 아래 방식 대조에서 거부한다.
+  const limits = SCORE_LIMITS[objective.id === STAT_SCORE ? 'stat_score' : 'gk_priority_multi_factor'];
+  const hasRules = conditions.player_rules !== undefined;
+  const rows: SquadRowV2[] = base.rows.map((row, i) => {
+    const rp = `${path}.rows[${i}]`;
+    const units = scoreUnits(parts.rowExtras[i]!.score_units, `${rp}.score_units`, limits.row);
+    const score = scoreString(parts.rowExtras[i]!.score, `${rp}.score`);
+    if ((units === null) !== (score === null)) fail(rp, '점수와 정수 점수는 함께 있거나 함께 없어야 합니다');
+    if (units !== null && score !== scoreText(units)) fail(`${rp}.score`, '정수 점수의 정확한 두 자리 표기가 아닙니다');
+    const scoredRow: SquadRowV2 = { ...row, score_units: units, score };
+    if (!hasRules) return scoredRow;
+    return { ...scoredRow, weak_foot: weakFoot(parts.rowExtras[i]!.weak_foot, row, conditions, `${rp}.weak_foot`) };
+  });
+  const outfield_ovr = int(parts.extra.outfield_ovr, `${path}.outfield_ovr`, 0, 2000);
+  const gk_ovr = int(parts.extra.gk_ovr, `${path}.gk_ovr`, 0, 200);
+  const total_score_units = scoreUnits(parts.extra.total_score_units, `${path}.total_score_units`, limits.total);
+  const total_score = scoreString(parts.extra.total_score, `${path}.total_score`);
+
+  const keepers = rows.filter((r) => r.slot === 'GK');
+  if (keepers.length !== 1 || keepers[0]!.raw_ovr !== gk_ovr) fail(`${path}.gk_ovr`, 'GK 행의 OVR과 일치하지 않습니다');
+  if (outfield_ovr + gk_ovr !== base.total_ovr) fail(`${path}.outfield_ovr`, '필드와 GK OVR의 합이 OVR 합과 다릅니다');
+
+  const scored = rows.map((r) => r.score_units);
+  if (total_score_units === null) {
+    if (scored.some((s) => s !== null) || total_score !== null) fail(path, 'OVR 방식에는 점수가 없어야 합니다');
+  } else {
+    if (scored.some((s) => s === null)) fail(path, '점수 방식에는 모든 선수의 점수가 필요합니다');
+    const sum = scored.reduce<bigint>((acc, s) => acc + BigInt(s!), 0n);
+    if (sum !== BigInt(total_score_units)) fail(`${path}.total_score_units`, '행 점수 합과 일치하지 않습니다');
+    if (total_score !== scoreText(total_score_units)) fail(`${path}.total_score`, '정수 합계의 정확한 두 자리 표기가 아닙니다');
+  }
+  let squad: SquadV2 = { ...base, rows, outfield_ovr, gk_ovr, total_score_units, total_score };
+  if (parts.teamColor !== undefined) squad = withTeamColor(squad, parts.teamColor, parts.rowExtras, conditions.team_color, path);
+  squad = withAdjustments(squad, parts.rawRows, parts.purchase, conditions, path);
+  squad = withOverBudget(squad, parts.overBudget, conditions, path);
+  if (isScored(objective.id) !== (total_score_units !== null)) fail(path, '방식과 점수 유무가 일치하지 않습니다');
+  if (objective.ovr_basis && !squad.team_color) {
+    fail(`${path}.team_color`, '팀컬러 적용 OVR로 고른 결과에는 팀컬러가 필요합니다');
+  }
+  return squad;
+}
+
+/** 보유가 있거나 확장 결과면 예산은 총액 대신 withAdjustments가 지불액으로 검사한다. */
+const checksTotal = (extra: ConditionExtras): boolean =>
+  extra.adjustments?.owned === undefined && extra.budget_stretch === undefined;
+
+function parseDiagnosis(value: unknown, path: string, conditions: ConditionsV2): Diagnosis {
+  const o = obj(value, path);
+  const reason = oneOf(o.reason, ['budget', 'position', 'combination'] as const, `${path}.reason`);
+  if (reason === 'budget') {
+    exactKeys(o, path, ['reason', 'min_price']);
+    const min_price = decimalString(o.min_price, `${path}.min_price`, MAX_BP_DIGITS + 2);
+    if (BigInt(min_price) <= BigInt(conditions.price_cap)) fail(`${path}.min_price`, '예산보다 커야 합니다');
+    return { reason, min_price };
+  }
+  if (reason === 'position') {
+    exactKeys(o, path, ['reason', 'slots']);
+    const slots = arr(o.slots, `${path}.slots`).map((v, i) => str(v, `${path}.slots[${i}]`));
+    const known = FORMATION_SLOTS[conditions.formation]!;
+    if (slots.length === 0 || new Set(slots).size !== slots.length || !slots.every((s) => known.includes(s))) {
+      fail(`${path}.slots`, '요청 포메이션의 자리가 필요합니다');
+    }
+    return { reason, slots };
+  }
+  exactKeys(o, path, ['reason']);
+  return { reason };
+}
+
+/** 소수 두 자리 점수 문자열과 정수 점수(1unit=0.01점). */
+function scoreAmount(value: unknown, path: string, max: number): [string, bigint] {
+  const text = scoreString(value, path);
+  if (text === null) fail(path, '점수가 필요합니다');
+  const units = BigInt(text.replace('.', ''));
+  if (units > BigInt(max)) fail(path, '점수 상한을 넘었습니다');
+  return [text, units];
+}
+
+function parseStatScores(value: unknown, path: string, formation: string): TieStatScores {
+  const o = obj(value, path);
+  exactKeys(o, path, ['policy', 'base', 'lowest_cost', 'slots']);
+  const order = FORMATION_SLOTS[formation]!;
+  const limits = SCORE_LIMITS.stat_score;
+  const raw = arr(o.slots, `${path}.slots`);
+  if (raw.length !== order.length) fail(`${path}.slots`, '11개 자리가 필요합니다');
+  const sums = { base: 0n, lowest_cost: 0n };
+  const slots = raw.map((v, i) => {
+    const sp = `${path}.slots[${i}]`;
+    const item = obj(v, sp);
+    exactKeys(item, sp, ['slot', 'base', 'lowest_cost']);
+    if (item.slot !== order[i]) fail(`${sp}.slot`, '포메이션 자리 순서와 다릅니다');
+    const [base, baseUnits] = scoreAmount(item.base, `${sp}.base`, limits.row);
+    const [lowest_cost, lowestUnits] = scoreAmount(item.lowest_cost, `${sp}.lowest_cost`, limits.row);
+    sums.base += baseUnits;
+    sums.lowest_cost += lowestUnits;
+    return { slot: order[i]!, base, lowest_cost };
+  });
+  const [base, baseTotal] = scoreAmount(o.base, `${path}.base`, limits.total);
+  const [lowest_cost, lowestTotal] = scoreAmount(o.lowest_cost, `${path}.lowest_cost`, limits.total);
+  if (sums.base !== baseTotal || sums.lowest_cost !== lowestTotal) fail(path, '자리별 점수 합과 합계가 다릅니다');
+  return { policy: parsePolicy(o.policy, `${path}.policy`), base, lowest_cost, slots };
+}
+
 /**
  * final payload 검사(v2). 서버 WebFinalV2와 같은 순서다.
  * 1) v2 필드를 떼어 v1 parseFinal로 기존 불변 조건(11명·자리·합계·상한·상태 구조)을 검사한다.
@@ -408,93 +639,31 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
   const versions = obj(o.versions, `${path}.versions`);
   if (versions.web_contract !== CONTRACT_VERSION_V2) fail(`${path}.versions.web_contract`, `${CONTRACT_VERSION_V2}이 필요합니다`);
 
-  let squadExtra: Obj | null = null;
-  let rowExtras: Obj[] = [];
-  let teamColor: unknown;
-  let purchase: unknown;
-  let rawRows: Obj[] = [];
-  const { rest: conditionsBody, extra: playerConditions } = splitConditions(o.conditions, `${path}.conditions`);
-  const hasRules = playerConditions.player_rules !== undefined;
+  const { rest: conditionsBody, extra: conditionExtras } = splitConditions(o.conditions, `${path}.conditions`);
+  const hasRules = conditionExtras.player_rules !== undefined;
   const v1Body: Obj = {
     ...top.rest,
     conditions: conditionsBody,
     versions: { ...versions, web_contract: CONTRACT_VERSION },
   };
+  delete v1Body.diagnosis;
+  delete v1Body.tie;
+  let parts: SplitSquad | null = null;
   if (o.squad !== null && o.squad !== undefined) {
-    const squadPath = `${path}.squad`;
-    const body: Obj = { ...obj(o.squad, squadPath) };
-    const hasTeamColor = Object.prototype.hasOwnProperty.call(body, 'team_color');
-    teamColor = hasTeamColor ? body.team_color : undefined;
-    delete body.team_color;
-    purchase = has(body, 'purchase_price') ? body.purchase_price : undefined;
-    delete body.purchase_price;
-    rawRows = arr(body.rows, `${squadPath}.rows`).map((r, i) => obj(r, `${squadPath}.rows[${i}]`));
-    body.rows = rawRows.map((r) => {
-      const row = { ...r };
-      delete row.owned;
-      return row;
-    });
-    const squad = split(body, squadPath, SQUAD_V2);
-    squadExtra = squad.extra;
-    const rows = arr(squad.rest.rows, `${squadPath}.rows`).map((r, i) =>
-      split(
-        obj(r, `${squadPath}.rows[${i}]`),
-        `${squadPath}.rows[${i}]`,
-        [...ROW_V2, ...(hasTeamColor ? ROW_TEAM_COLOR : []), ...(hasRules ? ['weak_foot'] : [])],
-      ),
-    );
-    rowExtras = rows.map((r) => r.extra);
-    v1Body.squad = { ...squad.rest, rows: rows.map((r) => r.rest) };
+    parts = splitSquad(o.squad, `${path}.squad`, hasRules);
+    v1Body.squad = parts.body;
   }
-  // 보유 카드가 있으면 예산은 총액이 아니라 구매 비용으로 검사한다.
-  const base = parseFinal(v1Body, { checkBudget: playerConditions.adjustments?.owned === undefined });
-  const conditions: ConditionsV2 | null = base.conditions === null ? null : { ...base.conditions, ...playerConditions };
+  const checkBudget = checksTotal(conditionExtras);
+  const base = parseFinal(v1Body, { checkBudget });
+  const conditions: ConditionsV2 | null = base.conditions === null ? null : { ...base.conditions, ...conditionExtras };
   const objective = parseObjective(top.extra.objective, `${path}.objective`);
-  // OVR 방식은 점수가 없어야 하며, 있으면 아래 방식 대조에서 거부한다.
-  const limits = SCORE_LIMITS[objective.id === STAT_SCORE ? 'stat_score' : 'gk_priority_multi_factor'];
-
-  let squad: SquadV2 | null = null;
-  if (base.squad !== null && squadExtra !== null) {
-    const sp = `${path}.squad`;
-    const rows: SquadRowV2[] = base.squad.rows.map((row, i) => {
-      const rp = `${sp}.rows[${i}]`;
-      const units = scoreUnits(rowExtras[i]!.score_units, `${rp}.score_units`, limits.row);
-      const score = scoreString(rowExtras[i]!.score, `${rp}.score`);
-      if ((units === null) !== (score === null)) fail(rp, '점수와 정수 점수는 함께 있거나 함께 없어야 합니다');
-      if (units !== null && score !== scoreText(units)) fail(`${rp}.score`, '정수 점수의 정확한 두 자리 표기가 아닙니다');
-      const scoredRow: SquadRowV2 = { ...row, score_units: units, score };
-      if (!hasRules) return scoredRow;
-      return { ...scoredRow, weak_foot: weakFoot(rowExtras[i]!.weak_foot, row, conditions!, `${rp}.weak_foot`) };
-    });
-    const outfield_ovr = int(squadExtra.outfield_ovr, `${sp}.outfield_ovr`, 0, 2000);
-    const gk_ovr = int(squadExtra.gk_ovr, `${sp}.gk_ovr`, 0, 200);
-    const total_score_units = scoreUnits(squadExtra.total_score_units, `${sp}.total_score_units`, limits.total);
-    const total_score = scoreString(squadExtra.total_score, `${sp}.total_score`);
-
-    const keepers = rows.filter((r) => r.slot === 'GK');
-    if (keepers.length !== 1 || keepers[0]!.raw_ovr !== gk_ovr) fail(`${sp}.gk_ovr`, 'GK 행의 OVR과 일치하지 않습니다');
-    if (outfield_ovr + gk_ovr !== base.squad.total_ovr) fail(`${sp}.outfield_ovr`, '필드와 GK OVR의 합이 OVR 합과 다릅니다');
-
-    const scored = rows.map((r) => r.score_units);
-    if (total_score_units === null) {
-      if (scored.some((s) => s !== null) || total_score !== null) fail(sp, 'OVR 방식에는 점수가 없어야 합니다');
-    } else {
-      if (scored.some((s) => s === null)) fail(sp, '점수 방식에는 모든 선수의 점수가 필요합니다');
-      const sum = scored.reduce<bigint>((acc, s) => acc + BigInt(s!), 0n);
-      if (sum !== BigInt(total_score_units)) fail(`${sp}.total_score_units`, '행 점수 합과 일치하지 않습니다');
-      if (total_score !== scoreText(total_score_units)) fail(`${sp}.total_score`, '정수 합계의 정확한 두 자리 표기가 아닙니다');
-    }
-    squad = { ...base.squad, rows, outfield_ovr, gk_ovr, total_score_units, total_score };
-    if (teamColor !== undefined) squad = withTeamColor(squad, teamColor, rowExtras, base.conditions?.team_color, sp);
-    squad = withAdjustments(squad, rawRows, purchase, conditions!, sp);
-  }
+  const squad =
+    base.squad !== null && parts !== null
+      ? completeSquad(base.squad, parts, conditions!, objective, `${path}.squad`)
+      : null;
 
   const success = base.status === 'optimal' || base.status === 'feasible';
-  const hasScore = isScored(objective.id);
   const multiFactor = objective.id === MULTI_FACTOR;
-  if (squad !== null && hasScore !== (squad.total_score_units !== null)) {
-    fail(`${path}.squad`, '방식과 점수 유무가 일치하지 않습니다');
-  }
   if (objective.stages.length > 0 && !(success && multiFactor)) {
     fail(`${path}.objective.stages`, '단계 요약은 다요소 성공 결과에만 있습니다');
   }
@@ -504,14 +673,11 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
     if (names !== STAGE_NAMES.join()) fail(`${path}.objective.stages`, '필드 OVR·GK OVR·다요소 세 단계가 순서대로 필요합니다');
   }
 
-  if (objective.ovr_basis && squad !== null && !squad.team_color) {
-    fail(`${path}.squad.team_color`, '팀컬러 적용 OVR로 고른 결과에는 팀컬러가 필요합니다');
-  }
   if ((objective.value !== undefined) !== (success && objective.id === OVR_VALUE)) {
     fail(`${path}.objective.value`, '가성비 성공 결과에만 있어야 합니다');
   }
   if (objective.value && squad) {
-    const reached = objective.ovr_basis ? squad.team_color!.total_ovr : squad.total_ovr;
+    const reached = referenceOvr(squad, objective);
     const { max_ovr, concession } = objective.value;
     if (reached > max_ovr || reached < max_ovr - concession) fail(`${path}.objective.value`, 'OVR 합이 양보 범위를 벗어났습니다');
   }
@@ -519,8 +685,44 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
   if (conditions?.focus && objective.id !== STAT_SCORE) {
     fail(`${path}.conditions.focus`, '공격 점수 우선은 능력치 점수 방식에만 있습니다');
   }
+  if (conditions?.budget_stretch && objective.id !== DEFAULT_OBJECTIVE) {
+    fail(`${path}.conditions.budget_stretch`, '예산 확장은 OVR 방식에만 있습니다');
+  }
 
-  return { ...base, conditions, versions: { ...base.versions, web_contract: CONTRACT_VERSION_V2 }, squad, objective };
+  const result: FinalResultV2 = {
+    ...base,
+    conditions,
+    versions: { ...base.versions, web_contract: CONTRACT_VERSION_V2 },
+    squad,
+    objective,
+  };
+  if (has(o, 'diagnosis')) {
+    if (base.status !== 'infeasible' || conditions === null) fail(`${path}.diagnosis`, '해 없음 결과에만 있습니다');
+    result.diagnosis = parseDiagnosis(o.diagnosis, `${path}.diagnosis`, conditions);
+  }
+  if (has(o, 'tie')) {
+    const tp = `${path}.tie`;
+    const comparable = base.status === 'optimal' && objective.id === DEFAULT_OBJECTIVE && !conditions?.budget_stretch;
+    if (!comparable || squad === null) fail(tp, '확장이 아닌 OVR 방식의 optimal 결과에만 있습니다');
+    const tie = obj(o.tie, tp);
+    const status = oneOf(tie.status, ['found', 'same', 'unchecked'] as const, `${tp}.status`);
+    if (status !== 'found') {
+      exactKeys(tie, tp, ['status']);
+      result.tie = { status };
+    } else {
+      exactKeys(tie, tp, ['status', 'squad'], ['stat_scores']);
+      const other = splitSquad(tie.squad, `${tp}.squad`, hasRules);
+      const parsed = parseSquad(other.body, `${tp}.squad`, conditions!, checkBudget);
+      const lowest = completeSquad(parsed, other, conditions!, objective, `${tp}.squad`);
+      if (referenceOvr(lowest, objective) !== referenceOvr(squad, objective)) fail(`${tp}.squad`, 'OVR 합이 기본 스쿼드와 다릅니다');
+      if (paidPrice(lowest) >= paidPrice(squad)) fail(`${tp}.squad`, '비용이 기본 스쿼드보다 적어야 합니다');
+      result.tie = { status, squad: lowest };
+      if (has(tie, 'stat_scores')) {
+        result.tie.stat_scores = parseStatScores(tie.stat_scores, `${tp}.stat_scores`, conditions!.formation);
+      }
+    }
+  }
+  return result;
 }
 
 /** v2 SSE 한 이벤트. envelope의 contract_version도 web-agent.v2여야 한다. */

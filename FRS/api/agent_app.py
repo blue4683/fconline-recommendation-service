@@ -249,13 +249,17 @@ def requested_names(service, body, material):
 def log_extras(result, request_id):
     """추가 계산의 종류만 남긴다. 금액, 자리, 카드 ID는 남기지 않는다."""
     build = None if result.agent_result is None else result.agent_result.build
-    if build is not None and build.diagnosis is not None:
+    if build is None:
+        return
+    if build.diagnosis is not None:
         log_event(
             "diagnosis",
             app="agent",
             request_id=request_id,
             reason=build.diagnosis.reason,
         )
+    if build.tie is not None:
+        log_event("tie", app="agent", request_id=request_id, status=build.tie.status)
 
 
 def execute(service, body, lease, clock, t0):

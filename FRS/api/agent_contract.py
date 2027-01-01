@@ -488,16 +488,67 @@ WebDiagnosis = Annotated[
 ]
 
 
+class WebTieSlot(WireModel):
+    slot: Text
+    base: ScoreText
+    lowest_cost: ScoreText
+
+
+def _units(text):
+    return int(text.replace(".", ""))
+
+
+class WebTieStatScores(WireModel):
+    """두 스쿼드를 같은 실험 정책으로 계산한 능력치 점수."""
+
+    policy: WebPolicy
+    base: ScoreText
+    lowest_cost: ScoreText
+    slots: Annotated[list[WebTieSlot], Field(min_length=11, max_length=11)]
+
+    @model_validator(mode="after")
+    def sums(self):
+        row_limit = SCORE_LIMITS["stat_score"][0]
+        for name in ("base", "lowest_cost"):
+            rows = [_units(getattr(row, name)) for row in self.slots]
+            if max(rows) > row_limit or sum(rows) != _units(getattr(self, name)):
+                raise ValueError("능력치 점수 합계가 일치하지 않습니다.")
+        return self
+
+
+class WebTie(WireModel):
+    """같은 OVR 합의 최저 비용 비교. found가 아니면 스쿼드가 없다."""
+
+    status: Literal["found", "same", "unchecked"]
+    squad: WebSquadV2 | None = None
+    stat_scores: WebTieStatScores | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent(self, handler):
+        return _without_absent(handler(self), ("squad", "stat_scores"))
+
+    @model_validator(mode="after")
+    def by_status(self):
+        found = self.status == "found"
+        if (self.squad is not None) != found or (
+            self.stat_scores is not None and not found
+        ):
+            raise ValueError("found에만 비교 스쿼드가 있습니다.")
+        return self
+
+
 class WebFinalV2(WebFinal):
     conditions: WebConditionsV2 | None
     squad: WebSquadV2 | None
     objective: WebObjective
     # 해 없음 결과에서 증명한 경우에만 싣는다.
     diagnosis: WebDiagnosis | None = None
+    # OVR 방식 optimal 결과에는 항상 있고 다른 결과에는 없다.
+    tie: WebTie | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent(self, handler):
-        return _without_absent(handler(self), ("diagnosis",))
+        return _without_absent(handler(self), ("diagnosis", "tie"))
 
     @model_validator(mode="after")
     def consistent(self):
@@ -518,7 +569,9 @@ class WebFinalV2(WebFinal):
             )
         WebFinal.model_validate(
             {
-                **self.model_dump(mode="json", exclude={"objective", "diagnosis"}),
+                **self.model_dump(
+                    mode="json", exclude={"objective", "diagnosis", "tie"}
+                ),
                 "conditions": conditions,
                 "squad": None
                 if self.squad is None
@@ -555,6 +608,7 @@ class WebFinalV2(WebFinal):
         self._player_conditions()
         self._adjusted()
         self._diagnosed()
+        self._tied()
         success = self.status in ("optimal", "feasible")
         scored = self.objective.id in SCORED_OBJECTIVES
         value = self.objective.value
@@ -594,6 +648,44 @@ class WebFinalV2(WebFinal):
             # 웹 파서와 같게 세 단계를 엔진 순서대로 한 번씩만 받는다.
             raise ValueError("다요소 성공 결과에는 세 단계 요약이 순서대로 필요합니다.")
         return self
+
+    def _tied(self):
+        found = self.tie
+        if (found is not None) != (
+            self.objective.id == "ovr" and self.status == "optimal"
+        ):
+            raise ValueError("최저 비용 비교는 OVR 방식 optimal 결과에만 있습니다.")
+        if found is None or found.status != "found":
+            return
+        # 비교 스쿼드도 자리·강화·급여·예산·지정·약발·팀컬러 검사를 모두 통과해야 한다.
+        WebFinalV2.model_validate(
+            {
+                **self.model_dump(mode="json"),
+                "squad": found.squad.model_dump(mode="json"),
+                "tie": dict(status="same"),
+            }
+        )
+        basis = self.objective.ovr_basis
+
+        def reached(squad):
+            return squad.team_color.total_ovr if basis else squad.total_ovr
+
+        def paid(squad):
+            return int(
+                squad.total_price
+                if squad.purchase_price is None
+                else squad.purchase_price
+            )
+
+        if reached(found.squad) != reached(self.squad) or paid(found.squad) >= paid(
+            self.squad
+        ):
+            raise ValueError("비교 스쿼드는 같은 OVR 합에서 더 싸야 합니다.")
+        scores = found.stat_scores
+        if scores is not None and [row.slot for row in scores.slots] != list(
+            FORMATION_SLOTS[self.conditions.formation]
+        ):
+            raise ValueError("능력치 점수의 자리 순서가 포메이션과 다릅니다.")
 
     def _diagnosed(self):
         found = self.diagnosis

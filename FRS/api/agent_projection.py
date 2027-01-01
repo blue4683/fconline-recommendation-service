@@ -182,6 +182,8 @@ def projection_v2_spec():
             presentation_spec()["presentation_version"]
         )["presentation_version"],
         diagnosis_expiry="dropped_with_original_answer_after_its_observation_deadline",
+        tie="lowest_paid_price_at_the_same_reference_ovr_on_the_same_snapshot",
+        tie_stat_scores=stat_score_policy(),
     )
     return {**spec, "projection_version": hashlib.sha256(canonical(spec)).hexdigest()}
 
@@ -251,6 +253,7 @@ class WebOutcome:
                     body["objective"]["stages"] = []
                     body["objective"].pop("value", None)
                     body.pop("diagnosis", None)
+                    body.pop("tie", None)
                 return canonical(final.model_validate(body).model_dump(mode="json"))
             deadline = (self._fallback or {}).get("valid_until")
             if "diagnosis" in body and deadline is not None:
@@ -374,8 +377,15 @@ def _final(body, snapshot, *, contract, objective, presented=None):
         body["objective"]["ovr_basis"] = presented["ovr_basis"]
     if (presented or {}).get("diagnosis"):
         body["diagnosis"] = presented["diagnosis"]
-    squad = body["squad"]
-    if squad is not None:
+    tie = (presented or {}).get("tie")
+    if tie is not None:
+        scores = tie.get("stat_scores")
+        if scores is not None and scores["policy"] != stat_score_policy():
+            raise ValueError("비교 점수 정책이 서비스 정책과 다릅니다.")
+        body["tie"] = tie
+    for squad in (body["squad"], None if tie is None else tie.get("squad")):
+        if squad is None:
+            continue
         for row in squad["rows"]:
             row.setdefault("score_units", None)
             row.setdefault("score", None)

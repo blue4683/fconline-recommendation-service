@@ -16,6 +16,7 @@ from FRS.core.request_normalization import (
 )
 from FRS.core.squad_recommend.adjustments import Adjustments, check_adjustments
 from FRS.core.squad_recommend.diagnosis import Diagnosis, diagnose
+from FRS.core.squad_recommend.lowest_cost import Tie, lowest_cost
 from FRS.core.squad_recommend.objective import (
     MultiFactorObjective,
     OvrValueObjective,
@@ -53,6 +54,8 @@ class SquadBuildResult:
     adjustment_issues: tuple[tuple[str, str], ...] = ()
     # infeasible 진단. 요청했고 증명한 경우에만 있다.
     diagnosis: Diagnosis | None = None
+    # 같은 OVR 합의 최저 비용 비교. 요청했고 OVR 방식이 optimal일 때만 있다.
+    tie: Tie | None = None
 
 
 # 추천 계산을 시작한 지 이 시간이 지났으면 추가 계산을 하지 않는다.
@@ -164,11 +167,17 @@ def build_squad_request(
     )
     # 비용이 큰 검증·만료 확인은 기존 엔진이 마친다. 이후 표 생성은 없다.
     engine = solve_squad(snapshot, clock=clock)
-    diagnosis = None
-    if (
-        extra_checks
-        and engine.status == "infeasible"
-        and monotonic() - started < EXTRA_SEARCH_START_SECONDS
-    ):
-        diagnosis = diagnose(query, objective=objective, clock=clock, **material)
-    return SquadBuildResult(normalized, version, snapshot, engine, diagnosis=diagnosis)
+    diagnosis = tie = None
+    if extra_checks:
+        in_time = monotonic() - started < EXTRA_SEARCH_START_SECONDS
+        if engine.status == "infeasible" and in_time:
+            diagnosis = diagnose(query, objective=objective, clock=clock, **material)
+        elif engine.status == "optimal" and objective is None:
+            tie = (
+                lowest_cost(snapshot, engine, clock=clock)
+                if in_time
+                else Tie("unchecked")
+            )
+    return SquadBuildResult(
+        normalized, version, snapshot, engine, diagnosis=diagnosis, tie=tie
+    )

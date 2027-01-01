@@ -70,7 +70,10 @@ function frames(id: ScenarioId, now: number, request: AnyStreamRequest): Frame[]
     default:
       out.push(...progress(STAGES.length));
   }
-  const payload = request.contract_version === CONTRACT_VERSION_V2 ? finalForV2(id, now, request.objective) : finalFor(id, now);
+  const payload =
+    request.contract_version === CONTRACT_VERSION_V2
+      ? finalForV2(id, now, request.objective, request.budget_stretch !== undefined)
+      : finalFor(id, now);
   out.push({ type: 'final', payload });
   return out;
 }

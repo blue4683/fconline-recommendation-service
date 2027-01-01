@@ -118,6 +118,8 @@ export interface StreamRequestV2 {
   message: string;
   objective: ObjectiveId;
   adjustments?: Adjustments;
+  /** 확장 버튼이 보낸 요청에만 있다. */
+  budget_stretch?: typeof BUDGET_STRETCH;
 }
 
 export interface SquadRowV2 extends SquadRow {

@@ -28,6 +28,8 @@ import { OBJECTIVE_COPY, placementLabel } from '../utils/objective';
 import type { AdjustAction } from '../utils/adjustments';
 import FormationPitch from './FormationPitch.vue';
 import SquadTable from './SquadTable.vue';
+import StretchPanel from './StretchPanel.vue';
+import { canStretch } from '../utils/stretch';
 import TieCompare, { type TieView } from './TieCompare.vue';
 
 const props = defineProps<{
@@ -38,9 +40,14 @@ const props = defineProps<{
   fetchTeamColor?: TeamColorFetcher | null;
   /** 선수 지정을 쓸 수 없는 이유. */
   adjustBlocked?: string | null;
+  /** 예산 확장 버튼을 쓸 수 있는 연결인지. */
+  stretchAllowed?: boolean;
+  stretchOutcome?: Outcome | null;
+  stretchRunning?: boolean;
+  stretchExpired?: boolean;
 }>();
 
-const emit = defineEmits<{ adjust: [action: AdjustAction] }>();
+const emit = defineEmits<{ adjust: [action: AdjustAction]; stretch: [] }>();
 
 /** 팀컬러 적용 전환. 다음 추천에도 유지하도록 부모가 가진다. */
 const teamColorWanted = defineModel<boolean>('teamColor', { default: false });
@@ -708,6 +715,15 @@ function versionText(v: Record<string, string>): string {
       </p>
 
       <!-- 넓은 전술 보드 (좌) + 통합 다크 스카우팅 인스펙터 (우) -->
+      <StretchPanel
+        v-if="stretchAllowed && v2 && !expired && canStretch(v2)"
+        :base="v2"
+        :outcome="stretchOutcome ?? null"
+        :running="stretchRunning ?? false"
+        :expired="stretchExpired ?? false"
+        @ask="emit('stretch')"
+      />
+
       <div v-if="showSquad && shownSquad && final.conditions" class="squad-layout">
         <FormationPitch
           class="pitch-col"

@@ -22,8 +22,10 @@ import {
 } from '../contracts/webAgentV1';
 import type { CardFetchResult } from '../services/cards';
 import {
+  BUDGET_STRETCH,
   CONTRACT_VERSION_V2,
   DEFAULT_OBJECTIVE,
+  overPercent,
   isScored,
   OVR_VALUE,
   MULTI_FACTOR,
@@ -150,6 +152,9 @@ const HUGE_SEEDS: RowSeed[] = [
 export type ScenarioId =
   | 'optimal'
   | 'tie_found'
+  | 'stretch_up'
+  | 'stretch_same'
+  | 'stretch_infeasible'
   | 'feasible'
   | 'huge_numbers'
   | 'needs_clarification'
@@ -174,6 +179,9 @@ export interface ScenarioInfo {
 export const SCENARIOS: ScenarioInfo[] = [
   { id: 'optimal', label: '최적 스쿼드' },
   { id: 'tie_found', label: '같은 OVR의 더 싼 조합' },
+  { id: 'stretch_up', label: '예산 확장: OVR 오름' },
+  { id: 'stretch_same', label: '예산 확장: OVR 그대로' },
+  { id: 'stretch_infeasible', label: '예산 확장: 해 없음' },
   { id: 'feasible', label: '가능 스쿼드 (최적성 미확인)' },
   { id: 'expiring_soon', label: '곧 만료되는 결과 (30초)' },
   { id: 'needs_clarification', label: '조건 누락 (예산 없음)' },
@@ -188,6 +196,12 @@ export const SCENARIOS: ScenarioInfo[] = [
   { id: 'protocol_error', label: '잘못된 이벤트 순서' },
   { id: 'disconnect', label: '결과 전 연결 끊김' },
 ];
+
+/** 확장 버튼까지 재생하는 시나리오. */
+export const STRETCH_SCENARIOS: readonly ScenarioId[] = ['stretch_up', 'stretch_same', 'stretch_infeasible'];
+
+/** 해 없음 확장 시나리오의 예산. 가상 11명(49억 8,000만)이 110% 안에 든다. */
+const SHORT_BUDGET = '4700000000';
 
 const LIVERPOOL: Conditions = {
   price_cap: '5000000000',
@@ -270,7 +284,9 @@ const FORMAT_ISSUES: ConditionIssue[] = [
 export function finalFor(id: ScenarioId, now: number): FinalResult | null {
   switch (id) {
     case 'optimal':
-    case 'tie_found': {
+    case 'tie_found':
+    case 'stretch_up':
+    case 'stretch_same': {
       const r = rows(LIVERPOOL.formation, NORMAL_SEEDS, 1000);
       return {
         ...base('optimal'),
@@ -343,6 +359,15 @@ export function finalFor(id: ScenarioId, now: number): FinalResult | null {
         conditions: { ...CHELSEA, price_cap: '150000000000' },
         squad: null,
         snapshot: snapshot(now, DAY, 'mock-snap-infeasible'),
+        answer: '보유한 합성 자료 안에서는 이 예산과 급여 상한을 함께 만족하는 11명을 찾지 못했습니다.',
+        narration_source: 'template',
+      };
+    case 'stretch_infeasible':
+      return {
+        ...base('infeasible'),
+        conditions: { ...LIVERPOOL, price_cap: SHORT_BUDGET },
+        squad: null,
+        snapshot: snapshot(now, DAY, 'mock-snap-short'),
         answer: '보유한 합성 자료 안에서는 이 예산과 급여 상한을 함께 만족하는 11명을 찾지 못했습니다.',
         narration_source: 'template',
       };
@@ -513,11 +538,58 @@ const STAT_ANSWER: Partial<Record<FinalStatus, string>> = {
 };
 
 /** 시나리오의 v2 final payload. */
-export function finalForV2(id: ScenarioId, now: number, objective: ObjectiveId): FinalResultV2 | null {
+export function finalForV2(id: ScenarioId, now: number, objective: ObjectiveId, stretch = false): FinalResultV2 | null {
+  if (stretch && STRETCH_SCENARIOS.includes(id)) return mockStretched(id, now, objective);
   const v1 = finalFor(id, now);
   if (v1 === null) return null;
   const result = withObjective(v1, objective);
+  if (id === 'stretch_infeasible') {
+    const needed = finalFor('optimal', now)!.squad!.total_price;
+    return { ...result, diagnosis: { reason: 'budget', min_price: needed } };
+  }
   return id === 'tie_found' && result.tie ? { ...result, tie: mockTie(result.squad!) } : result;
+}
+
+/** 확장 요청의 모의 결과. '오름'만 한 자리를 OVR이 1 높고 더 비싼 가상 선수로 바꾼다. */
+function mockStretched(id: ScenarioId, now: number, objective: ObjectiveId): FinalResultV2 {
+  const optimal = withObjective(finalFor('optimal', now)!, objective);
+  const priceCap = id === 'stretch_infeasible' ? SHORT_BUDGET : optimal.conditions!.price_cap;
+  let squad = optimal.squad!;
+  if (id === 'stretch_up') {
+    const rows = squad.rows.map((row, i) =>
+      i === 3
+        ? {
+            ...row,
+            name: '벼리 온새',
+            spid: String(Number(row.spid) + 700),
+            person_id: String(Number(row.person_id) + 700),
+            price: String(BigInt(row.price) + 70_000_000n),
+            raw_ovr: row.raw_ovr + 1,
+            performance: (row.raw_ovr + 1) / 2,
+          }
+        : row,
+    );
+    squad = {
+      ...squad,
+      rows,
+      total_price: rows.reduce((a, r) => a + BigInt(r.price), 0n).toString(),
+      total_ovr: squad.total_ovr + 1,
+      outfield_ovr: squad.outfield_ovr + 1,
+      performance: (squad.total_ovr + 1) / 2,
+    };
+  }
+  const amount = BigInt(squad.total_price) - BigInt(priceCap);
+  const { tie: _tie, ...result } = optimal;
+  return {
+    ...result,
+    conditions: { ...optimal.conditions!, price_cap: priceCap, budget_stretch: BUDGET_STRETCH },
+    squad:
+      amount > 0n
+        ? { ...squad, over_budget: { amount: amount.toString(), percent: overPercent(amount, BigInt(priceCap)) } }
+        : squad,
+    answer: '합성 가상 자료 기준으로 예산의 110% 안에서 OVR 합이 가장 높고 그중 비용이 가장 적은 11명을 검증했고 최적성을 확인했습니다.',
+    narration_source: 'template',
+  };
 }
 
 /** 두 자리를 OVR·급여가 같은 더 싼 가상 선수로 바꾼 비교. 점수는 가상 값이다. */

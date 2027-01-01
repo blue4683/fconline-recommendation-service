@@ -11,7 +11,7 @@ import StatusStrip from './components/StatusStrip.vue';
 import { optionFor, parseObjectives } from './contracts/agentObjectives';
 import type { DataMode } from './contracts/webAgentV1';
 import { DEFAULT_OBJECTIVE, type ObjectiveId } from './contracts/webAgentV2';
-import { OBJECTIVE_LISTINGS, mockCardFor, objectivesResponse, SCENARIOS, type ObjectiveListingId, type ScenarioId } from './mocks/fixtures';
+import { OBJECTIVE_LISTINGS, mockCardFor, objectivesResponse, SCENARIOS, STRETCH_SCENARIOS, type ObjectiveListingId, type ScenarioId } from './mocks/fixtures';
 import { createMockTransport } from './mocks/mockTransport';
 import { createCardFetcher, createTeamColorFetcher, type CardFetcher } from './services/cards';
 import { createCardSearcher, type CardSearcher } from './services/cardSearch';
@@ -122,10 +122,10 @@ const observedAt = computed<string | null>(() => {
   return h.health.data_mode === 'observed' ? (h.health.material?.observed_at ?? null) : null;
 });
 
-function transportFor(m: TransportMode): Transport | null {
-  if (props.makeTransport) return props.makeTransport(m, () => scenario.value);
+function transportFor(m: TransportMode, used: () => ScenarioId = () => scenario.value): Transport | null {
+  if (props.makeTransport) return props.makeTransport(m, used);
   if (m === 'mock') {
-    return createMockTransport({ scenario: () => scenario.value, now: props.now, delayMs: props.mockDelayMs, listing: () => listing.value });
+    return createMockTransport({ scenario: used, now: props.now, delayMs: props.mockDelayMs, listing: () => listing.value });
   }
   return baseUrl.value ? createLiveTransport(baseUrl.value) : null;
 }
@@ -193,8 +193,17 @@ function onRemoveAdjustment(key: string): void {
   adjustNotice.value = null;
 }
 
-const running = computed(() => rec.phase.value === 'running');
+const recommending = computed(() => rec.phase.value === 'running');
+/** 확장 요청도 서버를 쓰므로 끝날 때까지 입력을 잠근다. */
+const running = computed(() => recommending.value || rec.stretchRunning.value);
 const requestStartedAt = ref<number | null>(null);
+
+// 모의 확장은 기본 결과를 만든 시나리오를 이어 재생한다.
+const sentScenario = ref<ScenarioId>('optimal');
+// 확장 버튼은 실제 연결에서 쓴다. 모의 모드는 확장 비교용 시나리오에서만 보인다.
+const stretchAllowed = computed(
+  () => mode.value === 'live' || (mode.value === 'mock' && STRETCH_SCENARIOS.includes(sentScenario.value)),
+);
 
 watch(running, (now, before) => {
   if (before && !now) {
@@ -209,8 +218,15 @@ function onSubmit(message: string): void {
   if (!transport) return;
   requestStartedAt.value = nowFn();
   lastMessage.value = message;
+  sentScenario.value = scenario.value;
   const sent = mode.value === 'live' ? toAdjustments(adjustments.value) : undefined;
   void rec.send(message, transport, objective.value, sent);
+}
+
+function onStretch(): void {
+  if (mode.value === null || blockedReason.value !== null || running.value) return;
+  const transport = transportFor(mode.value, () => sentScenario.value);
+  if (transport) void rec.stretch(transport);
 }
 
 function onRerun(): void {
@@ -324,7 +340,7 @@ function onRerun(): void {
           v-if="rec.phase.value !== 'idle'"
           :started="rec.started.value"
           :steps="rec.progress.value"
-          :running="running"
+          :running="recommending"
           :started-at="requestStartedAt"
           :now="props.now"
         />
@@ -340,7 +356,12 @@ function onRerun(): void {
           :fetch-card="cardFetcher"
           :fetch-team-color="teamColorFetcher"
           :adjust-blocked="adjustBlocked"
+          :stretch-allowed="stretchAllowed"
+          :stretch-outcome="rec.stretchOutcome.value"
+          :stretch-running="rec.stretchRunning.value"
+          :stretch-expired="rec.stretchExpired.value"
           @adjust="onAdjust"
+          @stretch="onStretch"
           v-model:team-color="teamColorOn"
         />
         <div v-else-if="running" class="pending-box" data-testid="pending">

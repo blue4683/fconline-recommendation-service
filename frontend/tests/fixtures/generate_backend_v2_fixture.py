@@ -159,6 +159,15 @@ def post(c, payload):
     )
 
 
+def final_of(streams, name):
+    """기록한 SSE에서 final payload를 읽는다."""
+    text = next(item["sse"] for item in streams if item["name"] == name)
+    for line in text.splitlines():
+        if line.startswith("data: ") and '"type":"final"' in line:
+            return json.loads(line[6:])["payload"]
+    raise ValueError(name)
+
+
 def build_fixture(synthetic, observed):
     configured = ObjectiveSettings(POLICY_PATH, POLICY.version)
     materials = dict(synthetic=synthetic, observed=observed)
@@ -175,6 +184,30 @@ def build_fixture(synthetic, observed):
                 request_id=request_id,
                 message=message,
                 objective=objective,
+                sse=r.text,
+            )
+        )
+
+    # 예산 10% 확장. 앞에서 기록한 해 없음 진단의 최소 예산으로 110%가 닿는 예산을 정한다.
+    needed = int(final_of(streams, "observed_ovr_infeasible")["diagnosis"]["min_price"])
+    short = READY.replace("예산 6조", f"예산 {-(-needed * 100 // 110)}BP")
+    for name, message, stretch in [
+        ("observed_ovr_short", short, False),
+        ("observed_ovr_short_stretch", short, True),
+        ("observed_ovr_stretch", READY, True),
+    ]:
+        request_id, payload = body(name, message, "ovr")
+        extra = dict(budget_stretch=10) if stretch else {}
+        with client(observed, configured) as c:
+            r = post(c, {**payload, **extra})
+        assert r.status_code == 200, (name, r.status_code, r.text)
+        streams.append(
+            dict(
+                name=name,
+                request_id=request_id,
+                message=message,
+                objective="ovr",
+                **extra,
                 sse=r.text,
             )
         )

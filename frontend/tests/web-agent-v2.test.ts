@@ -19,6 +19,7 @@ import { buildRequest, buildRequestV2, runStream } from '../src/services/agentSe
 import { createLiveTransport, PROPOSED_STREAM_PATH } from '../src/services/liveTransport';
 import { createObjectivesChecker } from '../src/services/objectives';
 import rawV1 from './fixtures/backend-agent-app.json';
+import { canStretch, compareStretch } from '../src/utils/stretch';
 import raw from './fixtures/backend-agent-v2.json';
 import { envelopeV2, FIXED_NOW, listedObjectives, scriptedTransport, sse } from './helpers';
 
@@ -27,6 +28,7 @@ interface Stream {
   request_id: string;
   message: string;
   objective: 'ovr' | 'gk_priority_multi_factor' | 'stat_score';
+  budget_stretch?: 10;
   sse: string;
 }
 interface Recorded {
@@ -86,6 +88,9 @@ describe('v2 fixture 구성', () => {
       'observed_ovr_conflict',
       'observed_multi_provider_error',
       'observed_stat_success',
+      'observed_ovr_short',
+      'observed_ovr_short_stretch',
+      'observed_ovr_stretch',
     ]);
     expect(fixture.rejections.map((r) => [r.name, r.status])).toEqual([
       ['objective_unavailable', 409],
@@ -235,6 +240,25 @@ describe('parseFinalV2 — 변조 거부', () => {
   });
 });
 
+describe('예산 확장 서버 기록', () => {
+  const parsed = (name: string) => parseFinalV2(clone(finalPayload(stream(name))));
+
+  it('110% 안의 해 없음에서 확장 스쿼드로 이어지고 초과 표시가 있다', () => {
+    const base = parsed('observed_ovr_short');
+    const wide = parsed('observed_ovr_short_stretch');
+    expect(canStretch(base)).toBe(true);
+    expect(wide.conditions?.budget_stretch).toBe(10);
+    expect(wide.squad!.over_budget).toBeDefined();
+    expect(compareStretch(base, wide).kind).toBe('fresh');
+  });
+
+  it('성공 기록과 확장 기록은 같은 자료로 비교된다', () => {
+    const found = compareStretch(parsed('observed_ovr_success'), parsed('observed_ovr_stretch'));
+    expect(found).toMatchObject({ kind: 'compared', confirmed: true });
+    expect(found.kind === 'compared' && found.delta).toBeGreaterThanOrEqual(0);
+  });
+});
+
 describe('모의 v2 자료', () => {
   it('모든 final 시나리오 × 세 방식이 v2 계약을 통과한다', () => {
     const ids = SCENARIOS.map((s) => s.id).filter((id) => finalForV2(id, FIXED_NOW, 'ovr') !== null);
@@ -275,7 +299,7 @@ describe('세션 — v2 요청', () => {
     for (const chunk of [1, 7]) {
       const outcome = await runStream(
         scriptedTransport(() => s.sse, chunk),
-        buildRequestV2(s.message, s.objective, s.request_id),
+        { ...buildRequestV2(s.message, s.objective, s.request_id), ...(s.budget_stretch ? { budget_stretch: s.budget_stretch } : {}) },
         new AbortController().signal,
       );
       if (name.endsWith('provider_error')) {

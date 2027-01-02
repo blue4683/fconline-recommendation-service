@@ -366,7 +366,7 @@ function onRerun(): void {
         />
         <div v-else-if="running" class="pending-box" data-testid="pending">
           <p class="pending-lead">결과는 서버 검증이 끝난 뒤 한 번에 표시됩니다.</p>
-          <p class="pending-sub">OR-Tools CP-SAT 조합 최적화와 독립 검증기 재확인을 수행하고 있습니다. 탐색은 최대 90초(전체 요청 제한 150초)가 걸릴 수 있습니다.</p>
+          <p class="pending-sub">OR-Tools CP-SAT 조합 최적화와 독립 검증기 재확인을 수행하고 있습니다. 탐색은 최대 90초(전체 요청 제한 150초)가 걸릴 수 있습니다. 가격을 새로 확인해야 하면 그 시간이 더해집니다.</p>
         </div>
         <div v-else class="idle-pitch">
           <FormationPitch formation="4-2-3-1" :rows="[]" :empty-mode="true" />

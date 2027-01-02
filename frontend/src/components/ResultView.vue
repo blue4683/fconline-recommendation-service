@@ -122,6 +122,9 @@ const ERROR_TITLES: Record<string, string> = {
   field_mismatch: SELECTION_CHECK,
   incomplete_coverage: SELECTION_CHECK,
   invalid_registry: SELECTION_CHECK,
+  price_unavailable: '지금 가격을 확인할 수 없어 추천을 만들지 못했습니다',
+  crawl_limit_reached: '오늘 확인할 수 있는 횟수를 모두 썼습니다',
+  crawl_timeout: '가격을 확인하는 데 시간이 걸리고 있습니다',
 };
 
 const MULTI_NOTE: Partial<Record<FinalStatus, string>> = {
@@ -674,6 +677,9 @@ function versionText(v: Record<string, string>): string {
       </p>
 
       <p v-if="diagnosis" class="diagnosis" data-testid="diagnosis">{{ diagnosis }}</p>
+      <p v-if="v2?.data_notice && !expired" class="data-notice" data-testid="data-notice">
+        가격을 확인하지 못한 카드 {{ v2.data_notice.unpriced_cards }}장을 빼고 추천했습니다.
+      </p>
 
       <TieCompare
         v-if="lowest && v2?.squad"
@@ -1023,6 +1029,7 @@ function versionText(v: Record<string, string>): string {
 }
 
 .diagnosis,
+.data-notice,
 .tie-line {
   font-size: 0.8125rem;
   color: var(--ink-primary);

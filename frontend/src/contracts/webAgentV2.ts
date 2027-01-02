@@ -201,6 +201,12 @@ export interface FinalResultV2 extends Omit<FinalResult, 'squad' | 'conditions'>
   diagnosis?: Diagnosis;
   /** 확장이 아닌 ovr의 optimal에는 항상 있고 다른 결과에는 없다. */
   tie?: Tie;
+  /** 가격을 확인하지 못해 뺀 카드가 있을 때만 있다. */
+  data_notice?: DataNotice;
+}
+
+export interface DataNotice {
+  unpriced_cards: number;
 }
 
 export type AgentEventV2 = EnvelopeOf<FinalResultV2>;
@@ -650,6 +656,7 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
   };
   delete v1Body.diagnosis;
   delete v1Body.tie;
+  delete v1Body.data_notice;
   let parts: SplitSquad | null = null;
   if (o.squad !== null && o.squad !== undefined) {
     parts = splitSquad(o.squad, `${path}.squad`, hasRules);
@@ -698,6 +705,13 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
     squad,
     objective,
   };
+  if (has(o, 'data_notice')) {
+    const np = `${path}.data_notice`;
+    if (conditions === null) fail(np, '조건을 정한 결과에만 있습니다');
+    const notice = obj(o.data_notice, np);
+    exactKeys(notice, np, ['unpriced_cards']);
+    result.data_notice = { unpriced_cards: int(notice.unpriced_cards, `${np}.unpriced_cards`, 1, Number.MAX_SAFE_INTEGER) };
+  }
   if (has(o, 'diagnosis')) {
     if (base.status !== 'infeasible' || conditions === null) fail(`${path}.diagnosis`, '해 없음 결과에만 있습니다');
     result.diagnosis = parseDiagnosis(o.diagnosis, `${path}.diagnosis`, conditions);

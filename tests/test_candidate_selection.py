@@ -31,6 +31,8 @@ from FRS.agent.presentation import present_agent_result
 from FRS.core.request_normalization import normalize_conditions
 from FRS.schema.scope import FORMATION_SLOTS, PRIORITY_CLUBS
 
+pytestmark = pytest.mark.windows
+
 SOURCE = "예산 1조 5천억, 급여 999, 리버풀, 4-2-3-1, 5강,11강으로 구성해줘."
 
 

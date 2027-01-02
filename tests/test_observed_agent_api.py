@@ -29,6 +29,8 @@ from FRS.api.agent_runtime import (
     build_service,
 )
 
+pytestmark = pytest.mark.windows
+
 SOURCE = LEGACY_SOURCE.replace("급여 999", "급여 315")
 RUN_ID = "real-data-observed-test"
 FILES = {

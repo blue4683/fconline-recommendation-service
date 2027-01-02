@@ -5,6 +5,8 @@ import socket
 
 import pytest
 
+pytestmark = pytest.mark.windows
+
 LOCAL_SERVICES = [11434, 27017]  # Ollama, MongoDB
 
 

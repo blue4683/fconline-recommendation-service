@@ -32,6 +32,8 @@ from FRS.utils.crawling.refresh_prices import (
 from FRS.utils.crawling.verify_pilot import VerificationError
 from FRS.utils.crawling.verify_realdata import verify
 
+pytestmark = pytest.mark.windows
+
 BASE, PRICES = "real-data-synthetic-base", "real-data-synthetic-prices"
 REFRESHED = "real-data-synthetic-refreshed"
 DAY1 = datetime(2026, 10, 21, tzinfo=timezone.utc)

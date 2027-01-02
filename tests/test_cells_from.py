@@ -20,6 +20,8 @@ from FRS.utils.crawling.realdata_catalog import (
 )
 from FRS.utils.crawling.verify_realdata import verify
 
+pytestmark = pytest.mark.usefixtures("reuse_parsed_lists")
+
 CLUB = ClubSpec("가상클럽", 13, 9)
 POSITIONS = ("ST", "GK")
 LIVE = SeasonSpec("라이브", 300)

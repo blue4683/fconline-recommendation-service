@@ -7,6 +7,8 @@ import FRS.knowledge.evaluate as evaluation
 from FRS.agent.ollama_transport import ChatSample, OllamaExtractionError
 from FRS.knowledge.tracing import TraceSettings, preview_trace
 
+pytestmark = pytest.mark.windows
+
 
 def prepare(monkeypatch, tmp_path, *, model_error=False, invalid_output=False):
     root = tmp_path / "approval"

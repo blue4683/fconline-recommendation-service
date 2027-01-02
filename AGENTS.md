@@ -49,6 +49,7 @@ python -m ruff format --check .
 ```
 
 - 변경된 동작과 의미 있는 실패·경계 사례를 테스트한다.
+- CI는 바뀐 파일에 따라 범위를 나눈다(`.github/scripts/python_scope.sh`). `full` 표시 테스트는 master PR·정기·수동 실행과 전체 실행 대상 파일 변경에서만 돌고, PR의 Windows 작업은 `windows` 표시 테스트를 돌린다. 로컬 `python -m pytest`는 전체를 실행한다.
 - 도구 버전·설정·CI를 명시해 재현 가능하게 한다. 구축되지 않은 도구·CI를 통과했다고 보고하지 않는다.
 - 실행하지 못했거나 기존 코드에서 실패하면 원인과 영향을 보고한다. 검사를 끄거나 기준을 임의로 완화하지 않는다. 0건 수집은 통과가 아니다.
 - 검사 때문에 관계없는 코드를 일괄 수정해야 하면(기존 코드 전체 포맷·린트 포함) 별도 작업으로 확인한다.
@@ -142,7 +143,7 @@ python -m ruff format --check .
 - Python 3.11.15(`.python-version`, 근거 `docs/stage-1-0-foundation.md`).
 - 설치: `python3.11 -m venv .venv` 활성화 후 `python -m pip install pip==26.2.1`, `python -m pip install -r requirements-dev.txt`
 - 실행: `python -m FRS --check-environment`(수집·DB·학습 없이 import 확인), DB는 `.env` 설정 후 `docker compose up -d mongodb`
-- 검증 설정: `pyproject.toml`, `.github/workflows/ci.yml`, 버전은 `requirements-dev.txt`. CI 대상은 develop·master·feat/real-data.
+- 검증 설정: `pyproject.toml`, `.github/workflows/ci.yml`, 버전은 `requirements-dev.txt`. Python CI는 develop·master 대상 PR, develop push, 수동 실행, 매일 03:00 KST develop 전체 검증(workflow가 master에 반영된 뒤 동작)이며 병합 판단은 `python-gate` 결과로 한다. 웹 CI 대상은 develop·master·feat/real-data.
 - 문서·코드 주석은 한국어.
 
 ## 중지·재개

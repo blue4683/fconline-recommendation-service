@@ -36,6 +36,8 @@ from FRS.utils.crawling.verify_realdata import (
     verify,
 )
 
+pytestmark = pytest.mark.usefixtures("reuse_parsed_lists")
+
 RUN_ID = "real-data-synthetic"
 PRICES_ID = "real-data-synthetic-prices"
 FIRST, SECOND, THIRD = 123000001, 123000002, 123000003

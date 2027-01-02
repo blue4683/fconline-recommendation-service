@@ -4,8 +4,12 @@ import pkgutil
 import subprocess
 import sys
 
+import pytest
+
 import FRS
 from FRS.__main__ import main
+
+pytestmark = pytest.mark.windows
 
 
 def test_all_modules_import_without_network():

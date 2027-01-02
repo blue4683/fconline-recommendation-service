@@ -33,6 +33,8 @@ from FRS.core.request_normalization import normalize_conditions
 from FRS.evaluation.corpus import load_cases
 from FRS.evaluation.offline import OracleSelector
 
+pytestmark = pytest.mark.windows
+
 CASE = candidate_cases()[0]
 REGISTRY = prepare_candidates(CASE.original).registry
 

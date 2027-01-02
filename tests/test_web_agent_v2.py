@@ -33,6 +33,8 @@ from FRS.core.squad_recommend.objective import GK_PRIORITY, OvrValueObjective
 from FRS.core.team_color import squad_team_color
 from FRS.schema.abilities import STAT_NAMES
 
+pytestmark = pytest.mark.windows
+
 POLICY_PATH = "docs/examples/multi-factor-core-policy.json"
 POLICY = ScoringPolicy.model_validate(
     json.loads(

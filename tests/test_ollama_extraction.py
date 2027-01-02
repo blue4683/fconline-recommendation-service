@@ -26,6 +26,8 @@ from FRS.agent.ollama import (
 )
 from FRS.core.request_normalization import ExtractedConditions
 
+pytestmark = pytest.mark.windows
+
 CASE = smoke_cases()[0]
 
 

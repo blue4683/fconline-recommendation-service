@@ -26,6 +26,8 @@ from FRS.api.agent_runtime import (
     verify_model,
 )
 
+pytestmark = pytest.mark.windows
+
 SOURCE = LEGACY_SOURCE.replace("급여 999", "급여 315")
 
 

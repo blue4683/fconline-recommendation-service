@@ -15,6 +15,8 @@ from FRS.core.position_recommend.evaluation import evaluate_probabilities, row_c
 from FRS.core.position_recommend.probabilities import probability_result
 from FRS.diagnostics.model_input_report import VerifiedCards
 
+pytestmark = pytest.mark.windows
+
 
 @pytest.fixture
 def verified():

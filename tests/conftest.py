@@ -1,8 +1,13 @@
+import hashlib
+import pickle
 import socket
 import threading
 
 import pytest
 import requests
+
+from FRS.utils.crawling import realdata_catalog, verify_realdata
+from FRS.utils.crawling.player_list_parser import parse_player_list
 
 # 차단 전의 원본을 한 번만 잡는다. 모듈·함수 범위 차단이 겹쳐도 원본으로 통과한다.
 _REAL_CONNECT = socket.socket.connect
@@ -48,3 +53,32 @@ def block_network(monkeypatch):
         raise AssertionError("단위 테스트에서는 네트워크를 사용할 수 없습니다.")
 
     monkeypatch.setattr(requests.sessions.Session, "request", blocked)
+
+
+_parsed = {}
+
+
+def _memo(function):
+    """같은 본문·조건의 파싱 결과를 재사용한다. 매번 새 객체를 돌려준다."""
+
+    def cached(body, *context):
+        key = (
+            function.__qualname__,
+            hashlib.sha256(body).digest(),
+            *(c.model_dump_json() for c in context),
+        )
+        if key not in _parsed:
+            _parsed[key] = pickle.dumps(function(body, *context))
+        return pickle.loads(_parsed[key])
+
+    return cached
+
+
+@pytest.fixture(scope="module")
+def reuse_parsed_lists():
+    with pytest.MonkeyPatch.context() as patch:
+        for module in (realdata_catalog, verify_realdata):
+            patch.setattr(module, "parse_player_list", _memo(parse_player_list))
+        patch.setattr(verify_realdata, "_list_rows", _memo(verify_realdata._list_rows))
+        yield
+    _parsed.clear()

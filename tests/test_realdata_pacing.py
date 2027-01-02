@@ -27,6 +27,8 @@ from FRS.utils.crawling.request_timing import (
 from FRS.utils.crawling.verify_pilot import VerificationError
 from FRS.utils.crawling.verify_realdata import check_intervals, check_records, verify
 
+pytestmark = pytest.mark.windows
+
 http = importlib.import_module("FRS.utils.crawling.get_response")
 
 

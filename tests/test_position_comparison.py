@@ -16,6 +16,8 @@ from FRS.core.position_recommend.model import Classifier
 from FRS.core.position_recommend.model_contract import FitRecord, fit_training_contract
 from FRS.diagnostics.model_input_report import VerifiedCards
 
+pytestmark = [pytest.mark.full, pytest.mark.windows]
+
 
 @pytest.fixture
 def verified():

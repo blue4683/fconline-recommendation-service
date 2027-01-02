@@ -44,6 +44,13 @@
 
 ## 진행·변경·질문 기록
 
+### WEB-DBF-001 — 가격 확인 진행과 알림 (2027-01-02)
+
+- [DB 우선 추천 작업 지시서](db-first-recommendation.md) PR 5. 읽은 기준 develop 187dd7f. 상태: 구현(서버 연결 PR 6 전).
+- 웹이 읽는 값: `progress`의 `stage: "collect"`(같은 단계가 여러 번 오면 마지막 것만 표시), 오류 코드 `price_unavailable`·`crawl_limit_reached`·`crawl_timeout`(제목은 웹, 본문은 서버 `message`), web-agent.v2 final의 선택 필드 `data_notice: {"unpriced_cards": 1 이상의 정수}`.
+- 통합 담당 요청: 서버는 위 모양으로 보낸다. `message`에 마지막 가격 확인 시각을 넣고 만료된 가격의 금액은 싣지 않는다. web-agent.v1 응답은 바꾸지 않는다.
+- 확인 범위: 로컬 Node가 16이라 웹 타입 검사·테스트·빌드를 로컬에서 실행하지 않았다. PR의 웹 CI 결과를 본다. 가상 자료만 썼고 실제 브라우저 확인은 없다.
+
 ### INT-MF3-BENCH-001 — GK 우선 모드 독립 합성 진단과 상태 오류 수정 (2026-10-23)
 
 - 사용자 병행 작업 요청 / 시작 developced4573, 최신 공용 기록·웹 설계도 확인. 웹 담당의 frontend/와 WEB-*를 보존하며 별도 [24문제 합성 진단](gk-priority-synthetic-benchmark.md)을 구현한다. 작업 중 외부 병합된 #157과 #158/develop6b22b2c를 기반에 포함했다. 웹 PR의 병합은 이 작업에서 수행하지 않았다.

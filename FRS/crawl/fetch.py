@@ -94,7 +94,7 @@ class Sender:
             attempt=attempt,
             resource=resource,
             url=url,
-            method="POST",
+            method="GET" if form is None else "POST",
             form=form,
             status_code=200,
             observed_at=observed.isoformat(),

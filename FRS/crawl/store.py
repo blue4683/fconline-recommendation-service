@@ -98,6 +98,23 @@ class CrawlStore:
         )
         return halted
 
+    def take_run(self, run_id, limit):
+        """일회성 실행의 요청 하나를 예약한다. 상한에 닿았으면 False다."""
+        key = f"run:{run_id}"
+        self.state.update_one({"_id": key}, {"$setOnInsert": {"used": 0}}, upsert=True)
+        return (
+            self.state.find_one_and_update(
+                {"_id": key, "used": {"$lt": limit}},
+                {"$inc": {"used": 1}},
+                return_document=ReturnDocument.AFTER,
+            )
+            is not None
+        )
+
+    def run_used(self, run_id):
+        found = self.state.find_one({"_id": f"run:{run_id}"})
+        return found["used"] if found else 0
+
     def note_unknown_cards(self, at):
         """DB에 없는 카드를 봤다. 전체 카드 목록을 다시 받을 근거다."""
         self._ensure_state()
@@ -139,7 +156,7 @@ class CrawlStore:
         self.jobs.replace_one({"_id": key}, document, upsert=True)
         return document
 
-    def claim(self, at, lease: timedelta, *, background=True):
+    def claim(self, at, lease: timedelta, *, background=True, keys=None):
         """대기 작업이나 lease가 끝난 실행 작업 하나를 우선순위 순으로 잡는다."""
         selector = {
             "$or": [
@@ -149,6 +166,8 @@ class CrawlStore:
         }
         if not background:
             selector["priority"] = {"$lt": BACKGROUND}
+        if keys is not None:
+            selector["_id"] = {"$in": list(keys)}
         return self.jobs.find_one_and_update(
             selector,
             {"$set": {"state": RUNNING, "lease_until": utc(at) + lease}},

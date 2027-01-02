@@ -10,7 +10,7 @@ from datetime import datetime
 
 from FRS.core.data_needs import list_deadline
 from FRS.core.freshness import Resource, window
-from FRS.core.membership import compress_members
+from FRS.core.membership import compress_members, member_rule
 from FRS.schema.live import (
     CardPriceDoc,
     PlayerCardDoc,
@@ -388,11 +388,16 @@ class TeamSearch:
     def _replace_members(self, team_color, found):
         if not found:
             raise JobFailed("empty_members", team_color.id)
-        persons = sorted({spid % 1_000_000 for spid in found})
-        person_cards = {}
-        for spid in _find_cards(self.database, {"person_id": {"$in": persons}}):
-            person_cards.setdefault(spid % 1_000_000, set()).add(spid)
-        members = compress_members(team_color.id, found, person_cards)
+        rule = member_rule(team_color)
+        if rule == "whole_season":
+            field, key = "season_id", lambda spid: spid // 1_000_000
+        else:
+            field, key = "person_id", lambda spid: spid % 1_000_000
+        wanted = sorted({key(spid) for spid in found})
+        groups = {}
+        for spid in _find_cards(self.database, {field: {"$in": wanted}}):
+            groups.setdefault(key(spid), set()).add(spid)
+        members = compress_members(team_color.id, found, groups, rule=rule)
         collection = self.database["team_color_member"]
         keys = set()
         # 새 항목을 먼저 쓰고 남은 것을 지운다. 읽는 쪽이 빈 소속을 보지 않는다.

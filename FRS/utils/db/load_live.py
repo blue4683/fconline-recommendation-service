@@ -7,6 +7,7 @@
 
 import argparse
 import hashlib
+import html
 import json
 import re
 import time
@@ -33,6 +34,11 @@ from FRS.schema.live import (
 from FRS.schema.models import CardPrice, CardSalary, DataStatus, PlayerCard
 from FRS.schema.scope import usable_card
 from FRS.utils.crawling.realdata_catalog import LIST_STAT_NAMES, nation_flag
+from FRS.utils.crawling.team_color_catalog import (
+    affiliation_type,
+    club_name,
+    search_filter,
+)
 from FRS.utils.db.live_store import replace_collections
 
 CARDS_RUN = "real-data-20270101-refresh-a"
@@ -70,6 +76,10 @@ def _rows(path, model, run_id):
             yield from parse_rows(line, model, run_id)
 
 
+def _text(label):
+    return html.unescape(label).strip()
+
+
 def read_search_page(root, name):
     """저장한 검색 화면의 팀컬러, 클럽, 시즌 이름."""
     folder = Path(root) / "data/reference" / name
@@ -80,10 +90,10 @@ def read_search_page(root, name):
     text = body.decode("utf-8")
     colors = {}
     for kind, number, label in _TEAM_COLOR.findall(text):
-        colors[f"{_KINDS[kind]}:{number}"] = (_KINDS[kind], label.strip())
+        colors[f"{_KINDS[kind]}:{number}"] = (_KINDS[kind], _text(label))
     clubs = defaultdict(set)
     for team, league, label in _CLUB.findall(text):
-        clubs[label.strip()].add((league, team))
+        clubs[_text(label)].add((league, team))
     seasons = {int(number): label for number, label in _SEASON.findall(text)}
     return colors, clubs, seasons
 
@@ -243,14 +253,15 @@ def _team_colors(colors, clubs, memberships, cards, counts):
         person_cards[spid % 1_000_000].add(spid)
 
     names = defaultdict(list)
+    documents = {}
     for key, (kind, label) in colors.items():
+        number = int(key.partition(":")[2])
+        entry = documents[key] = dict(id=key, kind=kind, name=label)
+        entry["search_filter"] = search_filter(kind, number, label, clubs)
         if kind == "affiliation":
-            names[label].append(key)
+            entry["type"] = affiliation_type(number, label, clubs)
+            names[club_name(label)].append(key)
 
-    documents = {
-        key: dict(id=key, kind=kind, name=label)
-        for key, (kind, label) in colors.items()
-    }
     members = []
     for club, rows in sorted(by_club.items()):
         filters = clubs.get(club, set())

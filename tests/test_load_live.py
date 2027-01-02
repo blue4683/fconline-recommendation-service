@@ -266,10 +266,15 @@ class Collection:
         self.documents.extend(copy.deepcopy(documents))
 
     def find(self, selector):
+        def matches(document, key, wanted):
+            if isinstance(wanted, dict) and set(wanted) == {"$in"}:
+                return document.get(key) in wanted["$in"]
+            return document.get(key) == wanted
+
         return [
             copy.deepcopy(d)
             for d in self.documents
-            if all(d.get(k) == v for k, v in selector.items())
+            if all(matches(d, k, v) for k, v in selector.items())
         ]
 
     def count_documents(self, selector, limit=0):

@@ -25,6 +25,8 @@ from FRS.schema.models import CardSalary, TeamColor
 from FRS.utils.crawling.verify_pilot import VerificationError
 from FRS.utils.crawling.verify_realdata import verify
 
+pytestmark = pytest.mark.usefixtures("reuse_parsed_lists")
+
 POLICY = load_season_policy()
 LIVE, PL, UCL = 300_000_001, 519_000_001, 856_000_001
 SEEN = datetime(2026, 11, 1, tzinfo=timezone.utc)

@@ -18,6 +18,8 @@ from FRS.utils.crawling.realdata_catalog import (
 from FRS.utils.crawling.verify_pilot import VerificationError
 from FRS.utils.crawling.verify_realdata import verify
 
+pytestmark = pytest.mark.usefixtures("reuse_parsed_lists")
+
 LIVE = SeasonSpec("라이브", 300)
 POSITIONS = ("24,25,26", "0")
 OPTIONS = dict(

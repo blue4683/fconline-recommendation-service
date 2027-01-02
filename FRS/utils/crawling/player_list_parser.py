@@ -89,11 +89,38 @@ class PlayerListRow(CardObservation):
     right_foot: Positive | None = None
 
 
-def _one(node, selector):
-    found = node.select(selector)
+def _only(found, label):
     if len(found) != 1:
-        raise ParseError(f"목록 필수 영역 누락/중복: {selector}")
+        raise ParseError(f"목록 필수 영역 누락/중복: {label}")
     return found[0]
+
+
+class _Classes:
+    """한 영역의 자손 태그를 한 번만 훑어 클래스별로 찾는다. 문서 순서를 지킨다."""
+
+    def __init__(self, node):
+        self.found = {}
+        for tag in node.find_all(True):
+            for name in dict.fromkeys(tag.get_attribute_list("class")):
+                self.found.setdefault(name, []).append(tag)
+
+    def all(self, name):
+        return self.found.get(name, [])
+
+    def one(self, name):
+        return _only(self.all(name), f".{name}")
+
+    def under(self, name, ancestor, top):
+        return [t for t in self.all(name) if _inside(t, ancestor, top)]
+
+
+def _has(tag, name):
+    return name in (tag.get_attribute_list("class") or ())
+
+
+def _inside(tag, ancestor, top):
+    # CSS와 같이 top 바깥의 조상도 인정한다.
+    return any(_has(parent, ancestor) for parent in tag.parents)
 
 
 def _integer(value):
@@ -106,8 +133,8 @@ def _direct_integer(node):
     return _integer("".join(node.find_all(string=True, recursive=False)).strip())
 
 
-def _feet(node):
-    found = node.select("div.foot")
+def _feet(classes):
+    found = [t for t in classes.all("foot") if t.name == "div"]
     if len(found) != 1:
         return None, None
     match = FOOT.fullmatch(found[0].get_text(" ", strip=True))
@@ -123,34 +150,47 @@ def _parse_row(node, context):
         raise ParseError("목록 카드 ID 형식이 변경되었습니다.")
     spid = int(match[1])
     skill_class = f"skillData_{spid}"
-    grade = _one(node, f'input[name="Strong{spid}"]').get("value", "")
-    selected = _one(node, ".info_bottom .en_wrap > a.ability")
+    classes = _Classes(node)
+    grade = _only(
+        node.find_all("input", attrs={"name": f"Strong{spid}"}), "input[name=Strong]"
+    ).get("value", "")
+    selected = _only(
+        [
+            t
+            for t in classes.all("ability")
+            if t.name == "a"
+            and _has(t.parent, "en_wrap")
+            and _inside(t.parent, "info_bottom", node)
+        ],
+        ".info_bottom .en_wrap > a.ability",
+    )
     if (
         re.fullmatch(rf"{context.reinforce_level}/[0-9]+", grade) is None
         or f"en_level{context.reinforce_level}" not in selected.get("class", [])
         or selected.get_text(strip=True) != str(context.reinforce_level)
     ):
         raise ParseError("목록의 강화 표시와 요청이 다릅니다.")
-    positions = node.select(".info_middle .position")
+    positions = classes.under("position", "info_middle", node)
     if not positions:
         raise ParseError("목록 표시 포지션이 없습니다.")
     listed_ovr = {}
     for position in positions:
-        label = _one(position, ".txt").get_text(strip=True)
+        inner = _Classes(position)
+        label = inner.one("txt").get_text(strip=True)
         if label in listed_ovr:
             raise ParseError("목록 표시 포지션이 중복되었습니다.")
-        listed_ovr[label] = _direct_integer(_one(position, f".{skill_class}"))
+        listed_ovr[label] = _direct_integer(inner.one(skill_class))
     primary_position = next(iter(listed_ovr))
     position_ovr = listed_ovr[primary_position]
-    cells = node.select(".tr > .td.td_ar")
+    cells = [t for t in classes.all("td_ar") if _has(t, "td") and _has(t.parent, "tr")]
     if len(cells) != 6:
         raise ParseError("급여/OVR/능력치 열 개수가 변경되었습니다.")
-    salary = _integer(_one(cells[0], ".pay").get_text(strip=True))
-    ovr = _one(cells[1], f".{skill_class}")
+    salary = _integer(_Classes(cells[0]).one("pay").get_text(strip=True))
+    ovr = _Classes(cells[1]).one(skill_class)
     displayed_ovr = _direct_integer(ovr)
     if displayed_ovr != position_ovr:
         raise ParseError("포지션 OVR과 목록 OVR이 다릅니다.")
-    base_nodes = ovr.select("em")
+    base_nodes = ovr.find_all("em")
     if len(base_nodes) > 1:
         raise ParseError("기본 OVR 표기가 중복되었습니다.")
     base_ovr = None
@@ -161,14 +201,16 @@ def _parse_row(node, context):
         base_ovr = _integer(base[1])
     stats = {}
     for cell, skill in zip(cells[2:], context.skill_fields, strict=True):
-        value = _one(cell, f".{skill_class}")
+        value = _Classes(cell).one(skill_class)
         if value.get("data-type") != skill:
             raise ParseError("요청과 목록 능력치 열이 다릅니다.")
         stats[STAT_NAMES[skill]] = _direct_integer(value)
     prices = []
-    area = _one(node, f".td_ar_bp.bp_{spid}")
+    area = _Classes(
+        _only([t for t in classes.all(f"bp_{spid}") if _has(t, "td_ar_bp")], ".bp")
+    )
     for level in SUPPORTED_REINFORCEMENTS:
-        price = _one(area, f".span_bp{level}")
+        price = area.one(f"span_bp{level}")
         title, alternate = parse_bp(price.get("title")), parse_bp(price.get("alt"))
         if title != alternate:
             raise ParseError("목록 가격의 두 정수 속성이 다릅니다.")
@@ -182,11 +224,13 @@ def _parse_row(node, context):
                 price=title or None,
             )
         )
-    left_foot, right_foot = _feet(node)
+    left_foot, right_foot = _feet(classes)
     return PlayerListRow(
         **context.metadata(),
         spid=spid,
-        name=_one(node, ".info_top .name").get_text(strip=True),
+        name=_only(classes.under("name", "info_top", node), ".info_top .name").get_text(
+            strip=True
+        ),
         reinforce_level=context.reinforce_level,
         primary_position=primary_position,
         listed_position_ovr=listed_ovr,

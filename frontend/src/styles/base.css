@@ -64,52 +64,88 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/* ==========================================================================
+   Apple HIG 적응형 디자인 토큰 — Light 기본 + OS 다크 자동 추종 + 수동 전환
+   주 강조색: Apple System Green (#248A3D / #34C759 라이트, #30D158 다크)
+   ========================================================================== */
 :root {
-  /* 다크 매치데이 택티컬 스튜디오 컬러 팔레트 */
-  --bg-canvas: #0c1014;
-  --bg-shell: #12181f;
-  --bg-elevated: #18212a;
-  --bg-hover: #212c38;
-  --bg-pitch: #0e281d;
-  --bg-pitch-center: #163d2c;
-  --pitch-line: rgba(168, 224, 195, 0.24);
-  --border-subtle: #25313e;
-  --border-strong: #374859;
+  /* Light Mode (Apple System Grouped Surfaces) */
+  --bg-canvas: #f5f5f7;
+  --bg-shell: #ffffff;
+  --bg-elevated: #f2f2f7;
+  --bg-hover: #e8e8ed;
+  --bg-glass: rgba(255, 255, 255, 0.76);
+  --bg-glass-strong: rgba(255, 255, 255, 0.88);
+  --bg-pitch: #164b30;
+  --bg-pitch-center: #1e6240;
+  --bg-pitch-edge: #0f3622;
+  --pitch-line: rgba(255, 255, 255, 0.28);
 
-  --ink-primary: #f1f5f9;
-  --ink-secondary: #c0ccd6;
-  --ink-muted: #93a3b1; /* >= 5.2:1 on #18212a & #12181f */
-  --ink-subtle: #8b9ba9;
+  --pitch-card-bg: rgba(255, 255, 255, 0.94);
+  --pitch-card-ink: #1d1d1f;
+  --pitch-card-sub: #6e6e73;
+  --pitch-card-border: rgba(255, 255, 255, 0.85);
+  --pitch-card-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
 
-  --accent-emerald: #22c55e;
-  --accent-emerald-hover: #16a34a;
-  --accent-emerald-ink: #041d0f;
-  --accent-emerald-dim: rgba(34, 197, 94, 0.14);
+  --border-subtle: rgba(60, 60, 67, 0.12);
+  --border-strong: rgba(60, 60, 67, 0.22);
 
-  --status-verified: #34d399;
-  --status-verified-bg: rgba(16, 185, 129, 0.12);
-  --status-warn: #fbbf24;
-  --status-warn-bg: rgba(245, 158, 11, 0.12);
-  --status-alert: #f87171;
-  --status-alert-bg: rgba(239, 68, 68, 0.13);
-  --status-alert-border: #ef4444;
-  --status-info: #60a5fa;
+  --seg-bg: rgba(118, 118, 128, 0.12);
+  --seg-thumb: #ffffff;
+  --seg-shadow: 0 2px 6px rgba(0, 0, 0, 0.08), 0 0.5px 1px rgba(0, 0, 0, 0.06);
 
-  --grade-gold: #eab308;
-  --grade-gold-ink: #0b0f13;
-  --grade-silver: #94a3b8;
-  --grade-silver-ink: #0b0f13;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 2px 8px rgba(0, 0, 0, 0.03);
+  --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-glass: 0 16px 40px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.78);
 
-  /* 타이포그래피 */
-  --font-display: 'Barlow Condensed', 'Pretendard Variable', 'Noto Sans KR', system-ui, sans-serif;
-  --font-sans: 'Pretendard Variable', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --ink-primary: #1d1d1f;
+  --ink-secondary: #515154;
+  --ink-muted: #6e6e73;
+  --ink-subtle: #6e6e73;
 
-  --radius-sm: 3px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
+  /* Apple System Green (Primary Accent) */
+  --accent-emerald: #248a3d;
+  --accent-emerald-bright: #34c759;
+  --accent-emerald-hover: #1d7533;
+  --accent-emerald-ink: #ffffff;
+  --accent-emerald-dim: rgba(52, 199, 89, 0.14);
+  --accent-emerald-ring: rgba(52, 199, 89, 0.34);
 
-  --step--2: 0.6875rem;
+  /* Semantic Status Colors */
+  --status-verified: #248a3d;
+  --status-verified-bg: rgba(52, 199, 89, 0.13);
+  --status-crawl: #0071e3;
+  --status-crawl-bright: #32ade6;
+  --status-crawl-bg: rgba(0, 113, 227, 0.1);
+  --status-crawl-ring: rgba(0, 113, 227, 0.28);
+  --status-warn: #b25000;
+  --status-warn-bright: #ff9500;
+  --status-warn-bg: rgba(255, 149, 0, 0.13);
+  --status-alert: #d70015;
+  --status-alert-bright: #ff3b30;
+  --status-alert-bg: rgba(255, 59, 48, 0.11);
+  --status-alert-border: rgba(215, 0, 21, 0.35);
+  --status-info: #0071e3;
+  --status-info-bg: rgba(0, 113, 227, 0.1);
+
+  --grade-gold: #fff3c4;
+  --grade-gold-ink: #8a5a00;
+  --grade-silver: #e5e7eb;
+  --grade-silver-ink: #334155;
+
+  /* 타이포그래피 (Apple SF 우선 + Pretendard/Noto Sans KR) */
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Barlow Condensed', 'Pretendard Variable', 'Noto Sans KR', system-ui, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Pretendard Variable', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+
+  /* Apple Concentric Geometry Radii */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 22px;
+  --radius-pill: 999px;
+
+  --step--2: 0.75rem;
   --step--1: 0.8125rem;
   --step-0: 0.9375rem;
   --step-1: 1.0625rem;
@@ -125,7 +161,137 @@
   font-feature-settings: 'tnum' 1;
   -webkit-font-smoothing: antialiased;
   accent-color: var(--accent-emerald);
+  color-scheme: light dark;
+}
+
+/* Dark Mode (수동 선택 또는 OS 다크 추종) */
+:root[data-theme='dark'] {
+  --bg-canvas: #000000;
+  --bg-shell: #1c1c1e;
+  --bg-elevated: #2c2c2e;
+  --bg-hover: #3a3a3c;
+  --bg-glass: rgba(28, 28, 30, 0.78);
+  --bg-glass-strong: rgba(34, 34, 36, 0.9);
+  --bg-pitch: #0f3020;
+  --bg-pitch-center: #16442d;
+  --bg-pitch-edge: #0a2216;
+  --pitch-line: rgba(190, 240, 212, 0.24);
+
+  --pitch-card-bg: rgba(28, 28, 30, 0.92);
+  --pitch-card-ink: #f5f5f7;
+  --pitch-card-sub: #aeaeb2;
+  --pitch-card-border: rgba(255, 255, 255, 0.16);
+  --pitch-card-shadow: 0 6px 18px rgba(0, 0, 0, 0.52);
+
+  --border-subtle: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.22);
+
+  --seg-bg: rgba(118, 118, 128, 0.26);
+  --seg-thumb: #3a3a3c;
+  --seg-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.48);
+  --shadow-glass: 0 18px 44px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+  --ink-primary: #f5f5f7;
+  --ink-secondary: #c7c7cc;
+  --ink-muted: #98989d;
+  --ink-subtle: #98989d;
+
+  --accent-emerald: #30d158;
+  --accent-emerald-bright: #30d158;
+  --accent-emerald-hover: #3ae064;
+  --accent-emerald-ink: #041e0b;
+  --accent-emerald-dim: rgba(48, 209, 88, 0.17);
+  --accent-emerald-ring: rgba(48, 209, 88, 0.38);
+
+  --status-verified: #30d158;
+  --status-verified-bg: rgba(48, 209, 88, 0.16);
+  --status-crawl: #64d2ff;
+  --status-crawl-bright: #64d2ff;
+  --status-crawl-bg: rgba(100, 210, 255, 0.15);
+  --status-crawl-ring: rgba(100, 210, 255, 0.34);
+  --status-warn: #ff9f0a;
+  --status-warn-bright: #ff9f0a;
+  --status-warn-bg: rgba(255, 159, 10, 0.16);
+  --status-alert: #ff453a;
+  --status-alert-bright: #ff453a;
+  --status-alert-bg: rgba(255, 69, 58, 0.16);
+  --status-alert-border: rgba(255, 69, 58, 0.42);
+  --status-info: #0a84ff;
+  --status-info-bg: rgba(10, 132, 255, 0.16);
+
+  --grade-gold: rgba(255, 214, 10, 0.2);
+  --grade-gold-ink: #ffd60a;
+  --grade-silver: rgba(226, 232, 240, 0.18);
+  --grade-silver-ink: #e2e8f0;
   color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg-canvas: #000000;
+    --bg-shell: #1c1c1e;
+    --bg-elevated: #2c2c2e;
+    --bg-hover: #3a3a3c;
+    --bg-glass: rgba(28, 28, 30, 0.78);
+    --bg-glass-strong: rgba(34, 34, 36, 0.9);
+    --bg-pitch: #0f3020;
+    --bg-pitch-center: #16442d;
+    --bg-pitch-edge: #0a2216;
+    --pitch-line: rgba(190, 240, 212, 0.24);
+
+    --pitch-card-bg: rgba(28, 28, 30, 0.92);
+    --pitch-card-ink: #f5f5f7;
+    --pitch-card-sub: #aeaeb2;
+    --pitch-card-border: rgba(255, 255, 255, 0.16);
+    --pitch-card-shadow: 0 6px 18px rgba(0, 0, 0, 0.52);
+
+    --border-subtle: rgba(255, 255, 255, 0.12);
+    --border-strong: rgba(255, 255, 255, 0.22);
+
+    --seg-bg: rgba(118, 118, 128, 0.26);
+    --seg-thumb: #3a3a3c;
+    --seg-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.48);
+    --shadow-glass: 0 18px 44px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+    --ink-primary: #f5f5f7;
+    --ink-secondary: #c7c7cc;
+    --ink-muted: #98989d;
+    --ink-subtle: #98989d;
+
+    --accent-emerald: #30d158;
+    --accent-emerald-bright: #30d158;
+    --accent-emerald-hover: #3ae064;
+    --accent-emerald-ink: #041e0b;
+    --accent-emerald-dim: rgba(48, 209, 88, 0.17);
+    --accent-emerald-ring: rgba(48, 209, 88, 0.38);
+
+    --status-verified: #30d158;
+    --status-verified-bg: rgba(48, 209, 88, 0.16);
+    --status-crawl: #64d2ff;
+    --status-crawl-bright: #64d2ff;
+    --status-crawl-bg: rgba(100, 210, 255, 0.15);
+    --status-crawl-ring: rgba(100, 210, 255, 0.34);
+    --status-warn: #ff9f0a;
+    --status-warn-bright: #ff9f0a;
+    --status-warn-bg: rgba(255, 159, 10, 0.16);
+    --status-alert: #ff453a;
+    --status-alert-bright: #ff453a;
+    --status-alert-bg: rgba(255, 69, 58, 0.16);
+    --status-alert-border: rgba(255, 69, 58, 0.42);
+    --status-info: #0a84ff;
+    --status-info-bg: rgba(10, 132, 255, 0.16);
+
+    --grade-gold: rgba(255, 214, 10, 0.2);
+    --grade-gold-ink: #ffd60a;
+    --grade-silver: rgba(226, 232, 240, 0.18);
+    --grade-silver-ink: #e2e8f0;
+  }
 }
 
 *,
@@ -151,6 +317,7 @@ body {
   min-height: 100vh;
   word-break: keep-all;
   overflow-wrap: break-word;
+  transition: background-color 180ms ease, color 180ms ease;
 }
 
 h1,
@@ -183,15 +350,14 @@ textarea {
 .display-num {
   font-family: var(--font-display);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.02em;
 }
 
 .data-label {
   font-family: var(--font-sans);
   font-size: var(--step--2);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--ink-muted);
 }
 
@@ -199,12 +365,12 @@ textarea {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0.0625rem 0.3125rem;
-  border-radius: var(--radius-sm);
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 6px;
   font-family: var(--font-mono);
   font-size: 0.6875rem;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.3;
   color: var(--grade-gold-ink);
   background: var(--grade-gold);
   font-variant-numeric: tabular-nums;
@@ -213,6 +379,78 @@ textarea {
 .grade-tag[data-tier='platinum'] {
   background: var(--grade-silver);
   color: var(--grade-silver-ink);
+}
+
+/* 공용 진행 트랙 (Apple Linear Progress — 확정 / 미확정) */
+.apple-progress-track {
+  position: relative;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--seg-bg);
+  overflow: hidden;
+}
+
+.apple-progress-determinate {
+  position: relative;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--status-crawl), var(--accent-emerald-bright));
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+
+.apple-progress-determinate::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.45) 50%, transparent 100%);
+  animation: apple-sheen 1.6s ease-in-out infinite;
+}
+
+.apple-progress-indeterminate {
+  position: absolute;
+  inset-block: 0;
+  width: 38%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, transparent 0%, var(--accent-emerald-bright) 30%, var(--accent-emerald) 70%, transparent 100%);
+  animation: apple-glide 1.55s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+@keyframes apple-sheen {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(200%); }
+}
+
+@keyframes apple-glide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(310%); }
+}
+
+/* 활성 맥동 점 */
+.live-pulse-dot {
+  position: relative;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.live-pulse-dot::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+  opacity: 0.35;
+  animation: apple-pulse 1.8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+
+@keyframes apple-pulse {
+  0% { transform: scale(0.75); opacity: 0.5; }
+  70% { transform: scale(1.9); opacity: 0; }
+  100% { transform: scale(1.9); opacity: 0; }
 }
 
 :focus-visible {

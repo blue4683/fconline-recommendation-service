@@ -44,6 +44,19 @@
 
 ## 진행·변경·질문 기록
 
+### WEB-REDESIGN-001 — Apple HIG 기반 웹 리디자인 및 크롤링·추천 대기 경험 개선 (2027-01-02)
+
+- 날짜/담당/ID: 2027-01-02 / 웹 / WEB-REDESIGN-001. 상태: 구현(PR 웹 CI 검증 대상, 통합 담당 검토·병합 대기).
+- 읽은 기준: `origin/develop` `1d0a59868d7a7fe13e46087bd22cd44d14102834`(PR #290·#291) 기반으로 구현 후 `38cac9d`(PR #292, `WEB-TRAIT-001` 8강 특성 가정·상세 미확인 안내·`자료 확인` 단계명)을 병합해 양쪽 변경을 보존했다. `AGENTS.md`, `frontend/AGENTS.md`, `docs/web-agent-blueprint.md`, 이 공용 기록을 확인했다. 새 작업 디렉터리 `C:\fconline-worktrees\web-redesign`, 작업 브랜치 `feat/web-redesign`. 기존 `C:\fconline-worktrees` 디렉터리와 메인 체크아웃은 건드리지 않았다.
+- 사용자 확인 방향(시안 검토 후 확정): Apple Design / HIG(머티리얼·Liquid Glass·동심원 곡률·시스템 색상·진행 과정 표시기) 적용, OS 설정(`prefers-color-scheme`) 자동 추종 + 상단 수동 테마 전환(`자동`/`라이트`/`다크`), Apple System Green 주 강조색, 추천·크롤링 대기 중 작업 진행 명확화.
+- 변경(`frontend/`와 이 항목만):
+  1. `index.html`, `src/styles/base.css`, `src/utils/theme.ts`: Apple HIG 적응형 라이트/다크 토큰과 Apple System Green 주 강조색, Liquid Glass 플로팅 바/시트, `useTheme()` OS 자동 추종 + `localStorage` 수동 전환.
+  2. `src/utils/progress.ts`, `src/components/ActivitySpinner.vue`, `src/components/ProgressSteps.vue`, `src/components/WaitingStage.vue`: 서버가 실제로 보낸 `collect` 단계의 `done/expected` 문구에서만 확정 진행률(`role="progressbar"`·원형 링·광택 진행 바)을 계산하고, `agent`/`render` 및 비율 미상 구간에는 가짜 `%` 없이 Apple 12-틱 Activity Indicator·미확정 슬라이딩 트랙·실시간 경과 타이머·빈 포지션 와이어프레임 피치 위 Liquid Glass 시트를 표시한다.
+  3. `src/App.vue`, `src/components/{StatusStrip,RequestComposer,ObjectivePicker,ServerStatus,AdjustmentPanel,FormationPitch,ResultView,SquadTable,StretchPanel,TieCompare}.vue`: Apple Segmented Control·그룹드 카드·인스펙터·적응형 글래스 선수 카드로 일괄 리디자인하고 버튼·상태 바·예산 확장·카드 상세·선수 검색 대기 상태에도 활동 표시기를 통일했다.
+  4. `tests/redesign-ui.test.ts`: `parseCollectRatio` 정직성 경계, 크롤링/탐색 대기 시각화, 테마 자동 추종·수동 전환 테스트 추가.
+- 호환성·경계: `web-agent.v1`/`v2`·`agent-objectives.v1`·`agent-health`·카드·팀컬러·수집 진행(`collect`·`data_notice`·오류 코드) 계약과 v1 화면 동작, BigInt/문자열 수치 경계, 기존 `data-testid`를 모두 유지한다. `frontend/AGENTS.md`·`FRS/`·기존 `tests/`·CI·공통 설정 변경 없음.
+- 확인 범위: 로컬 Node가 `v16.20.1`이어서 웹 타입검사·Vitest·빌드는 로컬에서 실행하지 못했고 PR의 원격 웹 CI(`frontend.yml`, Node 22.23.3/npm 10.9.9) 결과로 검증한다. 루트 Python 3.11.18 `pytest` 3,300개 통과·`ruff check`·`ruff format --check` 통과를 로컬에서 확인했다. 가상 자료만 사용했고 실제 서버·브라우저 E2E는 미실행이다.
+
 ### WEB-DBF-001 — 가격 확인 진행과 알림 (2027-01-02)
 
 - [DB 우선 추천 작업 지시서](db-first-recommendation.md) PR 5. 읽은 기준 develop 187dd7f. 상태: 구현(서버 연결 PR 6 전).

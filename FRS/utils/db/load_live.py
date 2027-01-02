@@ -21,6 +21,7 @@ from FRS.core.freshness import (
     load_season_policy,
     window,
 )
+from FRS.core.membership import compress_members
 from FRS.schema.live import (
     PRICE_LEVELS,
     CardPriceDoc,
@@ -28,7 +29,6 @@ from FRS.schema.live import (
     PlayerDoc,
     SeasonDoc,
     TeamColorDoc,
-    TeamColorMember,
 )
 from FRS.schema.models import CardPrice, CardSalary, DataStatus, PlayerCard
 from FRS.schema.scope import usable_card
@@ -271,31 +271,17 @@ def _team_colors(colors, clubs, memberships, cards, counts):
             members_observed_at=min(row.observed_at for row in rows.values()),
             members_valid_until=None if None in deadlines else min(deadlines),
         )
-        persons = defaultdict(list)
+        found = {}
         for spid, row in rows.items():
             if spid in cards:
-                persons[spid % 1_000_000].append(row)
+                found[spid] = (row.observed_at, row.version)
             else:
                 counts["members_not_in_cards"] += 1
-        for person, found in sorted(persons.items()):
-            first = min(found, key=lambda row: (row.observed_at, row.spid))
-            stamp = dict(
-                team_color_id=key,
-                observed_at=first.observed_at,
-                source_sha256=first.version,
-            )
-            members.append(
-                TeamColorMember(
-                    basis="person", ref_id=person, effect="include", **stamp
-                )
-            )
-            for spid in sorted(person_cards[person] - set(rows)):
-                counts["member_exclusions"] += 1
-                members.append(
-                    TeamColorMember(
-                        basis="card", ref_id=spid, effect="exclude", **stamp
-                    )
-                )
+        compressed = compress_members(key, found, person_cards)
+        counts["member_exclusions"] += sum(
+            row.effect == "exclude" for row in compressed
+        )
+        members += compressed
     return (
         [TeamColorDoc(**values).to_document() for values in documents.values()],
         [row.to_document() for row in members],

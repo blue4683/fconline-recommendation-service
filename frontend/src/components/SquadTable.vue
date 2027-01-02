@@ -72,6 +72,7 @@ function totalOvr(): number {
               {{ row.name }}
               <span v-if="pinnedSlots?.includes(row.slot)" class="owned-tag" data-testid="row-pinned">고정</span>
               <span v-if="isOwned(row)" class="owned-tag" data-testid="row-owned">보유</span>
+              <span v-if="'assumed_trait' in row && row.assumed_trait" class="owned-tag" data-testid="row-assumed-trait">특성 가정: {{ row.assumed_trait }}</span>
               <span class="id mono">spid {{ row.spid }}</span>
             </td>
             <td class="num">

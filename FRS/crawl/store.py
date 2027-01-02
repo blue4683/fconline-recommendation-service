@@ -124,7 +124,63 @@ class CrawlStore:
         found = self.state.find_one({"_id": STATE_ID}) or {}
         return found.get("days", {}).get(kst_day(at), 0)
 
+    # 백그라운드 수집의 근거
+
+    def note_requested(self, team_color_ids, at):
+        """추천을 요청받은 팀. 남은 상세를 이 팀들부터 받는다."""
+        for team_color_id in team_color_ids:
+            self.state.update_one(
+                {"_id": f"requested:{team_color_id}"},
+                {
+                    "$set": {
+                        "kind": "requested",
+                        "team_color_id": team_color_id,
+                        "at": utc(at),
+                    }
+                },
+                upsert=True,
+            )
+
+    def requested(self):
+        """요청받은 팀컬러 ID. 최근 것부터다."""
+        found = sorted(
+            self.state.find({"kind": "requested"}),
+            key=lambda row: row["at"],
+            reverse=True,
+        )
+        return tuple(row["team_color_id"] for row in found)
+
+    def note_priced(self, team_color_id, at):
+        self.state.update_one(
+            {"_id": f"priced:{kst_day(at)}"},
+            {"$push": {"teams": team_color_id}},
+            upsert=True,
+        )
+
+    def priced_today(self, at):
+        """오늘(KST) 가격을 받은 팀 수."""
+        found = self.state.find_one({"_id": f"priced:{kst_day(at)}"})
+        return 0 if found is None else len(set(found["teams"]))
+
     # 작업 대기열
+
+    def waiting(self, priority=None):
+        """대기 중인 작업이 있는가."""
+        selector = {"state": QUEUED}
+        if priority is not None:
+            selector["priority"] = priority
+        return self.jobs.find_one(selector) is not None
+
+    def pause(self, key, pending):
+        """남은 일을 적고 대기열로 돌려놓는다."""
+        self.jobs.update_one(
+            {"_id": key},
+            {"$set": {"state": QUEUED, "lease_until": None, "pending": pending}},
+        )
+
+    def forget_background(self, key):
+        """성공한 백그라운드 작업은 지운다. 요청 이력은 `crawl_log`에 남는다."""
+        self.jobs.delete_one({"_id": key, "state": DONE, "priority": BACKGROUND})
 
     def job(self, key):
         return self.jobs.find_one({"_id": key})

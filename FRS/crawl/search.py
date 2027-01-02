@@ -182,6 +182,35 @@ class TeamSearch:
             raise JobFailed("truncated", "잘린 칸이 있습니다.")
         return [describe_cell(cell) for cell, _ in leaves] if full else None
 
+    def price_cells(self, pending, should_yield):
+        """시즌 칸을 하나씩 받아 가격을 쓴다. 양보하면 남은 칸을 돌려준다.
+
+        능력치는 다시 받지 않는다. 목록 값이 달라진 카드는 만료시켜 팀 검색이 받게 한다.
+        """
+        queue = list(pending)
+        self.expected = len(queue)
+        while queue:
+            if should_yield():
+                return queue
+            item = queue[0]
+            target = SearchTarget("season", (), tuple(item["seasons"]))
+            cell = restore_cell(target, item)
+            listed, entry = self._rows(target, cell)
+            self._write_prices(listed, entry)
+            self._needing_stats({row.spid: row for row in listed})
+            queue.pop(0)
+            if len(listed) == LIST_CAP:
+                try:
+                    children = split_cell(cell, split_ovr=True, split_detail=True)
+                except CannotSplit:
+                    continue
+                queue[0:0] = [
+                    dict(describe_cell(child), seasons=item["seasons"])
+                    for child in children
+                ]
+                self.expected += len(children)
+        return []
+
     # 요청
 
     def _rows(self, target, cell, skills=None):

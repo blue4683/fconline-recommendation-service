@@ -103,6 +103,8 @@ class LiveRuntime:
                 team = self.source.club(name)
             except LiveMaterialError:
                 continue
+            if self.crawler is not None:
+                self.crawler.store.note_requested((team.id,), at)
             found += self.source.needs(team.id, at, price_margin=PRICE_MARGIN)
         return tuple(found)
 

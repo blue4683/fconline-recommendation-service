@@ -678,9 +678,14 @@ function versionText(v: Record<string, string>): string {
       </p>
 
       <p v-if="diagnosis" class="diagnosis" data-testid="diagnosis">{{ diagnosis }}</p>
-      <p v-if="v2?.data_notice && !expired" class="data-notice" data-testid="data-notice">
-        가격을 확인하지 못한 카드 {{ v2.data_notice.unpriced_cards }}장을 빼고 추천했습니다.
-      </p>
+      <div v-if="v2?.data_notice && !expired" class="data-notice-list" data-testid="data-notice">
+        <p v-if="v2.data_notice.unpriced_cards" class="data-notice">
+          가격을 확인하지 못한 카드 {{ v2.data_notice.unpriced_cards }}장을 빼고 추천했습니다.
+        </p>
+        <p v-if="v2.data_notice.unchecked_cards" class="data-notice">
+          상세를 확인하지 못한 카드 {{ v2.data_notice.unchecked_cards }}장을 빼고 추천했습니다.
+        </p>
+      </div>
 
       <TieCompare
         v-if="lowest && v2?.squad"
@@ -801,6 +806,10 @@ function versionText(v: Record<string, string>): string {
                 <dd class="mono">
                   {{ koreanUnits(selectedPlayer.price) }} BP ({{ groupDigits(selectedPlayer.price) }})<template v-if="'owned' in selectedPlayer && selectedPlayer.owned"> · 보유</template>
                 </dd>
+              </div>
+              <div v-if="'assumed_trait' in selectedPlayer && selectedPlayer.assumed_trait">
+                <dt>특성 가정</dt>
+                <dd data-testid="drawer-assumed-trait">8강에서 {{ selectedPlayer.assumed_trait }}을(를) 고른 것으로 계산</dd>
               </div>
               <div>
                 <dt>배치 · 클럽</dt>
@@ -1057,6 +1066,11 @@ function versionText(v: Record<string, string>): string {
   border-radius: var(--radius-md);
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
+}
+
+.data-notice-list {
+  display: grid;
+  gap: 0.5rem;
 }
 
 .data-notice {

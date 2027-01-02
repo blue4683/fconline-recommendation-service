@@ -28,7 +28,7 @@ describe('가격 확인 진행', () => {
     const items = w.findAll('.steps li');
     expect(items).toHaveLength(2);
     expect(items[1]!.text()).toContain('가격 확인 중 12/28');
-    expect(w.get('[data-stage=collect]').text()).toBe('가격 확인');
+    expect(w.get('[data-stage=collect]').text()).toBe('자료 확인');
     expect(w.get('[data-testid=search-timer]').text()).toContain('몇 분');
     w.unmount();
   });

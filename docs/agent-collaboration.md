@@ -47,7 +47,7 @@
 ### WEB-REDESIGN-001 — Apple HIG 기반 웹 리디자인 및 크롤링·추천 대기 경험 개선 (2027-01-02)
 
 - 날짜/담당/ID: 2027-01-02 / 웹 / WEB-REDESIGN-001. 상태: 구현(PR 웹 CI 검증 대상, 통합 담당 검토·병합 대기).
-- 읽은 기준: `origin/develop` `1d0a59868d7a7fe13e46087bd22cd44d14102834`(PR #290·#291 반영본), `AGENTS.md`, `frontend/AGENTS.md`, `docs/web-agent-blueprint.md`, 이 공용 기록. 새 작업 디렉터리 `C:\fconline-worktrees\web-redesign`, 작업 브랜치 `feat/web-redesign`. 기존 `C:\fconline-worktrees` 디렉터리와 메인 체크아웃은 건드리지 않았다.
+- 읽은 기준: `origin/develop` `1d0a59868d7a7fe13e46087bd22cd44d14102834`(PR #290·#291) 기반으로 구현 후 `38cac9d`(PR #292, `WEB-TRAIT-001` 8강 특성 가정·상세 미확인 안내·`자료 확인` 단계명)을 병합해 양쪽 변경을 보존했다. `AGENTS.md`, `frontend/AGENTS.md`, `docs/web-agent-blueprint.md`, 이 공용 기록을 확인했다. 새 작업 디렉터리 `C:\fconline-worktrees\web-redesign`, 작업 브랜치 `feat/web-redesign`. 기존 `C:\fconline-worktrees` 디렉터리와 메인 체크아웃은 건드리지 않았다.
 - 사용자 확인 방향(시안 검토 후 확정): Apple Design / HIG(머티리얼·Liquid Glass·동심원 곡률·시스템 색상·진행 과정 표시기) 적용, OS 설정(`prefers-color-scheme`) 자동 추종 + 상단 수동 테마 전환(`자동`/`라이트`/`다크`), Apple System Green 주 강조색, 추천·크롤링 대기 중 작업 진행 명확화.
 - 변경(`frontend/`와 이 항목만):
   1. `index.html`, `src/styles/base.css`, `src/utils/theme.ts`: Apple HIG 적응형 라이트/다크 토큰과 Apple System Green 주 강조색, Liquid Glass 플로팅 바/시트, `useTheme()` OS 자동 추종 + `localStorage` 수동 전환.
@@ -867,6 +867,15 @@
 - 웹 담당 요청: `SUPPORTED_CLUBS`와 클럽 선택 목록·입력 안내에 3개를 더한다. 반영 전에는 새 3개 클럽 결과가 계약 검사에서 거부된다. 기존 11개 클럽 응답은 영향 없다.
 - 새 3개는 `squad.team_color`가 없다(기존 미지원 안내를 그대로 쓴다).
 - ICONTM_B 카드는 추천·`/cards/search`·`/cards/{spid}`에 나오지 않는다(`card_not_found`). 응답 형식은 같다.
+
+## WEB-TRAIT-001 — 8강 특성 가정과 상세 미확인 안내 (2027-01-02)
+
+- 기준: develop `1d0a598`, [작업 지시서](db-first-recommendation.md) PR 10. 범위는 `frontend/`와 이 기록이다. 서버 PR 10보다 먼저 병합한다.
+- `stat_score` 점수 상한을 선수 21,050·합계 231,550(100배 정수)으로 올렸다. 능력치 200 + 약발 3 + 신체 3 + 특성 4.5다.
+- 8강 이상 행의 선택 필드 `assumed_trait`(8강에서 고른 것으로 계산한 특성 이름)를 표와 선수 상세에 보인다. 다른 방식의 결과와 8강 미만 행에 있으면 거부한다.
+- `data_notice`는 `unpriced_cards`·`unchecked_cards` 가운데 하나 이상이다. `unchecked_cards`는 상세를 확인하지 못해 뺀 카드 수이며 `stat_score` 결과에만 있다.
+- 수집 진행 단계의 이름을 "가격 확인"에서 "자료 확인"으로 바꿨다. 상세를 받을 때도 같은 단계를 쓴다.
+- 검증: 웹 CI. 로컬 Node가 16이라 로컬에서는 실행하지 않았다.
 
 ## 인계/병합 체크
 

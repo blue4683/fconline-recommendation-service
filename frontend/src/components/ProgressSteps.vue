@@ -18,7 +18,7 @@ const props = withDefaults(
   },
 );
 
-const STAGE_LABELS: Record<string, string> = { agent: '조건·구성', collect: '가격 확인', render: '결과 확인' };
+const STAGE_LABELS: Record<string, string> = { agent: '조건·구성', collect: '자료 확인', render: '결과 확인' };
 
 /** 같은 단계가 이어서 오면(가격 확인 중 12/28) 마지막 것만 보인다. */
 const shown = computed(() => collapseSteps(props.steps));
@@ -81,15 +81,15 @@ function formatElapsed(seconds: number): string {
       </div>
 
       <span v-if="running" class="timer mono" data-testid="search-timer">
-        경과 {{ formatElapsed(elapsedSeconds) }} / {{ collecting ? '가격 확인에 몇 분이 걸릴 수 있습니다' : '탐색 최대 90초' }}
+        경과 {{ formatElapsed(elapsedSeconds) }} / {{ collecting ? '자료 확인에 몇 분이 걸릴 수 있습니다' : '탐색 최대 90초' }}
       </span>
       <span v-else class="done-label mono">단계 완료</span>
     </div>
 
-    <!-- 확정 진행률: 서버가 보낸 가격 확인 비율(done/expected)이 있을 때만 role=progressbar를 노출한다. -->
+    <!-- 확정 진행률: 서버가 보낸 자료 확인 비율(done/expected)이 있을 때만 role=progressbar를 노출한다. -->
     <div v-if="running && collectRatio !== null" class="bar-wrap">
       <div class="bar-meta">
-        <span class="bar-caption">실시간 가격 확인 진행</span>
+        <span class="bar-caption">실시간 자료 확인 진행</span>
         <span class="bar-ratio mono" data-testid="collect-ratio">
           {{ collectRatio.done }} / {{ collectRatio.expected }} ({{ collectRatio.percent }}%)
         </span>
@@ -97,7 +97,7 @@ function formatElapsed(seconds: number): string {
       <div
         class="apple-progress-track"
         role="progressbar"
-        aria-label="가격 확인 진행률"
+        aria-label="자료 확인 진행률"
         :aria-valuenow="collectRatio.done"
         aria-valuemin="0"
         :aria-valuemax="collectRatio.expected"
@@ -112,7 +112,6 @@ function formatElapsed(seconds: number): string {
     <div v-else-if="running" class="apple-progress-track" aria-hidden="true" data-testid="indeterminate-track">
       <div class="apple-progress-indeterminate" />
     </div>
-
     <p v-if="!started && running" class="waiting">
       서버 응답을 기다리고 있습니다. 최적 스쿼드 탐색은 최대 90초까지 걸릴 수 있습니다.
     </p>

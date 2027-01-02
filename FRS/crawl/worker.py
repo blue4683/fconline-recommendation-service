@@ -32,18 +32,24 @@ class Crawler:
         pacer=None,
         season_policy=None,
         max_requests=None,
+        run_id=None,
         allow_manual=False,
     ):
-        """`allow_manual`은 승인받은 일회성 실행에만 쓴다. `max_requests`로 상한을 둔다."""
+        """`allow_manual`은 승인받은 일회성 실행에만 쓴다.
+
+        `max_requests`가 상한이고, `run_id`를 주면 같은 실행을 다시 띄워도 이어서 센다.
+        """
         if allow_manual and max_requests is None:
             raise ValueError("일회성 실행에는 요청 상한이 필요합니다.")
+        self.run_id = run_id
+        self.max_requests = max_requests
         self.database = database
         self.settings = settings
         self.clock = clock
         self.season_policy = season_policy or load_season_policy()
         self.store = states.CrawlStore(database)
         self.allow_manual = allow_manual
-        self.remaining = max_requests
+        self._sent = 0
         self._sender = Sender(
             self.store,
             raw_root=settings.raw_root,
@@ -97,8 +103,8 @@ class Crawler:
             with self._changed:
                 self._changed.wait(0.5)
 
-    def run_next(self):
-        """작업 하나를 실행한다. 실행했으면 True."""
+    def run_next(self, keys=None):
+        """작업 하나를 실행한다. 실행했으면 True. `keys`를 주면 그 작업만 고른다."""
         if self.blocked_reason() is not None:
             return False
         left = self.settings.daily_limit - self.store.used(self.clock())
@@ -106,6 +112,7 @@ class Crawler:
             self.clock(),
             LEASE,
             background=left >= self.settings.background_reserve,
+            keys=keys,
         )
         if job is None:
             return False
@@ -135,11 +142,18 @@ class Crawler:
             self._changed.notify_all()
         return True
 
-    def _send(self, url, form, resource, **options):
-        if self.remaining is not None:
-            if self.remaining <= 0:
-                raise BudgetExhausted("이 실행의 요청 상한에 도달했습니다.")
-            self.remaining -= 1
+    def _take(self):
+        if self.max_requests is None:
+            return True
+        if self.run_id is not None:
+            return self.store.take_run(self.run_id, self.max_requests)
+        self._sent += 1
+        return self._sent <= self.max_requests
+
+    def send(self, url, form, resource, **options):
+        """실행 상한, 하루 상한, 중단 상태를 확인하고 보낸다."""
+        if not self._take():
+            raise BudgetExhausted("이 실행의 요청 상한에 도달했습니다.")
         return self._sender(url, form, resource, **options)
 
     def _run(self, job):
@@ -149,7 +163,7 @@ class Crawler:
             self.store.progress(key, 0, 1, at=self.clock(), lease=LEASE)
             fetch_detail(
                 self.database,
-                self._send,
+                self.send,
                 int(target),
                 season_policy=self.season_policy,
                 now=self.clock(),
@@ -163,7 +177,7 @@ class Crawler:
             raise JobFailed("unknown_team_color", target)
         search = TeamSearch(
             self.database,
-            self._send,
+            self.send,
             template=json.loads(
                 self.settings.template_path.read_text(encoding="utf-8")
             ),

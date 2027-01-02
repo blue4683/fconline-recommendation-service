@@ -184,6 +184,35 @@ class NationSpec:
 
 
 @dataclass(frozen=True)
+class TeamColorSpec:
+    """팀컬러 ID로 명단을 거른다. 클럽 항목이 없는 소속과 특성 팀컬러에 쓴다."""
+
+    name: str
+    team_color_id: int
+    category: str
+
+    def __post_init__(self):
+        if (
+            not isinstance(self.name, str)
+            or not self.name.strip()
+            or type(self.team_color_id) is not int
+            or self.team_color_id <= 0
+            or self.category not in ("affiliation", "feature")
+        ):
+            raise ValueError("팀컬러 이름, ID, 종류는 확인한 값으로 명시해야 합니다.")
+
+    kind = "team_color"
+
+    def form_ids(self):
+        return dict(
+            n4LeagueId="0",
+            n4TeamId="0",
+            teamcolorid=str(self.team_color_id),
+            strTeamColorCategory=self.category,
+        )
+
+
+@dataclass(frozen=True)
 class SeasonSpec:
     """시즌 필터 대상. `extra_ids`는 여러 시즌을 한 번에 검색할 때만 쓴다."""
 
@@ -1679,6 +1708,7 @@ def live_fetch(session, *, pacer=None):
     pacer = pacer or SendStartPacer()
 
     def send(url, form, resource):
+        # 폼이 없으면 GET이다(팀컬러 목록).
         stamp = None
 
         def transport(method, target, **options):
@@ -1691,7 +1721,7 @@ def live_fetch(session, *, pacer=None):
             result = fetch_url(
                 (url, None, None),
                 policy=RequestPolicy(max_retries=0),
-                method="POST",
+                method="GET" if form is None else "POST",
                 data=form,
                 transport=transport,
                 wait_before_attempt=pacer.wait,

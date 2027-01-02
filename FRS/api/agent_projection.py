@@ -74,6 +74,45 @@ ERROR_MESSAGES = {
     "internal_error": "처리 중 오류가 발생해 추천을 반환하지 않습니다.",
     "request_deadline": "응답 기한을 초과해 추천을 반환하지 않습니다.",
 }
+# 수집 오류. v1 투영 사양(응답의 버전 값)에 넣지 않는다.
+COLLECTION_MESSAGES = {
+    "price_unavailable": "지금 가격을 확인할 수 없어 추천을 만들지 못했습니다.",
+    "crawl_limit_reached": (
+        "오늘 확인할 수 있는 횟수를 모두 썼습니다. 내일 다시 요청해 주세요."
+    ),
+    "crawl_timeout": (
+        "가격을 확인하는 데 시간이 걸리고 있습니다. 잠시 뒤 다시 요청해 주세요."
+    ),
+}
+_LAST_CHECKED = " 마지막 가격 확인은 {}입니다."
+_CHECKED_PATTERN = (
+    re.escape(COLLECTION_MESSAGES["price_unavailable"] + " 마지막 가격 확인은 ")
+    + r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}\(KST\)"
+    + re.escape("입니다.")
+)
+
+
+def _safe_error(body):
+    if set(body) != {"code", "message"}:
+        return False
+    code, message = body["code"], body["message"]
+    if code in ERROR_MESSAGES:
+        return message == ERROR_MESSAGES[code]
+    if message == COLLECTION_MESSAGES.get(code):
+        return True
+    return (
+        code == "price_unavailable"
+        and re.fullmatch(_CHECKED_PATTERN, message) is not None
+    )
+
+
+def collection_outcome(code, last_checked=None):
+    message = COLLECTION_MESSAGES[code]
+    if last_checked is not None and code == "price_unavailable":
+        message += _LAST_CHECKED.format(last_checked)
+    return WebOutcome("error", canonical(dict(code=code, message=message)))
+
+
 CLARIFY = "필수 조건과 안내된 사유를 확인하고 완전한 요청을 다시 입력해 주세요."
 EXPIRED = "자료가 만료되어 추천을 반환하지 않습니다."
 DATA_MODES = ("synthetic", "observed")
@@ -230,11 +269,7 @@ class WebOutcome:
             raise TypeError("불변 웹 payload bytes가 필요합니다.")
         body = json.loads(self._payload)
         if self.kind == "error":
-            if (
-                set(body) != {"code", "message"}
-                or body["code"] not in ERROR_MESSAGES
-                or body["message"] != ERROR_MESSAGES[body["code"]]
-            ):
+            if not _safe_error(body):
                 raise ValueError("안전한 기술 오류가 필요합니다.")
             return canonical(body)
         if self.kind != "final":
@@ -300,6 +335,7 @@ def project_result(
     adjustments=None,
     names=None,
     budget_stretch=None,
+    unpriced_cards=0,
 ):
     """복구/모델 호출 없이 원문-준비-도메인 결과의 결합을 검사한다.
 
@@ -333,6 +369,7 @@ def project_result(
             adjustments=adjustments,
             names=names,
             budget_stretch=budget_stretch,
+            unpriced_cards=unpriced_cards,
         )
     except (ValueError, TypeError, KeyError, ValidationError):
         return error_outcome()
@@ -438,6 +475,7 @@ def _project(
     adjustments,
     names,
     budget_stretch,
+    unpriced_cards,
 ):
     if (
         type(result) is not CandidateRunResult
@@ -679,6 +717,9 @@ def _project(
         )
     }
     body["versions"] = versions
+    # 일부 카드를 뺀 추천에만 알린다. v1 응답에는 싣지 않는다.
+    if unpriced_cards and contract == WEB_CONTRACT_V2 and body["squad"] is not None:
+        body["data_notice"] = dict(unpriced_cards=unpriced_cards)
     if body["supported"] is None:
         body["supported"] = SupportedConditions(
             clubs=supported_clubs(fixed_salary_cap),

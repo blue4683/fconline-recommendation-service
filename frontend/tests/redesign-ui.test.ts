@@ -161,3 +161,29 @@ describe('화면 테마 자동 추종과 수동 전환', () => {
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
   });
 });
+
+describe('선수 정보 확인', () => {
+  const rounds = [
+    { stage: 'collect', message: '가격 확인 중 28/28' },
+    { stage: 'agent', message: '조건을 읽었습니다' },
+    { stage: 'collect', message: '선수 정보 확인 중 11/11' },
+    { stage: 'agent', message: '조건을 읽었습니다' },
+    { stage: 'collect', message: '선수 정보 확인 중 2/4' },
+  ];
+
+  it('확인과 계산이 번갈아 와도 단계마다 한 번만 보인다', () => {
+    const w = mount(ProgressSteps, { props: { started: true, running: true, steps: rounds } });
+    mounted.push(w);
+    const items = w.findAll('.steps li');
+    expect(items).toHaveLength(2);
+    expect(items[1]!.text()).toContain('선수 정보 확인 중 2/4');
+  });
+
+  it('받는 대상에 맞는 문구를 쓴다', () => {
+    const w = mount(WaitingStage, { props: { started: true, running: true, steps: rounds } });
+    mounted.push(w);
+    expect(w.text()).toContain('뽑힌 선수의 정보를 확인하고 있습니다');
+    expect(w.text()).toContain('실시간 선수 정보 확인 중 · 2 / 4');
+    expect(w.text()).not.toContain('가격 확인 중');
+  });
+});

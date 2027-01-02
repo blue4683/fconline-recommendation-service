@@ -22,7 +22,7 @@ import { createLiveTransport, normalizeBaseUrl } from './services/liveTransport'
 import type { Transport, TransportMode } from './services/transport';
 import { useRecommendation } from './services/useRecommendation';
 import { actionKey, addAction, toAdjustments, type AdjustAction } from './utils/adjustments';
-import { latestStep, parseCollectRatio } from './utils/progress';
+import { collectSubject, latestStep, parseCollectRatio } from './utils/progress';
 import { useTheme, type ThemePreference } from './utils/theme';
 
 const props = withDefaults(
@@ -213,7 +213,8 @@ const runningLabel = computed(() => {
   const current = latestStep(rec.progress.value);
   if (current?.stage === 'collect') {
     const ratio = parseCollectRatio(current);
-    return ratio ? `가격 확인 중 (${ratio.done}/${ratio.expected})` : '가격 확인 중';
+    const subject = collectSubject(current);
+    return ratio ? `${subject} 확인 중 (${ratio.done}/${ratio.expected})` : `${subject} 확인 중`;
   }
   if (current?.stage === 'render') return '결과 검증 중';
   return '계산 중';

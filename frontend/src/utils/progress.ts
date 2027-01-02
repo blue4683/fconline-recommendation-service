@@ -11,9 +11,17 @@ export interface DeterminateProgress {
   percent: number;
 }
 
-/** 같은 단계가 연속으로 오면(가격 확인 중 1/28 -> 12/28) 마지막 항목만 남긴다. */
+/**
+ * 단계마다 마지막 항목만 남기고, 마지막으로 온 순서로 놓는다.
+ * 선수 정보를 받을 때는 자료 확인과 계산이 여러 번 번갈아 온다.
+ */
 export function collapseSteps(steps: readonly ProgressPayload[]): ProgressPayload[] {
-  return steps.filter((step, i) => step.stage !== steps[i + 1]?.stage);
+  return steps.filter((step, i) => !steps.some((later, j) => j > i && later.stage === step.stage));
+}
+
+/** 자료 확인에서 지금 확인하는 것. 서버 문구가 선수 정보이면 뽑힌 선수의 상세를 받는 중이다. */
+export function collectSubject(step: ProgressPayload | null | undefined): '선수 정보' | '가격' {
+  return step?.stage === 'collect' && step.message.startsWith('선수 정보') ? '선수 정보' : '가격';
 }
 
 /** 현재 가장 최근에 도착한 진행 단계. */

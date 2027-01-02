@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { FORMATION_SLOTS, type ProgressPayload } from '../contracts/webAgentV1';
-import { collapseSteps, latestStep, parseCollectRatio } from '../utils/progress';
+import { collapseSteps, collectSubject, latestStep, parseCollectRatio } from '../utils/progress';
 import ActivitySpinner from './ActivitySpinner.vue';
 
 const props = withDefaults(
@@ -48,6 +48,8 @@ const active = computed(() => latestStep(collapsed.value));
 const isCollecting = computed(() => active.value?.stage === 'collect');
 const isRendering = computed(() => active.value?.stage === 'render');
 const collectRatio = computed(() => (isCollecting.value ? parseCollectRatio(active.value) : null));
+const isDetail = computed(() => collectSubject(active.value) === '선수 정보');
+const collected = computed(() => props.steps.some((step) => step.stage === 'collect'));
 
 const RING_RADIUS = 34;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -69,7 +71,9 @@ function spotStyle(slot: string, index: number) {
 }
 
 const headline = computed(() => {
-  if (isCollecting.value) return '최신 카드 시세를 확인하고 있습니다';
+  if (isCollecting.value) {
+    return isDetail.value ? '뽑힌 선수의 정보를 확인하고 있습니다' : '최신 카드 시세를 확인하고 있습니다';
+  }
   if (isRendering.value) return '최종 결과와 유효 기한을 확인하고 있습니다';
   if (!props.started) return '서버 응답을 기다리고 있습니다';
   return '최적의 11명 스쿼드를 탐색하고 있습니다';
@@ -77,9 +81,8 @@ const headline = computed(() => {
 
 const badgeText = computed(() => {
   if (isCollecting.value) {
-    return collectRatio.value
-      ? `실시간 가격 확인 중 · ${collectRatio.value.done} / ${collectRatio.value.expected}`
-      : '실시간 가격 확인 중';
+    const label = `실시간 ${collectSubject(active.value)} 확인 중`;
+    return collectRatio.value ? `${label} · ${collectRatio.value.done} / ${collectRatio.value.expected}` : label;
   }
   if (isRendering.value) return '독립 검증 · 기한 확인 중';
   if (!props.started) return '요청 전달 중';
@@ -88,6 +91,9 @@ const badgeText = computed(() => {
 
 const description = computed(() => {
   if (isCollecting.value) {
+    if (isDetail.value) {
+      return '점수 계산에 필요한 선수의 신체·특성 정보를 새로 확인합니다. 확인이 끝나면 다시 계산합니다.';
+    }
     return 'DB에 없거나 유효 기한이 지난 카드의 가격만 새로 확인합니다. 확인이 끝나면 자동으로 최적 스쿼드 탐색으로 이어집니다.';
   }
   if (isRendering.value) {
@@ -97,8 +103,14 @@ const description = computed(() => {
 });
 
 const footnote = computed(() => {
+  if (isDetail.value) {
+    return '확인과 계산을 여러 번 반복해 몇 분이 걸릴 수 있습니다. 화면을 닫아도 서버에서 진행 중인 수집·계산이 취소된다고 보장하지 않습니다.';
+  }
   if (isCollecting.value) {
     return '가격 확인에는 몇 분이 걸릴 수 있습니다. 화면을 닫아도 서버에서 진행 중인 수집·계산이 취소된다고 보장하지 않습니다.';
+  }
+  if (collected.value) {
+    return '탐색은 한 번에 최대 90초가 걸릴 수 있습니다. 선수 정보를 더 확인하면 계산을 다시 합니다.';
   }
   return '탐색은 최대 90초(전체 요청 제한 150초)가 걸릴 수 있습니다. 가격을 새로 확인해야 하면 그 시간이 더해집니다.';
 });

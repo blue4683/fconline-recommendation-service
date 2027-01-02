@@ -134,11 +134,12 @@ const changed = computed(() => {
 <style scoped>
 .tie {
   display: grid;
-  gap: 0.5rem;
-  padding: 0.75rem 1rem;
+  gap: 0.625rem;
+  padding: 0.9375rem 1.125rem;
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
   font-size: 0.8125rem;
 }
 
@@ -150,7 +151,7 @@ const changed = computed(() => {
 
 .tie-table th,
 .tie-table td {
-  padding: 0.3125rem 0.5rem;
+  padding: 0.4375rem 0.5625rem;
   border-top: 1px solid var(--border-subtle);
   text-align: left;
   vertical-align: top;
@@ -160,7 +161,7 @@ const changed = computed(() => {
 .tie-table thead th {
   border-top: 0;
   color: var(--ink-muted);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .tie-table th.tie-item {
@@ -190,16 +191,23 @@ const changed = computed(() => {
   min-height: 2.25rem;
   width: 100%;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: 10px;
   background: var(--bg-elevated);
   color: var(--ink-primary);
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.tie-table button:hover {
+  background: var(--bg-hover);
 }
 
 .tie-table button[aria-pressed='true'] {
   background: var(--accent-emerald);
+  border-color: transparent;
   color: var(--accent-emerald-ink);
+  font-weight: 700;
 }
 
 .tie-why {

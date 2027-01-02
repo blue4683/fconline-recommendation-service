@@ -25,6 +25,8 @@ from FRS.mcp.server import create_server
 from FRS.mcp.service import MCPService
 from FRS.schema.scope import FORMATION_SLOTS, PRIORITY_CLUBS
 
+pytestmark = pytest.mark.windows
+
 SOURCE = LEGACY_SOURCE.replace("급여 999", "급여 315")
 
 

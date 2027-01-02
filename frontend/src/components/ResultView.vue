@@ -26,6 +26,7 @@ import { BONUS_STAT_LABELS, TEAM_COLOR_CLUBS, type TeamColorCard } from '../cont
 import { bigIntRatioPercent, formatScore, formatTime, groupDigits, koreanUnits } from '../utils/format';
 import { OBJECTIVE_COPY, placementLabel } from '../utils/objective';
 import type { AdjustAction } from '../utils/adjustments';
+import ActivitySpinner from './ActivitySpinner.vue';
 import FormationPitch from './FormationPitch.vue';
 import SquadTable from './SquadTable.vue';
 import StretchPanel from './StretchPanel.vue';
@@ -122,6 +123,9 @@ const ERROR_TITLES: Record<string, string> = {
   field_mismatch: SELECTION_CHECK,
   incomplete_coverage: SELECTION_CHECK,
   invalid_registry: SELECTION_CHECK,
+  price_unavailable: '지금 가격을 확인할 수 없어 추천을 만들지 못했습니다',
+  crawl_limit_reached: '오늘 확인할 수 있는 횟수를 모두 썼습니다',
+  crawl_timeout: '가격을 확인하는 데 시간이 걸리고 있습니다',
 };
 
 const MULTI_NOTE: Partial<Record<FinalStatus, string>> = {
@@ -674,6 +678,14 @@ function versionText(v: Record<string, string>): string {
       </p>
 
       <p v-if="diagnosis" class="diagnosis" data-testid="diagnosis">{{ diagnosis }}</p>
+      <div v-if="v2?.data_notice && !expired" class="data-notice-list" data-testid="data-notice">
+        <p v-if="v2.data_notice.unpriced_cards" class="data-notice">
+          가격을 확인하지 못한 카드 {{ v2.data_notice.unpriced_cards }}장을 빼고 추천했습니다.
+        </p>
+        <p v-if="v2.data_notice.unchecked_cards" class="data-notice">
+          상세를 확인하지 못한 카드 {{ v2.data_notice.unchecked_cards }}장을 빼고 추천했습니다.
+        </p>
+      </div>
 
       <TieCompare
         v-if="lowest && v2?.squad"
@@ -795,6 +807,10 @@ function versionText(v: Record<string, string>): string {
                   {{ koreanUnits(selectedPlayer.price) }} BP ({{ groupDigits(selectedPlayer.price) }})<template v-if="'owned' in selectedPlayer && selectedPlayer.owned"> · 보유</template>
                 </dd>
               </div>
+              <div v-if="'assumed_trait' in selectedPlayer && selectedPlayer.assumed_trait">
+                <dt>특성 가정</dt>
+                <dd data-testid="drawer-assumed-trait">8강에서 {{ selectedPlayer.assumed_trait }}을(를) 고른 것으로 계산</dd>
+              </div>
               <div>
                 <dt>배치 · 클럽</dt>
                 <dd>{{ placementLabel(selectedPlayer.placement_type, '기본 포지션') }} · {{ final.conditions.team_color }}</dd>
@@ -820,7 +836,8 @@ function versionText(v: Record<string, string>): string {
             </dl>
 
             <div v-if="cardState.kind === 'loading'" class="card-status mono" data-testid="card-loading">
-              세부 능력치를 불러오는 중입니다…
+              <ActivitySpinner :size="14" />
+              <span>세부 능력치를 불러오는 중입니다…</span>
             </div>
             <div v-else-if="cardState.kind === 'error'" class="card-error" data-testid="card-error" role="status">
               {{ cardState.message }}
@@ -950,11 +967,17 @@ function versionText(v: Record<string, string>): string {
 
 .report-header {
   display: grid;
-  gap: 0.25rem;
-  padding: 0.75rem 1rem;
+  gap: 0.3125rem;
+  padding: 1rem 1.25rem;
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+}
+
+.result[data-tone='bad'] .report-header {
+  border-color: var(--status-alert-border);
+  background: var(--status-alert-bg);
 }
 
 .report-title-row {
@@ -966,9 +989,10 @@ function versionText(v: Record<string, string>): string {
 }
 
 .headline {
-  font-size: var(--step-1);
+  font-size: 1.125rem;
   line-height: 1.3;
   font-weight: 700;
+  letter-spacing: -0.02em;
   color: var(--tone);
   text-wrap: balance;
 }
@@ -982,24 +1006,31 @@ function versionText(v: Record<string, string>): string {
   color: var(--ink-secondary);
   max-width: 72ch;
   font-size: 0.8125rem;
+  line-height: 1.5;
 }
 
 .adjust-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4375rem;
 }
 
 .adjust-actions button {
-  min-height: 2.25rem;
-  padding: 0.25rem 0.625rem;
+  min-height: 2.125rem;
+  padding: 0.3125rem 0.625rem;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: 10px;
   background: var(--bg-elevated);
   color: var(--ink-primary);
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.adjust-actions button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 
 .adjust-actions button:disabled {
@@ -1018,20 +1049,52 @@ function versionText(v: Record<string, string>): string {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 1rem;
+  padding: 0.625rem 1rem;
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
   font-size: 0.8125rem;
   color: var(--ink-primary);
 }
 
 .diagnosis,
+.data-notice,
 .tie-line {
   font-size: 0.8125rem;
   color: var(--ink-primary);
+  padding: 0.6875rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
+}
+
+.data-notice-list {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.data-notice {
+  background: var(--status-warn-bg);
+  border-color: rgba(255, 149, 0, 0.3);
+  color: var(--status-warn);
+  font-weight: 600;
+}
+
+.diagnosis {
+  background: var(--status-alert-bg);
+  border-color: var(--status-alert-border);
+  color: var(--status-alert);
+  font-weight: 600;
 }
 
 .focus-summary {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem 1rem;
+  padding: 0.625rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
   font-size: 0.8125rem;
   color: var(--ink-primary);
 }
@@ -1053,11 +1116,10 @@ function versionText(v: Record<string, string>): string {
 }
 
 .badge {
-  border: 1px solid rgba(251, 191, 36, 0.45);
   background: var(--status-warn-bg);
   color: var(--status-warn);
-  border-radius: var(--radius-sm);
-  padding: 0 0.3125rem;
+  border-radius: 6px;
+  padding: 0.0625rem 0.375rem;
   font-size: 0.6875rem;
   font-weight: 700;
 }
@@ -1068,14 +1130,16 @@ function versionText(v: Record<string, string>): string {
   padding: 0;
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
 }
 
 .issues li {
   display: grid;
   grid-template-columns: 6.5rem 1fr;
   gap: 1rem;
-  padding: 0.625rem 1rem;
+  padding: 0.75rem 1.125rem;
   border-top: 1px solid var(--border-subtle);
   font-size: 0.8125rem;
 }
@@ -1090,10 +1154,10 @@ function versionText(v: Record<string, string>): string {
 }
 
 .supported-line {
-  padding: 0.75rem 1rem;
+  padding: 0.875rem 1.125rem;
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   display: grid;
   gap: 0.25rem;
   font-size: 0.8125rem;
@@ -1102,16 +1166,17 @@ function versionText(v: Record<string, string>): string {
 
 .squad-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 22rem;
-  gap: 1.25rem;
+  grid-template-columns: minmax(0, 1fr) 22.5rem;
+  gap: 1.125rem;
   align-items: start;
 }
 
 .inspector-panel {
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 1rem;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+  padding: 1.125rem;
   display: grid;
   gap: 1rem;
   min-width: 0;
@@ -1119,13 +1184,13 @@ function versionText(v: Record<string, string>): string {
 
 .drawer {
   display: grid;
-  gap: 0.75rem;
+  gap: 0.875rem;
 }
 
 .drawer-head {
   display: grid;
-  gap: 0.25rem;
-  padding-bottom: 0.625rem;
+  gap: 0.3125rem;
+  padding-bottom: 0.75rem;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -1133,21 +1198,22 @@ function versionText(v: Record<string, string>): string {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.4375rem;
 }
 
 .slot-pill {
-  padding: 0.125rem 0.4375rem;
+  padding: 0.125rem 0.5rem;
   background: var(--accent-emerald);
   color: var(--accent-emerald-ink);
-  border-radius: var(--radius-sm);
-  font-size: 0.8125rem;
+  border-radius: 7px;
+  font-size: 0.75rem;
   font-weight: 700;
 }
 
 .player-name {
-  font-size: 1.0625rem;
+  font-size: 1.125rem;
   font-weight: 700;
+  letter-spacing: -0.02em;
   color: var(--ink-primary);
 }
 
@@ -1158,12 +1224,12 @@ function versionText(v: Record<string, string>): string {
 
 .stat-bars {
   display: grid;
-  gap: 0.5rem;
+  gap: 0.5625rem;
 }
 
 .stat-row {
   display: grid;
-  grid-template-columns: 5.5rem 1fr 3rem;
+  grid-template-columns: 5.5rem 1fr 3.25rem;
   align-items: center;
   gap: 0.5rem;
   font-size: 0.75rem;
@@ -1175,20 +1241,21 @@ function versionText(v: Record<string, string>): string {
 
 .stat-track {
   display: block;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--bg-elevated);
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--seg-bg);
   overflow: hidden;
 }
 
 .stat-fill {
   display: block;
   height: 100%;
-  background: var(--accent-emerald);
+  border-radius: var(--radius-pill);
+  background: var(--accent-emerald-bright);
 }
 
 .stat-fill.gold {
-  background: var(--grade-gold);
+  background: var(--status-warn-bright);
 }
 
 .stat-val {
@@ -1202,8 +1269,9 @@ function versionText(v: Record<string, string>): string {
   margin: 0;
   display: grid;
   gap: 0.375rem;
-  padding-top: 0.625rem;
-  border-top: 1px solid var(--border-subtle);
+  padding: 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
   font-size: 0.75rem;
 }
 
@@ -1219,7 +1287,7 @@ function versionText(v: Record<string, string>): string {
 
 .drawer-meta dd {
   margin: 0;
-  color: var(--ink-secondary);
+  color: var(--ink-primary);
   overflow-wrap: anywhere;
 }
 
@@ -1229,9 +1297,8 @@ function versionText(v: Record<string, string>): string {
 }
 
 .season-pill {
-  padding: 0.125rem 0.375rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
+  padding: 0.125rem 0.4375rem;
+  border-radius: 7px;
   background: var(--bg-elevated);
   color: var(--ink-secondary);
   font-size: 0.6875rem;
@@ -1239,27 +1306,30 @@ function versionText(v: Record<string, string>): string {
 }
 
 .card-status {
-  padding: 0.5rem 0.625rem;
-  border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   font-size: 0.75rem;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
 }
 
 .card-error {
-  padding: 0.5rem 0.625rem;
-  border-radius: var(--radius-sm);
-  background: rgba(239, 68, 68, 0.1);
-  border: 1px solid rgba(239, 68, 68, 0.35);
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--status-alert-bg);
+  border: 1px solid var(--status-alert-border);
   font-size: 0.75rem;
   color: var(--status-alert);
 }
 
 .card-detail {
   display: grid;
-  gap: 0.625rem;
-  padding-top: 0.5rem;
+  gap: 0.75rem;
+  padding-top: 0.625rem;
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -1270,9 +1340,9 @@ function versionText(v: Record<string, string>): string {
 }
 
 .pos-ovr-chip {
-  padding: 0.125rem 0.4375rem;
-  border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
+  padding: 0.1875rem 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   font-size: 0.6875rem;
   color: var(--ink-secondary);
@@ -1284,19 +1354,19 @@ function versionText(v: Record<string, string>): string {
 
 .detail-groups {
   display: grid;
-  gap: 0.5rem;
+  gap: 0.625rem;
 }
 
 .stat-group {
   display: grid;
-  gap: 0.25rem;
+  gap: 0.3125rem;
 }
 
 .group-title {
   margin: 0;
   font-size: 0.6875rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   color: var(--ink-muted);
 }
 
@@ -1305,12 +1375,12 @@ function versionText(v: Record<string, string>): string {
   padding: 0;
   list-style: none;
   display: grid;
-  gap: 0.25rem;
+  gap: 0.3125rem;
 }
 
 .stat-item {
   display: grid;
-  grid-template-columns: 5.5rem 1fr 2.25rem;
+  grid-template-columns: 5.5rem 1fr 2.5rem;
   align-items: center;
   gap: 0.375rem;
   font-size: 0.75rem;
@@ -1324,7 +1394,7 @@ function versionText(v: Record<string, string>): string {
 }
 
 .stat-track.compact {
-  height: 2px;
+  height: 3px;
 }
 
 .s-val {
@@ -1337,10 +1407,11 @@ function versionText(v: Record<string, string>): string {
 .conditions-list {
   margin: 0;
   display: grid;
-  gap: 0.25rem;
+  gap: 0.3125rem;
   font-size: 0.75rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--border-subtle);
+  padding: 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
 }
 
 .conditions-list div {
@@ -1355,7 +1426,7 @@ function versionText(v: Record<string, string>): string {
 
 .conditions-list dd {
   margin: 0;
-  color: var(--ink-secondary);
+  color: var(--ink-primary);
   overflow-wrap: anywhere;
 }
 
@@ -1365,7 +1436,7 @@ function versionText(v: Record<string, string>): string {
 
 .stages {
   display: grid;
-  gap: 0.25rem;
+  gap: 0.375rem;
   padding-top: 0.75rem;
   border-top: 1px solid var(--border-subtle);
 }
@@ -1375,14 +1446,14 @@ function versionText(v: Record<string, string>): string {
   padding: 0;
   list-style: none;
   display: grid;
-  gap: 0.125rem;
+  gap: 0.25rem;
 }
 
 .stages li {
   display: grid;
   grid-template-columns: 6.5rem 6.5rem 1fr;
   gap: 0.5rem;
-  padding: 0.2rem 0;
+  padding: 0.25rem 0;
   font-size: 0.75rem;
   color: var(--ink-secondary);
 }
@@ -1402,29 +1473,39 @@ function versionText(v: Record<string, string>): string {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 1rem;
+  padding: 0.6875rem 1rem;
+  background: var(--bg-shell);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
   font-size: 0.8125rem;
   color: var(--ink-secondary);
 }
 
 .team-color-toggle {
   display: inline-flex;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  overflow: hidden;
+  padding: 3px;
+  gap: 2px;
+  background: var(--seg-bg);
+  border-radius: 10px;
 }
 
 .team-color-toggle button {
   border: 0;
   padding: 0.3125rem 0.75rem;
-  background: var(--bg-shell);
+  border-radius: 7px;
+  background: transparent;
   color: var(--ink-secondary);
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
 .team-color-toggle button[aria-pressed='true'] {
-  background: var(--accent-emerald);
-  color: var(--accent-emerald-ink);
-  font-weight: 700;
+  background: var(--seg-thumb);
+  color: var(--ink-primary);
+  font-weight: 600;
+  box-shadow: var(--seg-shadow);
 }
 
 .team-color-note {
@@ -1444,6 +1525,7 @@ function versionText(v: Record<string, string>): string {
   display: grid;
   gap: 0.25rem;
   font-size: 0.8125rem;
+  line-height: 1.55;
   color: var(--ink-secondary);
 }
 

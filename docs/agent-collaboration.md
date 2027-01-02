@@ -44,6 +44,26 @@
 
 ## 진행·변경·질문 기록
 
+### WEB-REDESIGN-001 — Apple HIG 기반 웹 리디자인 및 크롤링·추천 대기 경험 개선 (2027-01-02)
+
+- 날짜/담당/ID: 2027-01-02 / 웹 / WEB-REDESIGN-001. 상태: 구현(PR 웹 CI 검증 대상, 통합 담당 검토·병합 대기).
+- 읽은 기준: `origin/develop` `1d0a59868d7a7fe13e46087bd22cd44d14102834`(PR #290·#291) 기반으로 구현 후 `38cac9d`(PR #292, `WEB-TRAIT-001` 8강 특성 가정·상세 미확인 안내·`자료 확인` 단계명)을 병합해 양쪽 변경을 보존했다. `AGENTS.md`, `frontend/AGENTS.md`, `docs/web-agent-blueprint.md`, 이 공용 기록을 확인했다. 새 작업 디렉터리 `C:\fconline-worktrees\web-redesign`, 작업 브랜치 `feat/web-redesign`. 기존 `C:\fconline-worktrees` 디렉터리와 메인 체크아웃은 건드리지 않았다.
+- 사용자 확인 방향(시안 검토 후 확정): Apple Design / HIG(머티리얼·Liquid Glass·동심원 곡률·시스템 색상·진행 과정 표시기) 적용, OS 설정(`prefers-color-scheme`) 자동 추종 + 상단 수동 테마 전환(`자동`/`라이트`/`다크`), Apple System Green 주 강조색, 추천·크롤링 대기 중 작업 진행 명확화.
+- 변경(`frontend/`와 이 항목만):
+  1. `index.html`, `src/styles/base.css`, `src/utils/theme.ts`: Apple HIG 적응형 라이트/다크 토큰과 Apple System Green 주 강조색, Liquid Glass 플로팅 바/시트, `useTheme()` OS 자동 추종 + `localStorage` 수동 전환.
+  2. `src/utils/progress.ts`, `src/components/ActivitySpinner.vue`, `src/components/ProgressSteps.vue`, `src/components/WaitingStage.vue`: 서버가 실제로 보낸 `collect` 단계의 `done/expected` 문구에서만 확정 진행률(`role="progressbar"`·원형 링·광택 진행 바)을 계산하고, `agent`/`render` 및 비율 미상 구간에는 가짜 `%` 없이 Apple 12-틱 Activity Indicator·미확정 슬라이딩 트랙·실시간 경과 타이머·빈 포지션 와이어프레임 피치 위 Liquid Glass 시트를 표시한다.
+  3. `src/App.vue`, `src/components/{StatusStrip,RequestComposer,ObjectivePicker,ServerStatus,AdjustmentPanel,FormationPitch,ResultView,SquadTable,StretchPanel,TieCompare}.vue`: Apple Segmented Control·그룹드 카드·인스펙터·적응형 글래스 선수 카드로 일괄 리디자인하고 버튼·상태 바·예산 확장·카드 상세·선수 검색 대기 상태에도 활동 표시기를 통일했다.
+  4. `tests/redesign-ui.test.ts`: `parseCollectRatio` 정직성 경계, 크롤링/탐색 대기 시각화, 테마 자동 추종·수동 전환 테스트 추가.
+- 호환성·경계: `web-agent.v1`/`v2`·`agent-objectives.v1`·`agent-health`·카드·팀컬러·수집 진행(`collect`·`data_notice`·오류 코드) 계약과 v1 화면 동작, BigInt/문자열 수치 경계, 기존 `data-testid`를 모두 유지한다. `frontend/AGENTS.md`·`FRS/`·기존 `tests/`·CI·공통 설정 변경 없음.
+- 확인 범위: 로컬 Node가 `v16.20.1`이어서 웹 타입검사·Vitest·빌드는 로컬에서 실행하지 못했고 PR의 원격 웹 CI(`frontend.yml`, Node 22.23.3/npm 10.9.9) 결과로 검증한다. 루트 Python 3.11.18 `pytest` 3,300개 통과·`ruff check`·`ruff format --check` 통과를 로컬에서 확인했다. 가상 자료만 사용했고 실제 서버·브라우저 E2E는 미실행이다.
+
+### WEB-DBF-001 — 가격 확인 진행과 알림 (2027-01-02)
+
+- [DB 우선 추천 작업 지시서](db-first-recommendation.md) PR 5. 읽은 기준 develop 187dd7f. 상태: 구현(서버 연결 PR 6 전).
+- 웹이 읽는 값: `progress`의 `stage: "collect"`(같은 단계가 여러 번 오면 마지막 것만 표시), 오류 코드 `price_unavailable`·`crawl_limit_reached`·`crawl_timeout`(제목은 웹, 본문은 서버 `message`), web-agent.v2 final의 선택 필드 `data_notice: {"unpriced_cards": 1 이상의 정수}`.
+- 통합 담당 요청: 서버는 위 모양으로 보낸다. `message`에 마지막 가격 확인 시각을 넣고 만료된 가격의 금액은 싣지 않는다. web-agent.v1 응답은 바꾸지 않는다.
+- 확인 범위: 로컬 Node가 16이라 웹 타입 검사·테스트·빌드를 로컬에서 실행하지 않았다. PR의 웹 CI 결과를 본다. 가상 자료만 썼고 실제 브라우저 확인은 없다.
+
 ### INT-MF3-BENCH-001 — GK 우선 모드 독립 합성 진단과 상태 오류 수정 (2026-10-23)
 
 - 사용자 병행 작업 요청 / 시작 developced4573, 최신 공용 기록·웹 설계도 확인. 웹 담당의 frontend/와 WEB-*를 보존하며 별도 [24문제 합성 진단](gk-priority-synthetic-benchmark.md)을 구현한다. 작업 중 외부 병합된 #157과 #158/develop6b22b2c를 기반에 포함했다. 웹 PR의 병합은 이 작업에서 수행하지 않았다.
@@ -848,6 +868,15 @@
 - 새 3개는 `squad.team_color`가 없다(기존 미지원 안내를 그대로 쓴다).
 - ICONTM_B 카드는 추천·`/cards/search`·`/cards/{spid}`에 나오지 않는다(`card_not_found`). 응답 형식은 같다.
 
+## WEB-TRAIT-001 — 8강 특성 가정과 상세 미확인 안내 (2027-01-02)
+
+- 기준: develop `1d0a598`, [작업 지시서](db-first-recommendation.md) PR 10. 범위는 `frontend/`와 이 기록이다. 서버 PR 10보다 먼저 병합한다.
+- `stat_score` 점수 상한을 선수 21,050·합계 231,550(100배 정수)으로 올렸다. 능력치 200 + 약발 3 + 신체 3 + 특성 4.5다.
+- 8강 이상 행의 선택 필드 `assumed_trait`(8강에서 고른 것으로 계산한 특성 이름)를 표와 선수 상세에 보인다. 다른 방식의 결과와 8강 미만 행에 있으면 거부한다.
+- `data_notice`는 `unpriced_cards`·`unchecked_cards` 가운데 하나 이상이다. `unchecked_cards`는 상세를 확인하지 못해 뺀 카드 수이며 `stat_score` 결과에만 있다.
+- 수집 진행 단계의 이름을 "가격 확인"에서 "자료 확인"으로 바꿨다. 상세를 받을 때도 같은 단계를 쓴다.
+- 검증: 웹 CI. 로컬 Node가 16이라 로컬에서는 실행하지 않았다.
+
 ## 인계/병합 체크
 
 1. 양쪽은 각자 최신 develop과 이 기록을 읽고 자기 범위/의존 버전을 확인한다. 공유 파일은 실시간 채널이 아니므로 기준 SHA를 남긴다.
@@ -855,3 +884,10 @@
 3. 통합 담당만 PR 병합을 진행한다. 최신 head·필수 CI·전체 경로/내용·계약/설계 기록을 확인하고 Squash 제목/본문에 공동저자/생성 도구 표기가 없도록 한다.
 4. 다른 PR 병합으로 develop이 바뀌면 충돌/호환 여부를 다시 확인한다. 현재 head의 검사 실패/미완료를 과거 성공으로 대신하지 않는다.
 5. mock 완료 / 실제 합성 Agent 연결 완료 / 실데이터 완료를 각각 구분한다. 모바일 알림/상대 수신·배포·외부 실행을 확인 없이 완료로 기록하지 않는다.
+
+## WEB-DETAIL-001 — 선수 정보 확인 중의 표시 (2027-01-02)
+
+- 기준: develop `348c627`(WEB-REDESIGN-001 포함). 범위는 `frontend/`와 이 기록이다. 서버 PR 10보다 먼저 병합한다.
+- 서버 PR 10은 뽑힌 선수의 상세를 받을 때 `collect` 단계에 "선수 정보 확인 중 {done}/{expected}"를 보내며, 자료 확인과 계산이 여러 번 번갈아 온다.
+- 진행 단계 목록은 단계마다 마지막 항목만 보이고, 대기 화면·상태 줄·버튼은 확인 대상(가격/선수 정보)에 맞는 문구를 쓴다. 계약은 바꾸지 않았다.
+- 검증: 웹 CI. 로컬 Node가 16이라 로컬에서는 실행하지 않았다.

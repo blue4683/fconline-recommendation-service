@@ -9,6 +9,8 @@ from FRS.schema.models import CardPrice, DataStatus
 from FRS.utils.crawling.ability_parser import ParseError
 from FRS.utils.crawling.player_list_parser import PlayerListContext, parse_player_list
 
+pytestmark = pytest.mark.windows
+
 
 @pytest.fixture
 def context():

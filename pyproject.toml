@@ -1,7 +1,11 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # GitHub 표준 러너(4 vCPU)에 맞춰 4개 프로세스로 나눠 실행한다. 순차 실행은 -n 0.
-addopts = "-ra -n 4"
+addopts = "-ra -n 4 --dist worksteal --strict-markers"
+markers = [
+    "full: master PR·정기 실행에서만 돌리는 일회성 도구·대량 대조 테스트",
+    "windows: PR의 Windows 작업에서도 돌리는 운영체제 의존 테스트",
+]
 
 [tool.ruff]
 target-version = "py311"

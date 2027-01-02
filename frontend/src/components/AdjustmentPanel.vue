@@ -5,6 +5,7 @@ import { SUPPORTED_CLUBS, SUPPORTED_REINFORCEMENTS } from '../contracts/webAgent
 import type { CardSearcher, CardSearchResponse } from '../services/cardSearch';
 import { actionKey, actionLabel, type AdjustAction } from '../utils/adjustments';
 import { groupDigits } from '../utils/format';
+import ActivitySpinner from './ActivitySpinner.vue';
 
 const props = defineProps<{
   items: readonly AdjustAction[];
@@ -93,9 +94,15 @@ function pin(item: CardSearchItem): void {
             <option v-for="l in SUPPORTED_REINFORCEMENTS" :key="l" :value="l">{{ l }}강</option>
           </select>
         </label>
-        <button type="submit" class="act" :disabled="!canSearch" data-testid="search-run">찾기</button>
+        <button type="submit" class="act" :disabled="!canSearch" data-testid="search-run">
+          <ActivitySpinner v-if="searching" :size="13" />
+          <span>찾기</span>
+        </button>
       </form>
-      <p v-if="searching" class="note" role="status">찾는 중입니다…</p>
+      <p v-if="searching" class="note searching-line" role="status">
+        <ActivitySpinner :size="13" />
+        <span>찾는 중입니다…</span>
+      </p>
       <p v-else-if="found?.kind === 'error'" class="note" role="status" data-testid="search-error">{{ found.message }}</p>
       <template v-else-if="found?.kind === 'ok'">
         <p v-if="found.items.length === 0" class="note" role="status">이 이름의 카드가 없습니다.</p>
@@ -125,8 +132,8 @@ function pin(item: CardSearchItem): void {
 <style scoped>
 .adjust {
   display: grid;
-  gap: 0.5rem;
-  padding-top: 0.75rem;
+  gap: 0.625rem;
+  padding-top: 0.875rem;
   border-top: 1px solid var(--border-subtle);
   min-width: 0;
 }
@@ -148,6 +155,13 @@ function pin(item: CardSearchItem): void {
   overflow-wrap: anywhere;
 }
 
+.searching-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--ink-secondary);
+}
+
 .chips,
 .results {
   list-style: none;
@@ -160,9 +174,9 @@ function pin(item: CardSearchItem): void {
   align-items: center;
   gap: 0.375rem;
   max-width: 100%;
-  padding: 0.1875rem 0.25rem 0.1875rem 0.625rem;
+  padding: 0.1875rem 0.25rem 0.1875rem 0.75rem;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-pill);
   background: var(--bg-elevated);
   font-size: 0.8125rem;
   color: var(--ink-primary);
@@ -173,28 +187,46 @@ function pin(item: CardSearchItem): void {
 .act,
 select,
 input {
-  min-height: 2.25rem;
-  padding: 0.25rem 0.625rem;
+  min-height: 2.125rem;
+  padding: 0.25rem 0.6875rem;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: 10px;
   background: var(--bg-elevated);
   color: var(--ink-primary);
   font-size: 0.8125rem;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .chip button {
-  min-width: 2.25rem;
+  min-width: 1.875rem;
+  min-height: 1.875rem;
+  border-radius: var(--radius-pill);
+  background: var(--bg-shell);
   cursor: pointer;
 }
 
 .act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
   font-weight: 600;
   cursor: pointer;
 }
 
+.act:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
 .act.primary {
   background: var(--accent-emerald);
+  border-color: transparent;
   color: var(--accent-emerald-ink);
+}
+
+.act.primary:hover:not(:disabled) {
+  background: var(--accent-emerald-hover);
 }
 
 .act:disabled {
@@ -224,13 +256,14 @@ summary {
 .results {
   display: grid;
   gap: 0.5rem;
-  margin-top: 0.5rem;
+  margin-top: 0.625rem;
 }
 
 .results li {
   display: grid;
-  gap: 0.25rem;
-  padding: 0.5rem 0.625rem;
+  gap: 0.375rem;
+  padding: 0.625rem 0.75rem;
+  background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 }

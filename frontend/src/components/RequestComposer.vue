@@ -3,11 +3,18 @@ import { computed, ref } from 'vue';
 import { REQUEST_EXAMPLES, REQUEST_FORMAT } from '../contracts/requestFormat';
 import { MAX_MESSAGE_CODE_POINTS } from '../contracts/webAgentV1';
 import { codePointLength, isBlank } from '../utils/format';
+import ActivitySpinner from './ActivitySpinner.vue';
 
-const props = defineProps<{
-  running: boolean;
-  blockedReason: string | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    running: boolean;
+    blockedReason: string | null;
+    runningLabel?: string;
+  }>(),
+  {
+    runningLabel: '계산 중',
+  },
+);
 
 const emit = defineEmits<{ submit: [message: string] }>();
 
@@ -56,11 +63,12 @@ function onKeydown(event: KeyboardEvent): void {
         :aria-invalid="tooLong"
         @keydown="onKeydown"
       />
-      <button type="submit" class="send" :disabled="disabled">
-        <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
+      <button type="submit" class="send" :class="{ busy: running }" :disabled="disabled">
+        <ActivitySpinner v-if="running" :size="15" />
+        <svg v-else viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
           <path d="M5.5 3.8a.75.75 0 0 1 1.13-.65l10 6.2a.75.75 0 0 1 0 1.3l-10 6.2A.75.75 0 0 1 5.5 16.2V3.8Z" />
         </svg>
-        <span>{{ running ? '계산 중' : '최적 스쿼드 계산' }}</span>
+        <span>{{ running ? runningLabel : '최적 스쿼드 계산' }}</span>
       </button>
     </div>
 
@@ -104,7 +112,7 @@ function onKeydown(event: KeyboardEvent): void {
 <style scoped>
 .composer {
   display: grid;
-  gap: 0.625rem;
+  gap: 0.75rem;
 }
 
 .input-row {
@@ -117,19 +125,22 @@ function onKeydown(event: KeyboardEvent): void {
 .input {
   width: 100%;
   resize: vertical;
-  min-height: 3.25rem;
-  padding: 0.75rem 0.875rem;
+  min-height: 3.375rem;
+  padding: 0.75rem 0.9375rem;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--bg-canvas);
+  background: var(--bg-elevated);
   color: var(--ink-primary);
   line-height: 1.5;
   font-size: var(--step-0);
-  transition: border-color 140ms ease;
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
 }
 
 .input:focus-visible {
+  background: var(--bg-shell);
   border-color: var(--accent-emerald);
+  box-shadow: 0 0 0 3px var(--accent-emerald-ring);
+  outline: none;
 }
 
 .send {
@@ -137,29 +148,40 @@ function onKeydown(event: KeyboardEvent): void {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  border: 1px solid var(--accent-emerald);
+  border: 0;
   border-radius: var(--radius-md);
   padding: 0 1.375rem;
-  min-height: 3.25rem;
+  min-height: 3.375rem;
   background: var(--accent-emerald);
   color: var(--accent-emerald-ink);
-  font-weight: 700;
+  font-weight: 600;
   font-size: var(--step--1);
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  box-shadow: 0 2px 8px var(--accent-emerald-ring);
+  transition: background-color 160ms ease, transform 120ms ease, box-shadow 160ms ease;
 }
 
 .send:hover:not(:disabled) {
   background: var(--accent-emerald-hover);
-  border-color: var(--accent-emerald-hover);
+}
+
+.send:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .send:disabled {
   background: var(--bg-elevated);
-  border-color: var(--border-subtle);
   color: var(--ink-muted);
+  box-shadow: none;
+  border: 1px solid var(--border-subtle);
   cursor: not-allowed;
+}
+
+.send.busy:disabled {
+  background: var(--accent-emerald-dim);
+  border-color: var(--accent-emerald-ring);
+  color: var(--accent-emerald);
 }
 
 .toolbar {
@@ -211,13 +233,13 @@ function onKeydown(event: KeyboardEvent): void {
   list-style: none;
   display: inline-flex;
   align-items: center;
-  padding: 0.3125rem 0.6875rem;
+  padding: 0.3125rem 0.75rem;
   min-height: 1.875rem;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: var(--bg-elevated);
   color: var(--ink-secondary);
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
@@ -231,8 +253,8 @@ function onKeydown(event: KeyboardEvent): void {
 
 .drawer-panel {
   margin-top: 0.625rem;
-  padding: 0.75rem;
-  background: var(--bg-canvas);
+  padding: 0.875rem;
+  background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 }
@@ -240,17 +262,17 @@ function onKeydown(event: KeyboardEvent): void {
 .examples-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-  gap: 0.375rem;
+  gap: 0.4375rem;
   width: min(46rem, 88vw);
 }
 
 .example {
-  padding: 0.4375rem 0.625rem;
-  min-height: 2.125rem;
-  background: var(--bg-elevated);
+  padding: 0.5rem 0.75rem;
+  min-height: 2.25rem;
+  background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  color: var(--ink-secondary);
+  color: var(--ink-primary);
   font-size: 0.75rem;
   text-align: left;
   cursor: pointer;
@@ -258,9 +280,8 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 .example:hover:not(:disabled) {
-  background: var(--bg-hover);
   border-color: var(--accent-emerald);
-  color: var(--ink-primary);
+  background: var(--accent-emerald-dim);
 }
 
 .example:disabled {
@@ -278,7 +299,7 @@ function onKeydown(event: KeyboardEvent): void {
 .format {
   margin: 0;
   display: grid;
-  gap: 0.25rem;
+  gap: 0.3125rem;
   padding-top: 0.5rem;
   border-top: 1px solid var(--border-subtle);
 }
@@ -291,7 +312,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 .format dt {
   color: var(--ink-primary);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .format dd {

@@ -11,6 +11,8 @@ from FRS.core.squad_recommend.objective import MultiFactorObjective
 from FRS.core.squad_recommend.snapshot import RequestSnapshot, build_snapshot
 from FRS.evaluation import gk_priority_benchmark as bench
 
+pytestmark = [pytest.mark.full, pytest.mark.windows]
+
 
 @pytest.fixture
 def objective():

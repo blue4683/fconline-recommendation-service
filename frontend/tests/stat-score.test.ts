@@ -72,10 +72,10 @@ describe('점수 상한', () => {
     expect(result.objective.stages).toEqual([]);
   });
 
-  it('stat_score 상한은 선수 20300, 합계 223300이며 넘으면 거부한다', () => {
-    expect(SCORE_LIMITS.stat_score).toEqual({ row: 20300, total: 223300 });
-    expect(() => parseFinalV2(withScores(final('stat_score'), 20300))).not.toThrow();
-    expect(() => parseFinalV2(withScores(final('stat_score'), 20300, 1))).toThrow(ContractError);
+  it('stat_score 상한은 선수 21050, 합계 231550이며 넘으면 거부한다', () => {
+    expect(SCORE_LIMITS.stat_score).toEqual({ row: 21050, total: 231550 });
+    expect(() => parseFinalV2(withScores(final('stat_score'), 21050))).not.toThrow();
+    expect(() => parseFinalV2(withScores(final('stat_score'), 21050, 1))).toThrow(ContractError);
   });
 
   it('다요소 상한은 선수 10000 그대로다', () => {

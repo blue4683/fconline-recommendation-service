@@ -8,6 +8,7 @@ import RequestComposer from './components/RequestComposer.vue';
 import ResultView from './components/ResultView.vue';
 import ServerStatus from './components/ServerStatus.vue';
 import StatusStrip from './components/StatusStrip.vue';
+import WaitingStage from './components/WaitingStage.vue';
 import { optionFor, parseObjectives } from './contracts/agentObjectives';
 import type { DataMode } from './contracts/webAgentV1';
 import { DEFAULT_OBJECTIVE, type ObjectiveId } from './contracts/webAgentV2';
@@ -21,6 +22,8 @@ import { createLiveTransport, normalizeBaseUrl } from './services/liveTransport'
 import type { Transport, TransportMode } from './services/transport';
 import { useRecommendation } from './services/useRecommendation';
 import { actionKey, addAction, toAdjustments, type AdjustAction } from './utils/adjustments';
+import { collectSubject, latestStep, parseCollectRatio } from './utils/progress';
+import { useTheme, type ThemePreference } from './utils/theme';
 
 const props = withDefaults(
   defineProps<{
@@ -44,6 +47,13 @@ const props = withDefaults(
     mockDelayMs: 450,
   },
 );
+
+const theme = useTheme();
+const THEME_OPTIONS: readonly { id: ThemePreference; label: string }[] = [
+  { id: 'system', label: '자동' },
+  { id: 'light', label: '라이트' },
+  { id: 'dark', label: '다크' },
+];
 
 const baseUrl = computed(() => normalizeBaseUrl(props.liveBaseUrl));
 const mode = ref<TransportMode | null>(null);
@@ -198,6 +208,18 @@ const recommending = computed(() => rec.phase.value === 'running');
 const running = computed(() => recommending.value || rec.stretchRunning.value);
 const requestStartedAt = ref<number | null>(null);
 
+const runningLabel = computed(() => {
+  if (rec.stretchRunning.value) return '확장 탐색 중';
+  const current = latestStep(rec.progress.value);
+  if (current?.stage === 'collect') {
+    const ratio = parseCollectRatio(current);
+    const subject = collectSubject(current);
+    return ratio ? `${subject} 확인 중 (${ratio.done}/${ratio.expected})` : `${subject} 확인 중`;
+  }
+  if (current?.stage === 'render') return '결과 검증 중';
+  return '계산 중';
+});
+
 // 모의 확장은 기본 결과를 만든 시나리오를 이어 재생한다.
 const sentScenario = ref<ScenarioId>('optimal');
 // 확장 버튼은 실제 연결에서 쓴다. 모의 모드는 확장 비교용 시나리오에서만 보인다.
@@ -236,15 +258,15 @@ function onRerun(): void {
 
 <template>
   <div class="studio">
-    <!-- 상단 스튜디오 네비게이션 바 -->
+    <!-- 상단 플로팅 Liquid Glass 내비게이션 바 -->
     <header class="topbar">
       <div class="topbar-inner">
         <div class="brand-group">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="2" y="4" width="20" height="16" rx="2" />
-              <line x1="12" y1="4" x2="12" y2="20" />
-              <circle cx="12" cy="12" r="3" />
+              <rect x="2.5" y="4.5" width="19" height="15" rx="3" />
+              <line x1="12" y1="4.5" x2="12" y2="19.5" />
+              <circle cx="12" cy="12" r="2.75" />
             </svg>
           </span>
           <div class="brand-copy">
@@ -259,6 +281,7 @@ function onRerun(): void {
 
         <div class="topbar-controls">
           <span class="mode-pill" :data-mode="mode ?? 'none'" data-testid="mode-banner">
+            <span class="pill-dot" aria-hidden="true" />
             <template v-if="mode === 'mock'">모의 응답 모드</template>
             <template v-else-if="mode === 'live'">실제 연결 · {{ baseUrl }}</template>
             <template v-else>연결 대기</template>
@@ -286,6 +309,20 @@ function onRerun(): void {
               <option v-for="l in OBJECTIVE_LISTINGS" :key="l.id" :value="l.id">{{ l.label }}</option>
             </select>
           </div>
+
+          <div class="theme-seg" role="group" aria-label="화면 테마" data-testid="theme-switcher">
+            <button
+              v-for="opt in THEME_OPTIONS"
+              :key="opt.id"
+              type="button"
+              class="theme-btn"
+              :aria-pressed="theme.preference.value === opt.id"
+              :data-theme-option="opt.id"
+              @click="theme.setPreference(opt.id)"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
         </div>
       </div>
     </header>
@@ -297,11 +334,17 @@ function onRerun(): void {
         :outcome="rec.outcome.value"
         :expired="rec.expired.value"
         :observed-at="observedAt"
+        :steps="rec.progress.value"
       />
 
-      <!-- 상단 슬림 커맨드 독 -->
+      <!-- 상단 커맨드 독 -->
       <section class="command-dock" aria-label="스쿼드 조건 입력">
-        <RequestComposer :running="running" :blocked-reason="blockedReason" @submit="onSubmit" />
+        <RequestComposer
+          :running="running"
+          :running-label="runningLabel"
+          :blocked-reason="blockedReason"
+          @submit="onSubmit"
+        />
 
         <div v-if="mode" class="dock-sub">
           <ObjectivePicker
@@ -364,10 +407,14 @@ function onRerun(): void {
           @stretch="onStretch"
           v-model:team-color="teamColorOn"
         />
-        <div v-else-if="running" class="pending-box" data-testid="pending">
-          <p class="pending-lead">결과는 서버 검증이 끝난 뒤 한 번에 표시됩니다.</p>
-          <p class="pending-sub">OR-Tools CP-SAT 조합 최적화와 독립 검증기 재확인을 수행하고 있습니다. 탐색은 최대 90초(전체 요청 제한 150초)가 걸릴 수 있습니다.</p>
-        </div>
+        <WaitingStage
+          v-else-if="running"
+          :started="rec.started.value"
+          :steps="rec.progress.value"
+          :running="running"
+          :started-at="requestStartedAt"
+          :now="props.now"
+        />
         <div v-else class="idle-pitch">
           <FormationPitch formation="4-2-3-1" :rows="[]" :empty-mode="true" />
         </div>
@@ -383,7 +430,12 @@ function onRerun(): void {
 }
 
 .topbar {
-  background: var(--bg-shell);
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--bg-glass);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -395,7 +447,7 @@ function onRerun(): void {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem 1.5rem;
+  gap: 0.75rem 1.25rem;
 }
 
 .brand-group {
@@ -407,10 +459,10 @@ function onRerun(): void {
 .brand-mark {
   width: 2.25rem;
   height: 2.25rem;
-  border-radius: var(--radius-md);
-  background: var(--accent-emerald-dim);
-  border: 1px solid rgba(34, 197, 94, 0.35);
-  color: var(--accent-emerald);
+  border-radius: 10px;
+  background: linear-gradient(145deg, var(--accent-emerald-bright), var(--accent-emerald));
+  color: #ffffff;
+  box-shadow: 0 3px 10px var(--accent-emerald-ring);
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -418,14 +470,14 @@ function onRerun(): void {
 
 .brand-copy {
   display: grid;
-  gap: 0.125rem;
+  gap: 0.0625rem;
 }
 
 h1 {
   font-family: var(--font-sans);
-  font-size: 1.125rem;
+  font-size: 1.0625rem;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   color: var(--ink-primary);
 }
 
@@ -438,12 +490,15 @@ h1 {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.625rem;
+  gap: 0.5rem 0.625rem;
 }
 
 .mode-pill {
-  padding: 0.25rem 0.625rem;
-  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.3125rem 0.6875rem;
+  border-radius: var(--radius-pill);
   font-size: 0.75rem;
   font-weight: 600;
   background: var(--bg-elevated);
@@ -451,55 +506,82 @@ h1 {
   color: var(--ink-muted);
 }
 
+.pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--ink-muted);
+}
+
 .mode-pill[data-mode='mock'] {
   color: var(--status-warn);
-  border-color: rgba(251, 191, 36, 0.35);
+  border-color: transparent;
   background: var(--status-warn-bg);
+}
+
+.mode-pill[data-mode='mock'] .pill-dot {
+  background: var(--status-warn-bright);
 }
 
 .mode-pill[data-mode='live'] {
   color: var(--status-verified);
-  border-color: rgba(52, 211, 153, 0.35);
+  border-color: transparent;
   background: var(--status-verified-bg);
 }
 
-.seg-mode {
+.mode-pill[data-mode='live'] .pill-dot {
+  background: var(--accent-emerald-bright);
+}
+
+.seg-mode,
+.theme-seg {
   display: inline-flex;
   padding: 3px;
   margin: 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-canvas);
+  border: 0;
+  border-radius: 11px;
+  background: var(--seg-bg);
   gap: 2px;
 }
 
-.seg-btn {
+.seg-btn,
+.theme-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0.3125rem 0.75rem;
   min-height: 2rem;
+  border: 0;
   border-radius: var(--radius-sm);
+  background: transparent;
   font-size: 0.8125rem;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-secondary);
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
 }
 
-.seg-btn:hover:not(.disabled) {
+.theme-btn {
+  padding: 0.25rem 0.5625rem;
+  font-size: 0.75rem;
+}
+
+.seg-btn:hover:not(.disabled),
+.theme-btn:hover {
   color: var(--ink-primary);
-  background: var(--bg-elevated);
 }
 
-.seg-btn.active {
-  background: var(--accent-emerald);
-  color: var(--accent-emerald-ink);
-  font-weight: 700;
+.seg-btn.active,
+.theme-btn[aria-pressed='true'] {
+  background: var(--seg-thumb);
+  color: var(--ink-primary);
+  font-weight: 600;
+  box-shadow: var(--seg-shadow);
 }
 
 .seg-btn.disabled {
   color: var(--ink-muted);
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
@@ -510,11 +592,11 @@ h1 {
 }
 
 .mock-selects select {
-  padding: 0.375rem 0.625rem;
-  min-height: 2.375rem;
+  padding: 0.375rem 0.75rem;
+  min-height: 2.25rem;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
+  border-radius: 10px;
+  background: var(--bg-shell);
   font-size: 0.8125rem;
   color: var(--ink-primary);
   cursor: pointer;
@@ -531,16 +613,17 @@ h1 {
 .command-dock {
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 1rem 1.125rem;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+  padding: 1.125rem 1.25rem;
   display: grid;
-  gap: 0.875rem;
+  gap: 0.9375rem;
 }
 
 .dock-sub {
   display: grid;
   gap: 0.75rem;
-  padding-top: 0.75rem;
+  padding-top: 0.875rem;
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -548,34 +631,14 @@ h1 {
   min-width: 0;
 }
 
-.pending-box {
-  padding: 3.5rem 1.5rem;
-  background: var(--bg-shell);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  text-align: center;
-  display: grid;
-  gap: 0.375rem;
-}
-
-.pending-lead {
-  font-size: var(--step-1);
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
-.pending-sub {
-  font-size: var(--step--1);
-  color: var(--ink-muted);
-}
-
 .idle-pitch {
   display: grid;
 }
 
 @media (max-width: 52rem) {
-  .seg-btn {
-    min-height: 2.5rem;
+  .seg-btn,
+  .theme-btn {
+    min-height: 2.375rem;
   }
   .mock-selects select {
     min-height: 2.5rem;

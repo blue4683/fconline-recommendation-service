@@ -18,6 +18,8 @@ from FRS.utils.crawling.realdata_catalog import (
 from FRS.utils.crawling.verify_pilot import VerificationError
 from FRS.utils.crawling.verify_realdata import verify
 
+pytestmark = pytest.mark.usefixtures("reuse_parsed_lists")
+
 LIVE = SeasonSpec("라이브", 300)
 POSITIONS = ("24,25,26", "0")
 OPTIONS = dict(
@@ -115,6 +117,7 @@ def run(root, server, cards, **options):
     )
 
 
+@pytest.mark.full
 def test_birth_year_and_height_reach_every_card_and_verify(tmp_path):
     cards = live_cards()
     raw, processed, report = run(tmp_path, DetailServer(cards), cards, list_stats=True)

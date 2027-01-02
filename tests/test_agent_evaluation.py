@@ -26,6 +26,8 @@ from FRS.evaluation.offline import (
     verify_fixture,
 )
 
+pytestmark = pytest.mark.windows
+
 
 @pytest.fixture(scope="module", autouse=True)
 def no_network():

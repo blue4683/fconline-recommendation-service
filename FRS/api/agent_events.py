@@ -25,10 +25,14 @@ ALLOWED_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
 RequestId = Annotated[
     str, Field(strict=True, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 ]
+COLLECT = "collect"
 PROGRESS = {
     "agent": "조건 확인과 스쿼드 구성을 시작합니다.",
     "render": "결과와 응답 기한을 확인합니다.",
+    COLLECT: "가격 확인 중 {done}/{expected}",
 }
+# 같은 수집 단계에서 뽑힌 선수의 상세를 받을 때의 문구
+DETAIL_PROGRESS = "선수 정보 확인 중 {done}/{expected}"
 
 
 class StreamRequest(WireModel):
@@ -105,6 +109,7 @@ def event_spec():
         credentials=False,
         projection_version=projection_spec()["projection_version"],
         progress=dict(PROGRESS),
+        detail_progress=DETAIL_PROGRESS,
         sequence="started_0_then_progress_then_single_final_or_error",
         retry=False,
         request_id="correlation_only_no_deduplication_or_result_cache",
@@ -143,10 +148,17 @@ class EventSequence:
         self._started = True
         return output
 
-    def progress(self, stage):
+    def progress(self, stage, done=None, expected=None, *, detail=False):
         if stage not in PROGRESS:
             raise ValueError("등록된 실제 단계가 필요합니다.")
-        return self._encode("progress", dict(stage=stage, message=PROGRESS[stage]))
+        message = DETAIL_PROGRESS if detail else PROGRESS[stage]
+        if stage == COLLECT:
+            if type(done) is not int or type(expected) is not int:
+                raise ValueError("수집 진행에는 완료 수와 예상 수가 필요합니다.")
+            message = message.format(done=done, expected=expected)
+        elif done is not None or expected is not None:
+            raise ValueError("진행 수는 수집 단계에만 있습니다.")
+        return self._encode("progress", dict(stage=stage, message=message))
 
     def terminal(self, outcome, *, clock):
         if self._terminal or not self._started:

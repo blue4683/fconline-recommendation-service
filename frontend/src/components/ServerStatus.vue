@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import type { HealthReason } from '../contracts/agentHealth';
 import type { HealthCheck } from '../services/health';
 import { formatTime } from '../utils/format';
+import ActivitySpinner from './ActivitySpinner.vue';
 
 const props = defineProps<{
   baseUrl: string;
@@ -66,7 +67,11 @@ const pastValidUntil = computed(() => {
 <template>
   <section class="server" :data-tone="view.tone" aria-live="polite" data-testid="server-status">
     <div class="head">
-      <h2 class="title" data-testid="server-title">{{ view.title }}</h2>
+      <div class="title-wrap">
+        <ActivitySpinner v-if="checking || check === null" :size="14" class="title-spinner" />
+        <span v-else class="status-dot" aria-hidden="true" />
+        <h2 class="title" data-testid="server-title">{{ view.title }}</h2>
+      </div>
       <div class="inline-facts" v-if="health">
         <span v-if="health.data_mode" data-testid="server-data-mode">
           {{ health.data_mode === 'observed' ? '넥슨 데이터센터 관측 자료' : '합성 가상 리그 자료' }}
@@ -101,10 +106,10 @@ const pastValidUntil = computed(() => {
 <style scoped>
 .server {
   --tone: var(--status-info);
-  background: var(--bg-canvas);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 0.625rem 0.875rem;
+  padding: 0.75rem 0.9375rem;
   display: grid;
   gap: 0.375rem;
   font-size: 0.8125rem;
@@ -128,6 +133,24 @@ const pastValidUntil = computed(() => {
   gap: 0.5rem 1rem;
 }
 
+.title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+  color: var(--tone);
+}
+
+.title-spinner {
+  color: var(--tone);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--tone);
+}
+
 .title {
   font-size: var(--step--1);
   font-weight: 700;
@@ -145,17 +168,20 @@ const pastValidUntil = computed(() => {
 
 .refresh {
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  padding: 0.25rem 0.625rem;
-  min-height: 2rem;
+  border-radius: var(--radius-pill);
+  background: var(--bg-shell);
+  padding: 0.25rem 0.75rem;
+  min-height: 1.875rem;
   font-size: 0.75rem;
+  font-weight: 600;
   color: var(--ink-primary);
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .refresh:hover:not(:disabled) {
   background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 
 .refresh:disabled {
@@ -184,5 +210,6 @@ const pastValidUntil = computed(() => {
 .warn {
   color: var(--status-warn);
   font-size: 0.75rem;
+  font-weight: 500;
 }
 </style>

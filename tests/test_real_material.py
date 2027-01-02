@@ -11,6 +11,8 @@ from FRS.agent.real_material import ObservedMaterial, RealMaterialError
 from FRS.core.candidate_search.search import BatchSelection
 from FRS.utils.crawling.realdata_catalog import RealDataRun
 
+pytestmark = pytest.mark.windows
+
 OBSERVED = datetime(2026, 10, 21, tzinfo=timezone.utc)
 RUN_ID = "real-data-synthetic"
 

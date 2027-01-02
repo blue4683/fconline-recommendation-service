@@ -70,14 +70,14 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
       :aria-label="emptyMode ? `${formation} 전술 보드 대기 화면` : `${formation} 전술 보드. 선수를 선택하면 우측 스카우팅 상세 패널이 갱신됩니다.`"
     >
       <svg class="pitch-lines" viewBox="0 0 800 680" preserveAspectRatio="none" aria-hidden="true">
-        <polygon points="105,22 695,22 778,658 22,658" fill="none" stroke="currentColor" stroke-width="1.5" />
-        <line x1="65" y1="330" x2="735" y2="330" stroke="currentColor" stroke-width="1.5" />
-        <ellipse cx="400" cy="330" rx="96" ry="70" fill="none" stroke="currentColor" stroke-width="1.5" />
-        <circle cx="400" cy="330" r="3.5" fill="currentColor" />
-        <polygon points="260,22 540,22 555,108 245,108" fill="none" stroke="currentColor" stroke-width="1.5" />
-        <polygon points="335,22 465,22 472,56 328,56" fill="none" stroke="currentColor" stroke-width="1.5" />
-        <polygon points="220,545 580,545 605,658 195,658" fill="none" stroke="currentColor" stroke-width="1.5" />
-        <polygon points="315,612 485,612 496,658 304,658" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <rect x="44" y="24" width="712" height="632" rx="10" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <line x1="44" y1="340" x2="756" y2="340" stroke="currentColor" stroke-width="1.5" />
+        <circle cx="400" cy="340" r="80" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <circle cx="400" cy="340" r="4" fill="currentColor" />
+        <rect x="235" y="24" width="330" height="108" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <rect x="325" y="24" width="150" height="46" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <rect x="235" y="548" width="330" height="108" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <rect x="325" y="610" width="150" height="46" fill="none" stroke="currentColor" stroke-width="1.5" />
       </svg>
 
       <template v-if="emptyMode">
@@ -161,6 +161,7 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
 
 .gain {
   font-size: 0.625rem;
+  font-weight: 700;
   color: var(--status-verified);
 }
 
@@ -173,10 +174,11 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
   width: 100%;
   min-height: 41rem;
   aspect-ratio: 800 / 680;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 42%, var(--bg-pitch-center) 0%, var(--bg-pitch) 68%, #091b13 100%);
+  background: radial-gradient(ellipse at 50% 40%, var(--bg-pitch-center) 0%, var(--bg-pitch) 64%, var(--bg-pitch-edge) 100%);
   border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-md);
 }
 
 .pitch-lines {
@@ -199,35 +201,37 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
 }
 
 .empty-pos {
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   font-weight: 700;
-  color: #c5e3d3;
-  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.88);
+  letter-spacing: 0.03em;
 }
 
 .empty-plus {
   width: 78px;
-  height: 76px;
-  border: 1px dashed rgba(168, 224, 195, 0.34);
-  border-radius: var(--radius-md);
-  background: rgba(12, 29, 22, 0.65);
+  height: 74px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.34);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   display: grid;
   place-items: center;
-  color: rgba(197, 227, 211, 0.7);
+  color: rgba(255, 255, 255, 0.72);
   font-size: 1.25rem;
   font-weight: 500;
 }
 
 .empty-pill {
   font-size: 0.625rem;
-  color: #b7d7c6;
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: rgba(8, 20, 15, 0.82);
-  border: 1px solid rgba(168, 224, 195, 0.2);
+  color: rgba(255, 255, 255, 0.82);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
 }
 
-/* 다크 크롬 선수 카드 + 외부 가격 필 */
+/* Apple 적응형 글래스 선수 카드 + 외부 가격 필 */
 .slot-anchor {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -237,34 +241,32 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
 }
 
 .pitch-node {
-  width: 98px;
-  height: 94px;
-  padding: 6px 7px 5px;
-  background: linear-gradient(165deg, #212c36 0%, #141b22 100%);
-  border: 1px solid #354555;
-  border-top: 2px solid #ca8a04;
-  border-radius: var(--radius-md);
+  width: 100px;
+  min-height: 94px;
+  padding: 7px 8px 6px;
+  background: var(--pitch-card-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1.5px solid var(--pitch-card-border);
+  border-radius: 13px;
+  box-shadow: var(--pitch-card-shadow);
   display: grid;
   grid-template-rows: auto 1fr;
   align-content: space-between;
   text-align: left;
   cursor: pointer;
-  color: var(--ink-primary);
-  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease;
-}
-
-.pitch-node[data-tier='platinum'] {
-  border-top-color: #94a3b8;
+  color: var(--pitch-card-ink);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .pitch-node:hover {
-  border-color: #647b91;
-  transform: translateY(-2px);
+  transform: translateY(-2px) scale(1.02);
+  border-color: var(--accent-emerald-bright);
 }
 
 .pitch-node.selected {
-  border: 2px solid var(--accent-emerald);
-  background: linear-gradient(165deg, #1d352a 0%, #121d18 100%);
+  border: 2px solid var(--accent-emerald-bright);
+  box-shadow: 0 0 0 3px var(--accent-emerald-ring), var(--pitch-card-shadow);
 }
 
 .card-head {
@@ -281,16 +283,16 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
 }
 
 .ovr {
-  font-size: 1.375rem;
+  font-size: 1.3125rem;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--pitch-card-ink);
 }
 
 .pos {
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
   font-weight: 700;
-  color: var(--ink-muted);
-  letter-spacing: 0.04em;
+  color: var(--pitch-card-sub);
+  letter-spacing: 0.02em;
 }
 
 .head-right {
@@ -305,7 +307,7 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
   height: 22px;
   display: grid;
   place-items: center;
-  color: var(--ink-muted);
+  color: var(--pitch-card-sub);
 }
 
 .hex-svg {
@@ -319,12 +321,12 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
   position: relative;
   font-size: 0.5625rem;
   font-weight: 700;
-  color: var(--ink-primary);
+  color: var(--pitch-card-ink);
   line-height: 1;
 }
 
 .grade-tag {
-  padding: 0 3px;
+  padding: 0 4px;
   font-size: 0.625rem;
   line-height: 1.3;
 }
@@ -333,8 +335,9 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
   display: grid;
   align-self: end;
   gap: 1px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 5px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border-subtle);
   min-width: 0;
 }
 
@@ -344,7 +347,7 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
   max-width: 100%;
   font-size: 0.5625rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   color: var(--accent-emerald);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -355,7 +358,7 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
   display: block;
   font-size: 0.75rem;
   font-weight: 700;
-  color: #f8fafc;
+  color: var(--pitch-card-ink);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -365,22 +368,23 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
 .off-tag {
   font-size: 0.625rem;
   font-weight: 600;
-  color: var(--text-muted, #cbd5e1);
+  color: var(--pitch-card-sub);
 }
 
 .sub-score {
   font-size: 0.625rem;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--status-verified);
 }
 
 .price-pill {
   max-width: 148px;
-  padding: 1px 7px;
-  border-radius: var(--radius-sm);
-  background: rgba(11, 16, 20, 0.92);
-  border: 1px solid #2b3a47;
-  color: #e2e8f0;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #f5f5f7;
   font-size: 0.625rem;
   font-weight: 600;
   line-height: 1.35;
@@ -390,7 +394,7 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
 }
 
 .pitch-footer {
-  margin-top: 0.625rem;
+  margin-top: 0.6875rem;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -401,11 +405,11 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
 }
 
 .formation-tag {
-  padding: 0.125rem 0.5rem;
+  padding: 0.1875rem 0.625rem;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  font-size: 0.875rem;
+  border-radius: var(--radius-pill);
+  background: var(--bg-shell);
+  font-size: 0.8125rem;
   font-weight: 700;
   color: var(--ink-primary);
 }
@@ -425,9 +429,10 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
     font-size: 1rem;
   }
   .pitch-node {
-    width: 68px;
-    height: 66px;
-    padding: 4px;
+    width: 70px;
+    min-height: 66px;
+    padding: 4px 5px;
+    border-radius: 10px;
   }
   .ovr {
     font-size: 1rem;
@@ -443,29 +448,16 @@ const emptySlots = computed(() => FORMATION_SLOTS[props.formation] ?? FORMATION_
     font-size: 0.5rem;
   }
   .grade-tag {
-    padding: 0 2px;
+    padding: 0 3px;
     font-size: 0.5625rem;
   }
-  .season-tag {
-  display: inline-block;
-  width: fit-content;
-  max-width: 100%;
-  font-size: 0.5625rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--accent-emerald);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.name {
+  .name {
     font-size: 0.625rem;
   }
   .price-pill {
     max-width: 96px;
     font-size: 0.5625rem;
-    padding: 0 4px;
+    padding: 1px 6px;
   }
 }
 </style>

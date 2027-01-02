@@ -1,30 +1,57 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import type { ProgressPayload } from '../contracts/webAgentV1';
 import type { SquadV2 } from '../contracts/webAgentV2';
 import type { AnyFinalResult, Outcome } from '../services/agentSession';
 import type { Phase } from '../services/useRecommendation';
 import { diagnosisText } from '../utils/diagnosis';
 import { bigIntRatioPercent, formatTime, groupDigits, koreanUnits } from '../utils/format';
+import { collectSubject, latestStep, parseCollectRatio } from '../utils/progress';
+import ActivitySpinner from './ActivitySpinner.vue';
 
-const props = defineProps<{
-  phase: Phase;
-  outcome: Outcome | null;
-  expired: boolean;
-  observedAt: string | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    phase: Phase;
+    outcome: Outcome | null;
+    expired: boolean;
+    observedAt: string | null;
+    steps?: readonly ProgressPayload[];
+  }>(),
+  {
+    steps: () => [],
+  },
+);
 
-type StripTone = 'idle' | 'running' | 'verified' | 'info' | 'warn' | 'alert';
+type StripTone = 'idle' | 'running' | 'collecting' | 'verified' | 'info' | 'warn' | 'alert';
 
 const final = computed<AnyFinalResult | null>(() => (props.outcome?.kind === 'final' ? props.outcome.result : null));
 const isV2 = computed(() => final.value !== null && 'objective' in final.value);
+
+const activeStep = computed(() => (props.phase === 'running' ? latestStep(props.steps) : null));
+const collectRatio = computed(() => (activeStep.value?.stage === 'collect' ? parseCollectRatio(activeStep.value) : null));
 
 const view = computed<{
   tone: StripTone;
   badge: string;
   alertReason: string | null;
+  runningCopy?: string;
 }>(() => {
   if (props.phase === 'running') {
-    return { tone: 'running', badge: 'SOLVING · CP-SAT STREAM', alertReason: null };
+    if (activeStep.value?.stage === 'collect') {
+      const ratioText = collectRatio.value ? ` (${collectRatio.value.done}/${collectRatio.value.expected} · ${collectRatio.value.percent}%)` : '';
+      return {
+        tone: 'collecting',
+        badge: collectSubject(activeStep.value) === '가격' ? 'COLLECTING · LIVE PRICE SYNC' : 'COLLECTING · LIVE PLAYER SYNC',
+        alertReason: null,
+        runningCopy: `${activeStep.value.message}${ratioText}`,
+      };
+    }
+    return {
+      tone: 'running',
+      badge: 'SOLVING · CP-SAT STREAM',
+      alertReason: null,
+      runningCopy: activeStep.value?.message ?? '최적 스쿼드 조합을 탐색하고 독립 검증기로 재확인합니다',
+    };
   }
   const o = props.outcome;
   if (!o) {
@@ -169,10 +196,12 @@ const timeStampText = computed(() => {
 
     <div v-else class="single-strip">
       <div class="strip-left">
-        <span class="dot" aria-hidden="true" />
+        <ActivitySpinner v-if="phase === 'running'" :size="15" class="strip-spinner" />
+        <span v-else class="dot" aria-hidden="true" />
         <span class="badge-mono mono">{{ view.badge }}</span>
       </div>
       <p v-if="view.alertReason" class="alert-reason">{{ view.alertReason }}</p>
+      <span v-else-if="view.runningCopy" class="running-copy">{{ view.runningCopy }}</span>
       <span v-else class="standby-copy">OR-Tools CP-SAT 조합 최적화 및 독립 검증기</span>
       <span class="strip-right mono">{{ timeStampText }}</span>
     </div>
@@ -183,11 +212,23 @@ const timeStampText = computed(() => {
 .status-strip {
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
 }
 
 .status-strip[data-tone='verified'] {
-  border-color: rgba(52, 211, 153, 0.45);
+  border-color: var(--accent-emerald-ring);
+}
+
+.status-strip[data-tone='running'] {
+  border-color: var(--accent-emerald-ring);
+  background: var(--accent-emerald-dim);
+}
+
+.status-strip[data-tone='collecting'] {
+  border-color: var(--status-crawl-ring);
+  background: var(--status-crawl-bg);
 }
 
 .status-strip[data-tone='alert'] {
@@ -196,7 +237,7 @@ const timeStampText = computed(() => {
 }
 
 .status-strip[data-tone='warn'] {
-  border-color: rgba(251, 191, 36, 0.45);
+  border-color: rgba(255, 149, 0, 0.35);
   background: var(--status-warn-bg);
 }
 
@@ -206,8 +247,8 @@ const timeStampText = computed(() => {
 }
 
 .kpi-cell {
-  padding: 0.75rem 1.125rem;
-  border-left: 1px dashed var(--border-subtle);
+  padding: 0.9375rem 1.25rem;
+  border-left: 1px solid var(--border-subtle);
   display: grid;
   gap: 0.25rem;
   align-content: start;
@@ -221,13 +262,13 @@ const timeStampText = computed(() => {
 .cell-head {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.4375rem;
 }
 
 .cell-main {
-  font-size: clamp(1.25rem, 2vw, 1.625rem);
+  font-size: clamp(1.25rem, 2vw, 1.5rem);
   font-weight: 700;
-  line-height: 1.15;
+  line-height: 1.2;
   color: var(--ink-primary);
   overflow-wrap: anywhere;
 }
@@ -237,8 +278,8 @@ const timeStampText = computed(() => {
 }
 
 .val-dim {
-  font-size: 1rem;
-  font-weight: 600;
+  font-size: 0.9375rem;
+  font-weight: 500;
   color: var(--ink-muted);
 }
 
@@ -256,16 +297,18 @@ const timeStampText = computed(() => {
 
 .meter-track {
   flex: 1 1 auto;
-  height: 4px;
-  background: var(--bg-elevated);
-  border-radius: 2px;
+  height: 5px;
+  background: var(--seg-bg);
+  border-radius: var(--radius-pill);
   overflow: hidden;
 }
 
 .meter-fill {
   display: block;
   height: 100%;
-  background: var(--accent-emerald);
+  border-radius: var(--radius-pill);
+  background: var(--accent-emerald-bright);
+  transition: width 240ms ease;
 }
 
 .single-strip {
@@ -273,8 +316,8 @@ const timeStampText = computed(() => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem 1.25rem;
-  padding: 0.625rem 1rem;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem 1.125rem;
   font-size: 0.8125rem;
 }
 
@@ -285,39 +328,57 @@ const timeStampText = computed(() => {
   flex-shrink: 0;
 }
 
+.strip-spinner {
+  color: var(--accent-emerald);
+}
+
+.status-strip[data-tone='collecting'] .strip-spinner {
+  color: var(--status-crawl);
+}
+
 .dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
   background: var(--ink-muted);
 }
 
-.status-strip[data-tone='verified'] .dot {
-  background: var(--accent-emerald);
+.status-strip[data-tone='verified'] .dot,
+.status-strip[data-tone='idle'] .dot {
+  background: var(--accent-emerald-bright);
 }
 
-.status-strip[data-tone='running'] .dot,
+.status-strip[data-tone='running'] .dot {
+  background: var(--accent-emerald-bright);
+}
+
+.status-strip[data-tone='collecting'] .dot,
 .status-strip[data-tone='info'] .dot {
-  background: var(--status-info);
+  background: var(--status-crawl);
 }
 
 .status-strip[data-tone='warn'] .dot {
-  background: var(--status-warn);
+  background: var(--status-warn-bright);
 }
 
 .status-strip[data-tone='alert'] .dot {
-  background: var(--status-alert);
+  background: var(--status-alert-bright);
 }
 
 .badge-mono {
   font-size: 0.75rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   color: var(--ink-primary);
 }
 
-.status-strip[data-tone='verified'] .badge-mono {
+.status-strip[data-tone='verified'] .badge-mono,
+.status-strip[data-tone='running'] .badge-mono {
   color: var(--status-verified);
+}
+
+.status-strip[data-tone='collecting'] .badge-mono {
+  color: var(--status-crawl);
 }
 
 .status-strip[data-tone='alert'] .badge-mono {
@@ -339,6 +400,12 @@ const timeStampText = computed(() => {
   color: var(--status-warn);
 }
 
+.running-copy {
+  color: var(--ink-primary);
+  font-weight: 500;
+  flex: 1 1 auto;
+}
+
 .standby-copy {
   color: var(--ink-muted);
   flex: 1 1 auto;
@@ -355,7 +422,7 @@ const timeStampText = computed(() => {
     grid-template-columns: repeat(2, 1fr);
   }
   .kpi-cell {
-    border-top: 1px dashed var(--border-subtle);
+    border-top: 1px solid var(--border-subtle);
   }
   .kpi-cell:nth-child(1),
   .kpi-cell:nth-child(2) {
@@ -372,7 +439,7 @@ const timeStampText = computed(() => {
   }
   .kpi-cell {
     border-left: 0;
-    border-top: 1px dashed var(--border-subtle);
+    border-top: 1px solid var(--border-subtle);
   }
   .kpi-cell:first-child {
     border-top: 0;

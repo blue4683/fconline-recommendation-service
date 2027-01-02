@@ -72,6 +72,7 @@ function totalOvr(): number {
               {{ row.name }}
               <span v-if="pinnedSlots?.includes(row.slot)" class="owned-tag" data-testid="row-pinned">고정</span>
               <span v-if="isOwned(row)" class="owned-tag" data-testid="row-owned">보유</span>
+              <span v-if="'assumed_trait' in row && row.assumed_trait" class="owned-tag" data-testid="row-assumed-trait">특성 가정: {{ row.assumed_trait }}</span>
               <span class="id mono">spid {{ row.spid }}</span>
             </td>
             <td class="num">
@@ -109,18 +110,21 @@ function totalOvr(): number {
 
 <style scoped>
 .owned-tag {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 0 0.25rem;
+  background: var(--accent-emerald-dim);
+  border-radius: 6px;
+  padding: 0.0625rem 0.375rem;
+  margin-left: 0.25rem;
   font-size: 0.6875rem;
   font-weight: 700;
   color: var(--status-verified);
 }
 
 .purchase {
-  padding: 0.5rem 1rem;
+  padding: 0.6875rem 1.125rem;
   font-size: 0.75rem;
   color: var(--ink-secondary);
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border-subtle);
   overflow-wrap: anywhere;
 }
 
@@ -132,7 +136,8 @@ function totalOvr(): number {
 .report-table-card {
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 
@@ -142,9 +147,8 @@ function totalOvr(): number {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem 1rem;
-  padding: 0.6875rem 1rem;
+  padding: 0.875rem 1.125rem;
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
 }
 
 .table-hint {
@@ -166,24 +170,24 @@ table {
 
 th,
 td {
-  padding: 0.5625rem 0.875rem;
+  padding: 0.6875rem 1rem;
   text-align: left;
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: middle;
 }
 
 .col-label {
-  font-size: var(--step--2);
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--ink-muted);
-  background: var(--bg-shell);
+  background: var(--bg-elevated);
 }
 
 .roster-row {
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color 140ms ease;
 }
 
 .roster-row:hover {
@@ -195,7 +199,7 @@ td {
 }
 
 .slot-cell {
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
   font-weight: 700;
   color: var(--ink-primary);
 }
@@ -231,14 +235,14 @@ td {
 tfoot th,
 tfoot td {
   border-bottom: 0;
-  border-top: 2px solid var(--border-strong);
+  border-top: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   font-weight: 700;
   color: var(--ink-primary);
 }
 
 .total-label {
-  font-size: var(--step--2);
-  letter-spacing: 0.06em;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
 }
 </style>

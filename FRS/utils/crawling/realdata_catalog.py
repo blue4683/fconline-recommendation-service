@@ -184,6 +184,35 @@ class NationSpec:
 
 
 @dataclass(frozen=True)
+class TeamColorSpec:
+    """팀컬러 ID로 명단을 거른다. 클럽 항목이 없는 소속과 특성 팀컬러에 쓴다."""
+
+    name: str
+    team_color_id: int
+    category: str
+
+    def __post_init__(self):
+        if (
+            not isinstance(self.name, str)
+            or not self.name.strip()
+            or type(self.team_color_id) is not int
+            or self.team_color_id <= 0
+            or self.category not in ("affiliation", "feature")
+        ):
+            raise ValueError("팀컬러 이름, ID, 종류는 확인한 값으로 명시해야 합니다.")
+
+    kind = "team_color"
+
+    def form_ids(self):
+        return dict(
+            n4LeagueId="0",
+            n4TeamId="0",
+            teamcolorid=str(self.team_color_id),
+            strTeamColorCategory=self.category,
+        )
+
+
+@dataclass(frozen=True)
 class SeasonSpec:
     """시즌 필터 대상. `extra_ids`는 여러 시즌을 한 번에 검색할 때만 쓴다."""
 
@@ -669,6 +698,54 @@ def ability_form(spid, level):
 
 def bonus_delta(level):
     return BONUSES[level - 1] - BONUSES[4]
+
+
+def graded_records(card, salary):
+    """5강 카드와 급여에서 (5~11강 급여, 6~11강 능력치)를 만든다.
+
+    급여는 강화와 무관하고 능력치와 OVR은 강화 보너스의 차이만큼 오른다.
+    """
+    salaries, reinforcements = [], []
+    for level in SUPPORTED_REINFORCEMENTS:
+        salaries.append(
+            salary
+            if level == 5
+            else CardSalary.model_validate(
+                {
+                    **salary.model_dump(),
+                    "reinforce_level": level,
+                    "version": f"{salary.version}-same-salary-{level}",
+                }
+            )
+        )
+        if level == 5:
+            continue
+        delta = bonus_delta(level)
+        reinforcements.append(
+            ReinforceStats(
+                **card.model_dump(
+                    include={
+                        "batch_id",
+                        "source",
+                        "observed_at",
+                        "delete_after",
+                        "spid",
+                        "status",
+                        "valid_until",
+                    }
+                ),
+                version=f"{card.version}-derived-{level}",
+                reinforce_level=level,
+                baseline_reinforce_level=5,
+                baseline_card_version=card.version,
+                stats_delta={name: delta for name in card.stats},
+                position_ovr={
+                    position: value + delta
+                    for position, value in card.position_ovr.items()
+                },
+            )
+        )
+    return salaries, reinforcements
 
 
 def _identity(row):
@@ -1350,47 +1427,11 @@ class RealDataRun:
             )
 
     def add_card(self, parsed):
-        card, salary = parsed.card, parsed.salary
+        card = parsed.card
+        salaries, reinforcements = graded_records(card, parsed.salary)
         self.records["player_card"].append(card)
-        for level in SUPPORTED_REINFORCEMENTS:
-            self.records["card_salary"].append(
-                salary
-                if level == 5
-                else CardSalary.model_validate(
-                    {
-                        **salary.model_dump(),
-                        "reinforce_level": level,
-                        "version": f"{salary.version}-same-salary-{level}",
-                    }
-                )
-            )
-            if level == 5:
-                continue
-            delta = bonus_delta(level)
-            self.records["reinforce_stats"].append(
-                ReinforceStats(
-                    **card.model_dump(
-                        include={
-                            "batch_id",
-                            "source",
-                            "observed_at",
-                            "delete_after",
-                            "spid",
-                            "status",
-                            "valid_until",
-                        }
-                    ),
-                    version=f"{card.version}-derived-{level}",
-                    reinforce_level=level,
-                    baseline_reinforce_level=5,
-                    baseline_card_version=card.version,
-                    stats_delta={name: delta for name in card.stats},
-                    position_ovr={
-                        position: value + delta
-                        for position, value in card.position_ovr.items()
-                    },
-                )
-            )
+        self.records["card_salary"].extend(salaries)
+        self.records["reinforce_stats"].extend(reinforcements)
 
     def catalog_salaries(self):
         """목록의 5강 급여를 관측 그대로 남긴다. 합칠 때 기존 배치 급여와 대조한다."""
@@ -1667,6 +1708,7 @@ def live_fetch(session, *, pacer=None):
     pacer = pacer or SendStartPacer()
 
     def send(url, form, resource):
+        # 폼이 없으면 GET이다(팀컬러 목록).
         stamp = None
 
         def transport(method, target, **options):
@@ -1679,7 +1721,7 @@ def live_fetch(session, *, pacer=None):
             result = fetch_url(
                 (url, None, None),
                 policy=RequestPolicy(max_retries=0),
-                method="POST",
+                method="GET" if form is None else "POST",
                 data=form,
                 transport=transport,
                 wait_before_attempt=pacer.wait,

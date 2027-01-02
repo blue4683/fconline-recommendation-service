@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import pickle
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
 import pytest
 from test_load_observed import FakeDatabase
@@ -38,7 +40,8 @@ NAMES = {
 }
 
 
-def records():
+@lru_cache(maxsize=1)
+def _records():
     material = generate_synthetic_material(
         SyntheticLeagueSpec(
             run_id="synthetic-release",
@@ -47,7 +50,11 @@ def records():
             members_per_family=3,
         )
     )
-    return material.to_dict()["records"]
+    return pickle.dumps(material.to_dict()["records"])
+
+
+def records():
+    return pickle.loads(_records())
 
 
 def write_run(processed, run_id, *, change=None, **report):

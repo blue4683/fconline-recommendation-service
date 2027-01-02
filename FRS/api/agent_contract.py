@@ -559,6 +559,11 @@ class WebTie(WireModel):
         return self
 
 
+class WebDataNotice(WireModel):
+    # 가격을 확인하지 못해 뺀 카드 수
+    unpriced_cards: Annotated[int, Field(strict=True, ge=1)]
+
+
 class WebFinalV2(WebFinal):
     conditions: WebConditionsV2 | None
     squad: WebSquadV2 | None
@@ -567,10 +572,12 @@ class WebFinalV2(WebFinal):
     diagnosis: WebDiagnosis | None = None
     # OVR 방식 optimal 결과에는 항상 있고 다른 결과에는 없다.
     tie: WebTie | None = None
+    # 가격을 확인하지 못한 카드를 빼고 추천했을 때만 싣는다.
+    data_notice: WebDataNotice | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent(self, handler):
-        return _without_absent(handler(self), ("diagnosis", "tie"))
+        return _without_absent(handler(self), ("diagnosis", "tie", "data_notice"))
 
     @model_validator(mode="after")
     def consistent(self):
@@ -600,7 +607,8 @@ class WebFinalV2(WebFinal):
         WebFinal.model_validate(
             {
                 **self.model_dump(
-                    mode="json", exclude={"objective", "diagnosis", "tie"}
+                    mode="json",
+                    exclude={"objective", "diagnosis", "tie", "data_notice"},
                 ),
                 "conditions": conditions,
                 "squad": None

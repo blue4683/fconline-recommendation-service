@@ -29,7 +29,7 @@ from FRS.schema.models import (
     TeamColor,
     TeamColorType,
 )
-from FRS.schema.scope import SUPPORTED_REINFORCEMENTS
+from FRS.schema.scope import SUPPORTED_REINFORCEMENTS, usable_card
 from FRS.utils.crawling.realdata_catalog import LIST_STAT_NAMES, graded_records
 
 BASE_LEVEL = 5
@@ -136,9 +136,12 @@ class LiveMaterial:
             price_margin=price_margin,
         )
 
-    def snapshot(self, t0, *, teams=(), spids=()):
-        """이 클럽들의 소속 카드와 지정한 카드를 읽은 요청 하나의 공급기."""
-        return LiveSnapshot(self, utc(t0), tuple(teams), tuple(spids))
+    def snapshot(self, t0, *, teams=(), spids=(), drop_stale=None):
+        """이 클럽들의 소속 카드와 지정한 카드를 읽은 요청 하나의 공급기.
+
+        `drop_stale`을 주면 남은 유효시간이 그 이하인 가격은 빼고 `unpriced`에 센다.
+        """
+        return LiveSnapshot(self, utc(t0), tuple(teams), tuple(spids), drop_stale)
 
     def _cards(self, selector):
         return _find(self.database, "player_card", PlayerCardDoc, selector)
@@ -197,7 +200,7 @@ class LiveSnapshot:
 
     data_mode = "observed"
 
-    def __init__(self, source, t0, teams, spids):
+    def __init__(self, source, t0, teams, spids, drop_stale=None):
         self.t0 = t0
         self.batch_id = f"live-{t0:%Y%m%dT%H%M%S}{t0.microsecond // 1000:03d}Z"
         self._teams = frozenset(teams)
@@ -212,6 +215,26 @@ class LiveSnapshot:
         self._rows, self._members = {}, {name: set() for name in self._teams}
         prices = source.prices(cards)
         memberships = source._memberships(cards)
+        stamps = [price.observed_at for price in prices.values()]
+        self.price_checked_at = max(stamps, default=None)
+        stale = set()
+        if drop_stale is not None:
+            for spid in cards:
+                price = prices.get(spid)
+                if (
+                    price is None
+                    or price_deadline(price, source.season_policy) <= t0 + drop_stale
+                ):
+                    stale.add(spid)
+        self.unpriced = frozenset(spid for spid in stale if usable_card(spid))
+        self.priced = any(
+            value is not None
+            for spid, price in prices.items()
+            if spid not in stale
+            for value in price.prices.values()
+        )
+        for spid in stale:
+            prices.pop(spid, None)
         digest = []
         for spid, card in sorted(cards.items()):
             rows = self._convert(

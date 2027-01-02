@@ -15,8 +15,10 @@ import httpx2
 from dotenv import load_dotenv
 from pydantic import AwareDatetime, Field, model_validator
 from pydantic_core import PydanticCustomError
+from pymongo.errors import PyMongoError
 
 from FRS.agent.json_contract import strict_json
+from FRS.agent.live_material import LiveMaterial
 from FRS.agent.material import (
     SyntheticLeagueSpec,
     SyntheticMaterial,
@@ -31,6 +33,7 @@ from FRS.agent.real_material import RUN_ID_PATTERN, ObservedMaterial
 from FRS.agent.release import is_release_id
 from FRS.agent.rule_selection import RuleIDSelector
 from FRS.api.agent_contract import WireModel
+from FRS.api.agent_live import LIVE_BATCH, READY_WINDOW, LiveRuntime
 from FRS.api.agent_projection import SelectionProvenance
 from FRS.core.candidate_search.search import BatchSelection
 from FRS.core.freshness import load_season_policy
@@ -47,8 +50,12 @@ from FRS.core.squad_recommend.objective import (
     OvrValueObjective,
 )
 from FRS.core.squad_recommend.stat_score import STAT_SCORE, StatScoreObjective
+from FRS.crawl.settings import CrawlSettings
+from FRS.crawl.worker import Crawler
 from FRS.schema.models import DataStatus
 from FRS.schema.scope import ROOT
+from FRS.utils.crawling.realdata_catalog import LIST_STAT_NAMES
+from FRS.utils.db.live_store import LiveStoreError, live_client
 
 HEALTH_SCHEMA = "agent-health.v2"
 HEALTH_SCHEMA_V3 = "agent-health.v3"
@@ -188,7 +195,7 @@ _NOT_MATERIAL = {
 
 class AgentSettings(WireModel):
     data_mode: Literal["synthetic", "observed"] = "synthetic"
-    material_source: Literal["file", "mongodb"] = "file"
+    material_source: Literal["file", "mongodb", "live"] = "file"
     run_id: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")]
     observed_at: AwareDatetime | None
     model: Literal["qwen3:8b"]
@@ -209,6 +216,10 @@ class AgentSettings(WireModel):
                 raise ValueError("합성 모드에서는 관측 DB 공급기를 사용할 수 없습니다.")
             if self.observed_at is None:
                 raise ValueError("합성 자료의 관측 시각을 명시해야 합니다.")
+        elif self.material_source == "live":
+            # 요청마다 frs_live의 현재 값을 읽으므로 실행 ID를 고르지 않는다.
+            if self.observed_at is not None or self.run_id != LIVE_BATCH:
+                raise ValueError("live 공급기는 실행 ID와 관측 시각을 받지 않습니다.")
         elif self.observed_at is not None or not (
             re.fullmatch(RUN_ID_PATTERN, self.run_id) or is_release_id(self.run_id)
         ):
@@ -221,11 +232,13 @@ class AgentSettings(WireModel):
         load_dotenv(ROOT / ".env", override=False)
         mode = os.environ.get("AGENT_DATA_MODE", "") or "synthetic"
         observed_at = os.environ.get("AGENT_OBSERVED_AT", "")
+        source = os.environ.get("AGENT_MATERIAL_SOURCE", "") or "file"
         return cls.model_validate(
             dict(
                 data_mode=mode,
-                material_source=os.environ.get("AGENT_MATERIAL_SOURCE", "") or "file",
-                run_id=os.environ.get("AGENT_RUN_ID", ""),
+                material_source=source,
+                run_id=os.environ.get("AGENT_RUN_ID", "")
+                or (LIVE_BATCH if source == "live" else ""),
                 observed_at=None
                 if mode == "observed" and not observed_at
                 else datetime.fromisoformat(observed_at),
@@ -318,9 +331,11 @@ class AgentService:
         expected_type = (
             SyntheticMaterial
             if self.settings.data_mode == "synthetic"
-            else {"file": ObservedMaterial, "mongodb": MongoObservedMaterial}[
-                self.settings.material_source
-            ]
+            else {
+                "file": ObservedMaterial,
+                "mongodb": MongoObservedMaterial,
+                "live": LiveRuntime,
+            }[self.settings.material_source]
         )
         if type(self.material) is not expected_type:
             raise ValueError("검증 가능한 자료 모드별 서비스 설정이 필요합니다.")
@@ -352,6 +367,9 @@ class AgentService:
                 for rows in data["records"].values()
                 for r in rows
             )
+        elif self.live:
+            batches = self.material.batches.model_dump()
+            observed_at, deadline = self.material.started_at, None
         else:
             if self.material.run_id != self.settings.run_id:
                 raise ValueError("시작 설정과 관측 실행이 일치하지 않습니다.")
@@ -372,13 +390,17 @@ class AgentService:
             id=self.material.material_id,
             batches=batches,
             observed_at=observed_at.isoformat(),
-            valid_until=deadline.isoformat(),
+            valid_until=None if deadline is None else deadline.isoformat(),
         )
         object.__setattr__(self, "_metadata", json.dumps(metadata).encode())
 
     @property
     def data_mode(self):
         return self.settings.data_mode
+
+    @property
+    def live(self):
+        return self.settings.material_source == "live"
 
     @property
     def material_id(self):
@@ -425,6 +447,9 @@ class AgentService:
             # v2는 모델 없는 상태를 표현할 수 없다.
             raise ValueError("선택기에 맞는 상태 계약이 필요합니다.")
         metadata = json.loads(self._metadata)
+        if self.live:
+            # 자료의 기한은 요청마다 본다. 여기서는 요청을 받는 창만 알린다.
+            metadata["valid_until"] = (now + READY_WINDOW).isoformat()
         deadline = datetime.fromisoformat(metadata["valid_until"])
         reason = None
         if now < datetime.fromisoformat(metadata["observed_at"]) or now >= deadline:
@@ -467,6 +492,23 @@ class AgentService:
         return state
 
 
+def open_live(clock):
+    """frs_live에 접속하고 수집기를 만든다. 수집기는 앱이 시작할 때 켠다."""
+    try:
+        client = live_client()
+        try:
+            client.ping()
+            crawler = Crawler(client.db, settings=CrawlSettings.from_env(), clock=clock)
+            source = LiveMaterial(client.db)
+            return LiveRuntime(source, crawler, clock=clock, client=client)
+        except BaseException:
+            client.close()
+            raise
+    except (PyMongoError, LiveStoreError) as error:
+        # 서버는 켜지고 준비되지 않음으로 남는다.
+        raise OSError("frs_live를 열지 못했습니다.") from error
+
+
 def build_service(
     settings,
     *,
@@ -475,6 +517,7 @@ def build_service(
     processed_root=None,
     mongo_client_factory=None,
     objective_settings=None,
+    live_factory=None,
 ):
     if type(settings) is not AgentSettings:
         raise ValueError("명시한 Agent 시작 설정이 필요합니다.")
@@ -483,6 +526,8 @@ def build_service(
         material = generate_synthetic_material(
             SyntheticLeagueSpec(**settings.model_dump(exclude=_NOT_MATERIAL))
         )
+    elif settings.material_source == "live":
+        material = (live_factory or open_live)(clock)
     else:
         root = processed_root or ROOT / "data" / "processed"
         if settings.material_source == "mongodb":
@@ -510,9 +555,17 @@ def build_service(
     missing = ()
     if objective is not None:
         # 없는 능력치를 OVR이나 기본값으로 대신하지 않고 방식을 끈다.
-        missing = missing_abilities(
-            objective.policy, material.load(material.batches)["cards"]
-        )
+        if settings.material_source == "live":
+            # 목록 검색이 항상 주는 능력치만 있다고 본다.
+            missing = tuple(
+                name
+                for name in objective.policy.required_stats()
+                if name not in LIST_STAT_NAMES
+            )
+        else:
+            missing = missing_abilities(
+                objective.policy, material.load(material.batches)["cards"]
+            )
         if missing:
             objective, reason = None, "missing_abilities"
     rule = settings.selector == "rule"

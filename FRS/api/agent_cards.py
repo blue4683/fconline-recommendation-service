@@ -32,6 +32,9 @@ class CardUnavailable(LookupError):
 
 def season_labels(material):
     """시즌 코드 파일은 선택 사항이다. 없거나 형식이 다르면 코드를 비워 둔다."""
+    # live 공급기는 시즌 컬렉션의 코드를 쓴다.
+    if callable(getattr(type(material), "season_labels", None)):
+        return material.season_labels()
     path = getattr(material, "path", None) or getattr(
         getattr(material, "_reference", None), "path", None
     )

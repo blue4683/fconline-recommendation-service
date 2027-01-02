@@ -180,3 +180,47 @@ def test_cli_lists_without_touching_files(root, capsys):
     assert main(["--source", "nexon_web", "--root", str(root), "--skip-db"]) == 0
     assert json.loads(capsys.readouterr().out)["executed"] is False
     assert files(root) == before
+
+
+def live_database():
+    found = Database()
+    for name in ("player_card", "card_price__previous", "crawl_job", "crawl_state"):
+        found[name].insert_many([dict(_id=name)])
+    return found
+
+
+def test_the_web_source_also_deletes_the_live_database(root):
+    live = live_database()
+    planned = purge(
+        root, "nexon_web", database=database(), live_database=live, clock=lambda: NOW
+    )
+    assert planned["live_database"]["player_card"] == 1
+    assert live["player_card"].documents
+
+    report = purge(
+        root,
+        "nexon_web",
+        execute=True,
+        database=database(),
+        live_database=live,
+        clock=lambda: NOW,
+    )
+    assert report["status"] == "completed"
+    assert not any(report["live_database_after"].values())
+    assert not live["player_card"].documents
+    assert not live["card_price__previous"].documents
+    # 중단 상태는 남긴다. 지우면 확인 없이 다시 요청하게 된다.
+    assert live["crawl_state"].documents
+
+
+def test_another_source_keeps_the_live_database(root):
+    live = live_database()
+    purge(
+        root,
+        "nexon_api",
+        execute=True,
+        database=database(),
+        live_database=live,
+        clock=lambda: NOW,
+    )
+    assert live["player_card"].documents

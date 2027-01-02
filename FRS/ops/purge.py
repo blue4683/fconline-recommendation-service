@@ -2,7 +2,9 @@
 
 기본 실행은 지울 목록만 보여 주고 `--execute`가 있어야 지운다. 네트워크를 쓰지 않는다.
 대상은 `data/raw`, `data/processed`, 그 실행을 쓰는 공개 묶음, `data/reference`의 받은
-자료, `backups`, 그 배치로 학습한 모델, MongoDB의 문서와 적재 기록이다.
+자료, `backups`, 그 배치로 학습한 모델, MongoDB의 문서와 적재 기록이다. 웹 출처는
+live DB의 자료와 수집 작업·요청 이력도 지운다. 중단 상태(`crawl_state`)는 수집 값이 없고
+지우면 확인 없이 다시 요청하게 되므로 남긴다.
 
 출처가 섞였거나 알 수 없는 것은 지우지 않고 남아 있는 사본으로 표시한다. 섞인 실행
 폴더는 `--include-mixed`, 내용을 알 수 없는 백업은 `--all-backups`가 있어야 지운다.
@@ -19,9 +21,19 @@ from urllib.parse import urlsplit
 
 from FRS.agent.real_material import RUN_ID_PATTERN
 from FRS.schema.models import DOCUMENT_MODELS, SourceKind
+from FRS.utils.db.live_store import (
+    DATA_COLLECTIONS,
+    PREVIOUS,
+    STAGING,
+    live_database_name,
+)
 from FRS.utils.db.load_observed import LOAD_LOG
 
 SOURCES = tuple(kind.value for kind in SourceKind)
+# live DB의 문서는 모두 웹에서 온다.
+LIVE_COLLECTIONS = tuple(
+    name + suffix for name in DATA_COLLECTIONS for suffix in ("", STAGING, PREVIOUS)
+) + ("crawl_job", "crawl_log")
 REFERENCE_HOSTS = {
     "fconline.nexon.com": SourceKind.WEB.value,
     "open.api.nexon.com": SourceKind.API.value,
@@ -223,12 +235,26 @@ def database_purge(database, source, plan):
     }
 
 
+def live_plan(database, source):
+    if source != SourceKind.WEB.value:
+        return {}
+    return {name: database[name].count_documents({}) for name in LIVE_COLLECTIONS}
+
+
+def live_purge(database, plan):
+    for name, count in plan.items():
+        if count:
+            database[name].delete_many({})
+    return {name: database[name].count_documents({}) for name in plan}
+
+
 def purge(
     root,
     source,
     *,
     execute=False,
     database=None,
+    live_database=None,
     skip_db=False,
     include_mixed=False,
     all_backups=False,
@@ -252,6 +278,9 @@ def purge(
         runs=runs,
         targets=[_summary(root, kind, path) for kind, path in targets],
         database=None if database is None else database_plan(database, source, runs),
+        live_database=(
+            None if live_database is None else live_plan(live_database, source)
+        ),
         remaining_copies=remaining,
         synthetic_mode=SYNTHETIC_MODE,
     )
@@ -271,6 +300,12 @@ def purge(
             )
             if any(report["database"]["after"].values()):
                 raise PurgeRefused("MongoDB에 지우지 못한 문서가 있습니다.")
+        if live_database is not None:
+            report["live_database_after"] = live_purge(
+                live_database, report["live_database"]
+            )
+            if any(report["live_database_after"].values()):
+                raise PurgeRefused("live DB에 지우지 못한 문서가 있습니다.")
         for _, path in targets:
             if path.is_dir():
                 shutil.rmtree(path)
@@ -314,6 +349,9 @@ def main(argv=None):
             args.source,
             execute=args.execute,
             database=None if client is None else client.db,
+            live_database=(
+                None if client is None else client.client[live_database_name()]
+            ),
             skip_db=args.skip_db,
             include_mixed=args.include_mixed,
             all_backups=args.all_backups,

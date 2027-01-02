@@ -226,6 +226,8 @@ class Live:
         settings = CrawlSettings(
             **{
                 "auto": True,
+                # 백그라운드 상세 수집은 tests/test_crawl_backfill.py에서 본다.
+                "background_reserve": 1_000_000,
                 "template_path": path,
                 "raw_root": tmp_path / "raw/live",
                 **options,

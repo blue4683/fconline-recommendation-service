@@ -584,8 +584,11 @@ def test_ten_requests_for_one_team_crawl_once(harness):
     crawler.stop()
 
     assert results == ["done"] * 10
+    # 작업이 끝난 뒤의 백그라운드 상세 요청은 세지 않는다.
     first_rounds = [
-        data for _, _, data in harness.site.calls if data["strSkill1"] == "sprintspeed"
+        data
+        for _, url, data in harness.site.calls
+        if "PlayerAbility" not in url and data["strSkill1"] == "sprintspeed"
     ]
     assert len(first_rounds) == 5
 

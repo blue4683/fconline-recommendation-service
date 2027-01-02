@@ -6,6 +6,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 from FRS.core.freshness import load_season_policy
+from FRS.crawl import backfill
 from FRS.crawl import store as states
 from FRS.crawl.fetch import BudgetExhausted, RequestFailed, Sender
 from FRS.crawl.search import AbnormalResponse, JobFailed, TeamSearch, fetch_detail
@@ -19,6 +20,14 @@ log = logging.getLogger(__name__)
 
 def _now():
     return datetime.now(timezone.utc)
+
+
+class Paused(Exception):
+    """사용자 작업에 자리를 내준다. 남은 일은 `pending`이다."""
+
+    def __init__(self, pending):
+        super().__init__("수집을 잠시 멈춥니다.")
+        self.pending = pending
 
 
 class Crawler:
@@ -48,6 +57,7 @@ class Crawler:
         self.clock = clock
         self.season_policy = season_policy or load_season_policy()
         self.store = states.CrawlStore(database)
+        self.details = backfill.DetailQueue(database, self.season_policy)
         self.allow_manual = allow_manual
         self._sent = 0
         self._sender = Sender(
@@ -120,6 +130,11 @@ class Crawler:
         failure, cells = None, None
         try:
             cells = self._run(job)
+        except Paused as paused:
+            self.store.pause(key, paused.pending)
+            with self._changed:
+                self._changed.notify_all()
+            return True
         except JobFailed as error:
             failure = error.kind
         except RequestFailed as error:
@@ -138,8 +153,64 @@ class Crawler:
             log.exception("수집 작업이 실패했습니다: %s", key)
             failure = f"internal: {type(error).__name__}"
         self.store.finish(key, at=self.clock(), failure=failure, cells=cells)
+        if failure is None:
+            # 같은 키를 등록하는 중에 지우면 등록한 쪽이 작업을 잃는다.
+            with self._submit_lock:
+                self.store.forget_background(key)
+            self._after_job(key)
         with self._changed:
             self._changed.notify_all()
+        return True
+
+    # 백그라운드
+
+    def _after_job(self, key):
+        """하루에 가격을 받은 팀이 42개를 넘으면 전체 가격을 한 번 받는다."""
+        kind, _, target = key.partition(":")
+        if self.allow_manual or kind not in ("price", "members"):
+            return
+        if key == backfill.PRICE_ALL_KEY:
+            return
+        now = self.clock()
+        self.store.note_priced(target, now)
+        # 42개 다음 팀부터다. 그 팀의 요청은 팀별로 받고 뒤에서 전체를 받는다.
+        if self.store.priced_today(now) <= backfill.PRICE_ALL_TEAMS:
+            return
+        if self.settings.daily_limit - self.store.used(now) < (
+            backfill.PRICE_ALL_ESTIMATE
+        ):
+            return
+        found = self.store.job(backfill.PRICE_ALL_KEY)
+        if found is not None and (
+            found["state"] in states.ACTIVE
+            or states.kst_day(found["finished_at"]) == states.kst_day(now)
+        ):
+            return
+        self.submit(backfill.PRICE_ALL_KEY, reason="expired", priority=states.PRICE_ALL)
+
+    def _failed_today(self, spid):
+        found = self.store.job(f"detail:{spid}")
+        return (
+            found is not None
+            and found["state"] == states.FAILED
+            and states.kst_day(found["finished_at"]) == states.kst_day(self.clock())
+        )
+
+    def run_background(self):
+        """대기열이 비었으면 상세를 한 장 받을 작업을 넣는다. 넣었으면 True.
+
+        승인받은 일회성 실행에서는 하지 않고, 남은 횟수가 남겨 둘 수보다 적으면 멈춘다.
+        """
+        if self.allow_manual or self.blocked_reason() is not None:
+            return False
+        now = self.clock()
+        left = self.settings.daily_limit - self.store.used(now)
+        if left < self.settings.background_reserve or self.store.waiting():
+            return False
+        spid = self.details.next(now, self.store.requested(), skip=self._failed_today)
+        if spid is None:
+            return False
+        self.submit(f"detail:{spid}", reason="background", priority=states.BACKGROUND)
         return True
 
     def _take(self):
@@ -172,20 +243,12 @@ class Crawler:
             return None
         if kind not in ("price", "members"):
             raise JobFailed("unsupported_job", key)
+        if key == backfill.PRICE_ALL_KEY:
+            return self._run_price_all(job)
         found = self.database["team_color"].find_one({"_id": target})
         if found is None:
             raise JobFailed("unknown_team_color", target)
-        search = TeamSearch(
-            self.database,
-            self.send,
-            template=json.loads(
-                self.settings.template_path.read_text(encoding="utf-8")
-            ),
-            season_policy=self.season_policy,
-            progress=lambda done, expected: self.store.progress(
-                key, done, expected, at=self.clock(), lease=LEASE
-            ),
-        )
+        search = self._search(key)
         try:
             return search.run(
                 TeamColorDoc.from_document(found),
@@ -196,6 +259,35 @@ class Crawler:
         finally:
             if search.unknown_cards:
                 self.store.note_unknown_cards(self.clock())
+
+    def _search(self, key):
+        return TeamSearch(
+            self.database,
+            self.send,
+            template=json.loads(
+                self.settings.template_path.read_text(encoding="utf-8")
+            ),
+            season_policy=self.season_policy,
+            progress=lambda done, expected: self.store.progress(
+                key, done, expected, at=self.clock(), lease=LEASE
+            ),
+        )
+
+    def _run_price_all(self, job):
+        pending = job.get("pending")
+        if pending is None:
+            pending = backfill.price_cells(self.database)
+        search = self._search(job["_id"])
+        try:
+            left = search.price_cells(
+                pending, lambda: self.store.waiting(priority=states.USER)
+            )
+        finally:
+            if search.unknown_cards:
+                self.store.note_unknown_cards(self.clock())
+        if left:
+            raise Paused(left)
+        return None
 
     # 스레드
 
@@ -220,7 +312,7 @@ class Crawler:
     def _loop(self):
         while not self._stopping.is_set():
             try:
-                ran = self.run_next()
+                ran = self.run_next() or self.run_background()
             except Exception:
                 log.exception("수집 스레드의 DB 접근이 실패했습니다.")
                 ran = False

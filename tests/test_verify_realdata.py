@@ -32,7 +32,7 @@ from FRS.utils.crawling.verify_realdata import (
     verify,
 )
 
-pytestmark = pytest.mark.usefixtures("reuse_parsed_lists")
+pytestmark = [pytest.mark.usefixtures("reuse_parsed_lists"), pytest.mark.windows]
 
 RUN_ID = "real-data-synthetic"
 
@@ -284,6 +284,7 @@ def test_an_empty_cell_must_be_the_no_result_page(standard):
     )
 
 
+@pytest.mark.full
 def test_an_ovr_split_run_verifies_and_rejects_bad_ovr_leaves(tmp_path):
     raw, processed, report = collect(
         tmp_path,

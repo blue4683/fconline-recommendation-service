@@ -20,6 +20,8 @@ from FRS.utils.crawling.refresh_observations import (
 )
 from FRS.utils.crawling.refresh_run import BANDS, ManualRefresh
 
+pytestmark = pytest.mark.windows
+
 http = importlib.import_module("FRS.utils.crawling.get_response")
 OBSERVED = datetime(2026, 1, 1, tzinfo=timezone.utc)
 

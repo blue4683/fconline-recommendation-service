@@ -23,6 +23,8 @@ from FRS.evaluation.multi_factor import (
 from FRS.schema.abilities import STAT_NAMES
 from FRS.schema.models import PlayerCard
 
+pytestmark = pytest.mark.windows
+
 ROOT = Path(__file__).resolve().parents[1]
 SET_EXAMPLE = ROOT / "docs/examples/multi-factor-preference-set.json"
 MATERIAL_EXAMPLE = ROOT / "docs/examples/multi-factor-preference-material.json"

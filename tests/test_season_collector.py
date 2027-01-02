@@ -353,6 +353,7 @@ def stats_run(root):
     return raw, processed
 
 
+@pytest.mark.full
 def test_parsing_in_other_processes_gives_the_same_verification(tmp_path, monkeypatch):
     raw, processed = stats_run(tmp_path)
     serial = verify(raw, processed, workers=1)
@@ -366,6 +367,7 @@ def test_parsing_in_other_processes_gives_the_same_verification(tmp_path, monkey
     assert verify(raw, processed, workers=2) == serial
 
 
+@pytest.mark.full
 def test_parsing_in_other_processes_still_finds_a_changed_value(tmp_path):
     raw, processed = stats_run(tmp_path)
     path = processed / "player_card.jsonl"

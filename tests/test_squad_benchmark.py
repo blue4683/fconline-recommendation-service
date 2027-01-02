@@ -9,6 +9,8 @@ import pytest
 from FRS.core.squad_recommend import benchmark
 from FRS.core.squad_recommend.solver import solve_squad
 
+pytestmark = [pytest.mark.full, pytest.mark.windows]
+
 
 def test_approved_sixty_case_plan_is_balanced_and_deterministic():
     plans = benchmark.case_plans()

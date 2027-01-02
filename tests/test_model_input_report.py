@@ -9,6 +9,8 @@ from test_model_input_contract import complete
 from FRS.core.position_recommend.data_contract import InputContractError
 from FRS.diagnostics import model_input_report as diagnostic
 
+pytestmark = pytest.mark.windows
+
 
 @pytest.fixture
 def saved(tmp_path, monkeypatch):

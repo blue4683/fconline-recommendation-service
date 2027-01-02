@@ -20,6 +20,8 @@ from FRS.evaluation.squad_preference import (
     wilson_interval,
 )
 
+pytestmark = pytest.mark.full
+
 FILES = dict(
     cards="player_card",
     salaries="card_salary",

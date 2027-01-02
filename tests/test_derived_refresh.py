@@ -11,6 +11,8 @@ from test_refresh_execution import OBSERVED
 from FRS.utils.crawling import derive_refresh as derived
 from FRS.utils.crawling.pilot import PilotStopped
 
+pytestmark = pytest.mark.windows
+
 BATCH = "stage-1-f-derived-synthetic"
 
 

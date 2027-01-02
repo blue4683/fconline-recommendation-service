@@ -29,6 +29,8 @@ from FRS.core.position_recommend.probabilities import (
 )
 from FRS.schema.models import DataStatus
 
+pytestmark = pytest.mark.windows
+
 
 class ProbabilityModel:
     """학습하지 않는 테스트 대역. 실제 분류기 정확도를 나타내지 않는다."""

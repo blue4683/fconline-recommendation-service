@@ -9,6 +9,8 @@ from FRS.knowledge.retrieval import CORPUS_FILES, KnowledgeIndex, Passage, load_
 from FRS.knowledge.service import KnowledgeService, generation_request
 from FRS.schema.scope import ROOT
 
+pytestmark = pytest.mark.windows
+
 
 class Generator:
     def __init__(self, content=None, error=None):

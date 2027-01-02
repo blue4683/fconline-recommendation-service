@@ -28,7 +28,7 @@ from FRS.utils.crawling.realdata_catalog import (
     validate_template,
 )
 
-pytestmark = pytest.mark.usefixtures("reuse_parsed_lists")
+pytestmark = [pytest.mark.usefixtures("reuse_parsed_lists"), pytest.mark.windows]
 
 OBSERVED = datetime(2026, 10, 21, tzinfo=timezone.utc)
 

@@ -16,7 +16,7 @@ const props = withDefaults(
   },
 );
 
-const STAGE_LABELS: Record<string, string> = { agent: '조건·구성', collect: '가격 확인', render: '결과 확인' };
+const STAGE_LABELS: Record<string, string> = { agent: '조건·구성', collect: '자료 확인', render: '결과 확인' };
 
 /** 같은 단계가 이어서 오면(가격 확인 중 12/28) 마지막 것만 보인다. */
 const shown = computed(() => props.steps.filter((step, i) => step.stage !== props.steps[i + 1]?.stage));
@@ -65,7 +65,7 @@ function formatElapsed(seconds: number): string {
   <section class="progress" aria-label="진행 단계">
     <span class="title">실행 로그</span>
     <span v-if="running" class="timer mono" data-testid="search-timer">
-      경과 {{ formatElapsed(elapsedSeconds) }} / {{ collecting ? '가격 확인에 몇 분이 걸릴 수 있습니다' : '탐색 최대 90초' }}
+      경과 {{ formatElapsed(elapsedSeconds) }} / {{ collecting ? '자료 확인에 몇 분이 걸릴 수 있습니다' : '탐색 최대 90초' }}
     </span>
     <p v-if="!started && running" class="waiting">
       서버 응답을 기다리고 있습니다. 최적 스쿼드 탐색은 최대 90초까지 걸릴 수 있습니다.

@@ -68,7 +68,8 @@ export type StageStatus = (typeof STAGE_STATUSES)[number];
 /** 방식별 선수 1명 점수 상한(1unit=0.01점)과 11명 합계 상한. 서버 DTO와 같고, 넘으면 자르지 않고 거부한다. */
 export const SCORE_LIMITS = {
   gk_priority_multi_factor: { row: 10000, total: 110000 },
-  stat_score: { row: 20300, total: 223300 },
+  // 능력치 200 + 약발 3 + 신체 3 + 특성 4.5
+  stat_score: { row: 21050, total: 231550 },
 } as const;
 
 /** 선수 조건의 대상 (docs/player-conditions-contract.md). 2선은 "2선 포함"일 때만 더한다. */
@@ -132,6 +133,8 @@ export interface SquadRowV2 extends SquadRow {
   weak_foot?: number | null;
   /** 보유 카드에만 있다. 가격은 참고가격 그대로다. */
   owned?: true;
+  /** 8강 이상에서 고른 것으로 계산한 특성. 능력치 점수 결과에만 있다. */
+  assumed_trait?: string;
 }
 
 export interface SquadV2 extends Squad {
@@ -206,7 +209,10 @@ export interface FinalResultV2 extends Omit<FinalResult, 'squad' | 'conditions'>
 }
 
 export interface DataNotice {
-  unpriced_cards: number;
+  /** 가격을 확인하지 못해 뺀 카드 수 */
+  unpriced_cards?: number;
+  /** 상세를 확인하지 못해 뺀 카드 수. 능력치 점수 결과에만 있다. */
+  unchecked_cards?: number;
 }
 
 export type AgentEventV2 = EnvelopeOf<FinalResultV2>;
@@ -431,6 +437,12 @@ const SQUAD_V2 = ['outfield_ovr', 'gk_ovr', 'total_score_units', 'total_score'] 
 
 const ROW_TEAM_COLOR = ['team_color_bonus', 'team_color_ovr'] as const;
 
+function assumedTrait(value: unknown, level: number, objective: ObjectiveResult, path: string): string {
+  if (objective.id !== STAT_SCORE || level < 8) fail(path, '8강 이상의 능력치 점수 결과에만 있습니다');
+  if (typeof value !== 'string' || !value.trim()) fail(path, '특성 이름이 필요합니다');
+  return value;
+}
+
 /** 팀컬러 행 값이 기본 OVR·적용 목록·합계와 맞는지 대조한다. */
 function withTeamColor(squad: SquadV2, raw: unknown, rowExtras: Obj[], club: string | undefined, path: string): SquadV2 {
   const color = parseTeamColor(raw, `${path}.team_color`);
@@ -504,6 +516,7 @@ function splitSquad(value: unknown, path: string, hasRules: boolean): SplitSquad
   body.rows = rawRows.map((r) => {
     const row = { ...r };
     delete row.owned;
+    delete row.assumed_trait;
     return row;
   });
   const squad = split(body, path, SQUAD_V2);
@@ -543,6 +556,10 @@ function completeSquad(
     if ((units === null) !== (score === null)) fail(rp, '점수와 정수 점수는 함께 있거나 함께 없어야 합니다');
     if (units !== null && score !== scoreText(units)) fail(`${rp}.score`, '정수 점수의 정확한 두 자리 표기가 아닙니다');
     const scoredRow: SquadRowV2 = { ...row, score_units: units, score };
+    const raw = parts.rawRows[i]!;
+    if (has(raw, 'assumed_trait')) {
+      scoredRow.assumed_trait = assumedTrait(raw.assumed_trait, row.reinforce_level, objective, `${rp}.assumed_trait`);
+    }
     if (!hasRules) return scoredRow;
     return { ...scoredRow, weak_foot: weakFoot(parts.rowExtras[i]!.weak_foot, row, conditions, `${rp}.weak_foot`) };
   });
@@ -709,8 +726,16 @@ export function parseFinalV2(value: unknown): FinalResultV2 {
     const np = `${path}.data_notice`;
     if (conditions === null) fail(np, '조건을 정한 결과에만 있습니다');
     const notice = obj(o.data_notice, np);
-    exactKeys(notice, np, ['unpriced_cards']);
-    result.data_notice = { unpriced_cards: int(notice.unpriced_cards, `${np}.unpriced_cards`, 1, Number.MAX_SAFE_INTEGER) };
+    exactKeys(notice, np, [], ['unpriced_cards', 'unchecked_cards']);
+    const counts: DataNotice = {};
+    for (const key of ['unpriced_cards', 'unchecked_cards'] as const) {
+      if (has(notice, key)) counts[key] = int(notice[key], `${np}.${key}`, 1, Number.MAX_SAFE_INTEGER);
+    }
+    if (!Object.keys(counts).length) fail(np, '안내할 카드 수가 없습니다');
+    if (counts.unchecked_cards !== undefined && objective.id !== STAT_SCORE) {
+      fail(`${np}.unchecked_cards`, '능력치 점수 결과에만 있습니다');
+    }
+    result.data_notice = counts;
   }
   if (has(o, 'diagnosis')) {
     if (base.status !== 'infeasible' || conditions === null) fail(`${path}.diagnosis`, '해 없음 결과에만 있습니다');

@@ -1,6 +1,7 @@
 """조각 계획과 병합(FP-4)을 합성 응답으로 검증한다. 네트워크 없음."""
 
 import json
+import shutil
 
 import pytest
 from test_season_collector import SeasonServer, collect, index, season_cards
@@ -21,6 +22,8 @@ from FRS.utils.crawling.slice_plan import (
     group_small,
 )
 from FRS.utils.crawling.slice_plan import main as plan_main
+
+pytestmark = pytest.mark.usefixtures("reuse_parsed_lists")
 
 BIG, SMALL = SeasonSpec("300", 300), SeasonSpec("813", 813)
 MERGED = "real-data-synthetic-catalog"
@@ -47,13 +50,27 @@ def slice_run(root, name, teams, everything, **options):
     return run_id
 
 
-def three_slices(root):
+def build_three_slices(root):
     everything = cards()
     return [
         slice_run(root, "s01", [BIG], everything, salary_range=(4, 15)),
         slice_run(root, "s02", [BIG], everything, salary_range=(16, 99)),
         slice_run(root, "s03", [SMALL], everything),
     ]
+
+
+@pytest.fixture(scope="module")
+def prepared_slices(tmp_path_factory, reuse_parsed_lists):
+    root = tmp_path_factory.mktemp("slices")
+    return root, build_three_slices(root)
+
+
+@pytest.fixture
+def runs(prepared_slices, tmp_path):
+    """검증된 세 조각을 복사한다. 각 테스트가 파일을 바꿔도 원본은 남는다."""
+    root, run_ids = prepared_slices
+    shutil.copytree(root, tmp_path, dirs_exist_ok=True)
+    return list(run_ids)
 
 
 def merge(root, run_ids, *, planned=(300, 813), **options):
@@ -77,8 +94,8 @@ def contents(processed_root, run_id):
     )
 
 
-def test_slices_merge_into_the_same_cards_and_prices_as_one_run(tmp_path):
-    report = merge(tmp_path, three_slices(tmp_path))
+def test_slices_merge_into_the_same_cards_and_prices_as_one_run(tmp_path, runs):
+    report = merge(tmp_path, runs)
     assert report["catalog_cards"] == 294 and report["coverage"] == "full"
     assert {k: v["missing"] for k, v in report["seasons"].items()} == {
         "300": [],
@@ -98,15 +115,13 @@ def test_slices_merge_into_the_same_cards_and_prices_as_one_run(tmp_path):
         ((0, 1), "시즌이 다릅니다"),
     ],
 )
-def test_a_missing_slice_is_refused(tmp_path, pick, message):
-    runs = three_slices(tmp_path)
+def test_a_missing_slice_is_refused(tmp_path, runs, pick, message):
     with pytest.raises(MergeRefused, match=message):
         merge(tmp_path, [runs[i] for i in pick])
     assert not (tmp_path / "data/processed" / MERGED).exists()
 
 
-def test_overlapping_slices_are_refused(tmp_path):
-    runs = three_slices(tmp_path)
+def test_overlapping_slices_are_refused(tmp_path, runs):
     extra = slice_run(tmp_path, "s04", [BIG], cards(), salary_range=(10, 20))
     with pytest.raises(MergeRefused, match="겹칩니다"):
         merge(tmp_path, [*runs, extra])
@@ -123,16 +138,14 @@ def test_a_card_that_moved_between_slices_is_refused(tmp_path):
         merge(tmp_path, [first, second, third])
 
 
-def test_an_unverified_slice_is_refused(tmp_path):
-    runs = three_slices(tmp_path)
+def test_an_unverified_slice_is_refused(tmp_path, runs):
     body = next((tmp_path / "data/raw" / runs[0]).glob("*.body"))
     body.write_bytes(body.read_bytes() + b" ")
     with pytest.raises(MergeRefused, match="원본 해시"):
         merge(tmp_path, runs)
 
 
-def test_checking_without_run_writes_nothing(tmp_path, capsys):
-    runs = three_slices(tmp_path)
+def test_checking_without_run_writes_nothing(tmp_path, runs, capsys):
     plan_path = tmp_path / "plan.json"
     plan_path.write_text(
         json.dumps(

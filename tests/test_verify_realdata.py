@@ -32,6 +32,8 @@ from FRS.utils.crawling.verify_realdata import (
     verify,
 )
 
+pytestmark = pytest.mark.usefixtures("reuse_parsed_lists")
+
 RUN_ID = "real-data-synthetic"
 
 

@@ -33,6 +33,8 @@ from FRS.utils.crawling.refresh_prices import RefreshRefused, refresh
 from FRS.utils.crawling.verify_pilot import VerificationError
 from FRS.utils.crawling.verify_realdata import verify
 
+pytestmark = pytest.mark.usefixtures("reuse_parsed_lists")
+
 RUN_ID = "real-data-synthetic"
 SMALL = SeasonSpec("작은시즌", 813)
 

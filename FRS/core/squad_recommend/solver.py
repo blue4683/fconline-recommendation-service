@@ -5,7 +5,6 @@ import json
 from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime, timezone
-from itertools import zip_longest
 from time import monotonic
 from typing import Annotated, Callable, Literal
 
@@ -61,9 +60,6 @@ from FRS.core.team_color import (
     rules_version,
 )
 from FRS.schema.scope import FORMATION_SLOTS
-
-# 상세를 받을 때 자리마다 함께 요청하는 다음 후보 수
-DETAIL_ALTERNATIVES = 2
 
 
 class SolverConfig(BaseModel):
@@ -762,39 +758,6 @@ def _solve_gk_priority(snapshot, prepared, *, config, clock):
     )
 
 
-def _next_in_line(query, candidates, pending, picked):
-    """고른 카드 대신 같은 자리에 같은 값 이하로 뽑힐 수 있는 미확인 카드.
-
-    자리마다 점수 상한이 높은 순으로 몇 장을 고르고, 상한에서 잘라도 한 자리에
-    몰리지 않게 자리를 번갈아 담는다.
-    """
-    prices = _costs(query, candidates)
-    salaries = [c.observations.card_salary.salary for c in candidates]
-    taken = {candidates[i].spid for i in picked}
-    groups = []
-    for i in picked:
-        rivals = sorted(
-            (
-                (-other.score_units, other.spid)
-                for j, (other, waiting) in enumerate(
-                    zip(candidates, pending, strict=True)
-                )
-                if waiting
-                and other.slot == candidates[i].slot
-                and other.spid not in taken
-                and prices[j] <= prices[i]
-                and salaries[j] <= salaries[i]
-            )
-        )
-        spids = dict.fromkeys(spid for _, spid in rivals)
-        groups.append(list(spids)[:DETAIL_ALTERNATIVES])
-    return tuple(
-        dict.fromkeys(
-            spid for turn in zip_longest(*groups) for spid in turn if spid is not None
-        )
-    )
-
-
 def _solve_stat_score(snapshot, prepared, *, config, clock):
     """필드 점수 합 → 양보 폭 안 GK 점수 → 두 값을 고정한 사용액 순으로 푼다.
 
@@ -815,17 +778,12 @@ def _solve_stat_score(snapshot, prepared, *, config, clock):
     def require_detail(values, *, keeper=True):
         """고른 카드의 상세가 없으면 받아야 그 점수를 확정할 수 있다."""
         wanted = [
-            i
-            for i, (c, x, waiting) in enumerate(
-                zip(candidates, values, pending, strict=True)
-            )
+            c.spid
+            for c, x, waiting in zip(candidates, values, pending, strict=True)
             if x and waiting and (keeper or c.slot != GK_SLOT)
         ]
         if wanted:
-            raise DetailNeeded(
-                [candidates[i].spid for i in wanted],
-                _next_in_line(prepared.query, candidates, pending, wanted),
-            )
+            raise DetailNeeded(wanted)
 
     def total(weights, values):
         return sum(w * x for w, x in zip(weights, values, strict=True))

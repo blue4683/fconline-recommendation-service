@@ -5,6 +5,7 @@ DB는 메모리 대역, 공식 사이트는 합성 응답이며 네트워크를 
 
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
@@ -25,7 +26,7 @@ from test_synthetic_material import config
 from FRS.agent.live_material import LiveMaterial
 from FRS.agent.material import generate_synthetic_material
 from FRS.agent.presentation import stat_score_policy
-from FRS.api import agent_runtime
+from FRS.api import agent_app, agent_runtime
 from FRS.api.agent_app import create_agent_app
 from FRS.api.agent_events import EventSequence
 from FRS.api.agent_live import LiveRuntime
@@ -551,3 +552,20 @@ def test_without_any_detail_and_no_crawl_nothing_is_decided(tmp_path):
     assert payload["status"] == "unknown", payload
     assert payload["squad"] is None
     assert payload["answer"].startswith("상세를 확인하지 못한 카드를 빼면")
+
+
+def test_time_spent_solving_is_not_counted_as_waiting(tmp_path, monkeypatch):
+    original = agent_app.execute
+
+    def slow(*args, **kwargs):
+        time.sleep(3.5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(agent_app, "execute", slow)
+    live = Live(tmp_path, {"첼시": FRESH}, wait_seconds=3)
+    with TestClient(live.app()) as client:
+        found = recommend(client, objective="stat_score")
+
+    payload = found[-1]["payload"]
+    assert payload["status"] == "optimal", payload
+    assert "data_notice" not in payload

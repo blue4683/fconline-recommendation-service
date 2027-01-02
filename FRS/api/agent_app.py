@@ -693,16 +693,17 @@ def create_agent_app(
             try:
                 yield sequence.started()
                 runtime = None if plan is None else service.material
-                # 요청 하나가 수집을 기다리는 기한. 가격과 상세가 함께 쓴다.
-                waited, timed_out = None, False
+                # 수집을 기다릴 수 있는 남은 시간. 가격과 상세가 함께 쓰며
+                # 계산에 쓴 시간은 세지 않는다.
+                remaining = None if runtime is None else runtime.wait_seconds
+                timed_out = False
                 wanted, detailing = keys, False
                 requested, skipped, fetch = set(), set(), True
                 if runtime is not None:
                     fetch = await asyncio.to_thread(runtime.blocked_reason) is None
                 while True:
                     if wanted:
-                        if waited is None:
-                            waited = monotonic() + runtime.wait_seconds
+                        began = monotonic()
                         measure = (
                             runtime.detail_progress if detailing else runtime.progress
                         )
@@ -721,10 +722,11 @@ def create_agent_app(
                                 )
                             if finished:
                                 break
-                            if monotonic() >= waited:
+                            if monotonic() - began >= remaining:
                                 late = True
                                 break
                             await asyncio.sleep(0.2)
+                        remaining = max(0, remaining - (monotonic() - began))
                         if detailing:
                             skipped |= await asyncio.to_thread(
                                 runtime.unfetched_details, wanted
@@ -811,21 +813,13 @@ def create_agent_app(
                         # 이미 받았는데도 상세가 없는 카드는 뺀다.
                         skipped.update(outcome.spids)
                         continue
-                    late = waited is not None and monotonic() >= waited
                     if (
-                        late
+                        remaining <= 0
                         or len(requested) + len(new) > runtime.detail_limit
                         or await asyncio.to_thread(runtime.blocked_reason) is not None
                     ):
                         fetch = False
                         continue
-                    # 남은 상한 안에서 다음 후보도 함께 받아 반복을 줄인다.
-                    spare = runtime.detail_limit - len(requested) - len(new)
-                    new += [
-                        spid
-                        for spid in outcome.alternatives
-                        if spid not in requested and spid not in skipped
-                    ][:spare]
                     wanted = await asyncio.to_thread(runtime.submit_details, new)
                     requested.update(new)
                     detailing = True

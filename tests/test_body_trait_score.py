@@ -253,12 +253,3 @@ def test_units_of_a_known_card_add_body_and_trait_once():
     )
     scored = objective.units(query, card=known, reinforcement=None, off_position=False)
     assert scored.score_units == 10000 + 300 + 300
-
-
-def test_the_request_lists_other_cards_that_could_take_the_same_slots():
-    with pytest.raises(DetailNeeded) as need:
-        solve(snapshot_of(material(), set()))
-
-    assert need.value.alternatives
-    assert not set(need.value.alternatives) & set(need.value.spids)
-    assert len(need.value.alternatives) == len(set(need.value.alternatives))

@@ -199,16 +199,11 @@ def stat_score_limits():
 
 
 class DetailNeeded(Exception):
-    """뽑힌 선수 가운데 상세를 받지 않은 카드가 있다.
+    """뽑힌 선수 가운데 상세를 받지 않은 카드가 있다."""
 
-    `alternatives`는 뽑힌 카드의 점수가 낮게 나오면 대신 뽑힐 만한 카드로, 앞의 것부터
-    함께 받으면 다시 계산하는 횟수가 준다. 받지 않아도 결과는 같다.
-    """
-
-    def __init__(self, spids, alternatives=()):
+    def __init__(self, spids):
         super().__init__("상세가 필요한 카드가 있습니다.")
         self.spids = tuple(sorted(set(spids)))
-        self.alternatives = tuple(alternatives)
 
 
 def stat_score_spec(body_trait=False):

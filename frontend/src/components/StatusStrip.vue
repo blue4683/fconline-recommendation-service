@@ -6,7 +6,7 @@ import type { AnyFinalResult, Outcome } from '../services/agentSession';
 import type { Phase } from '../services/useRecommendation';
 import { diagnosisText } from '../utils/diagnosis';
 import { bigIntRatioPercent, formatTime, groupDigits, koreanUnits } from '../utils/format';
-import { latestStep, parseCollectRatio } from '../utils/progress';
+import { collectSubject, latestStep, parseCollectRatio } from '../utils/progress';
 import ActivitySpinner from './ActivitySpinner.vue';
 
 const props = withDefaults(
@@ -41,7 +41,7 @@ const view = computed<{
       const ratioText = collectRatio.value ? ` (${collectRatio.value.done}/${collectRatio.value.expected} · ${collectRatio.value.percent}%)` : '';
       return {
         tone: 'collecting',
-        badge: 'COLLECTING · LIVE PRICE SYNC',
+        badge: collectSubject(activeStep.value) === '가격' ? 'COLLECTING · LIVE PRICE SYNC' : 'COLLECTING · LIVE PLAYER SYNC',
         alertReason: null,
         runningCopy: `${activeStep.value.message}${ratioText}`,
       };

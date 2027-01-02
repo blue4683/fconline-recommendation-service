@@ -227,9 +227,10 @@ def _read(snapshot, when):
         try:
             spec = data["metadata"]["objective"]
             if spec.get("objective") == STAT_SCORE:
-                if spec != stat_score_spec():
+                body_trait = "body_trait" in spec
+                if spec != stat_score_spec(body_trait):
                     raise ValueError("objective_mismatch")
-                objective = StatScoreObjective()
+                objective = StatScoreObjective(body_trait=body_trait)
             elif spec.get("objective") == OVR_VALUE:
                 if spec != ovr_value_spec():
                     raise ValueError("objective_mismatch")

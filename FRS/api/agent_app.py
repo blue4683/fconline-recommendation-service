@@ -52,6 +52,7 @@ from FRS.api.agent_runtime import (
     utc_now,
 )
 from FRS.api.log import log_event, log_failure
+from FRS.core.squad_recommend.stat_score import DetailNeeded
 from FRS.schema.scope import SERVICE_CLUBS
 
 
@@ -362,8 +363,12 @@ def execute(
     snapshot=None,
     plan=None,
     unpriced_cards=0,
+    detail=None,
 ):
     objective = requested_objective(service, body)
+    if detail is not None and getattr(objective, "body_trait", False):
+        # 상세를 더 받을 수 있는지와 받지 못한 카드
+        objective = objective.model_copy(update=detail)
     adjustments = requested_adjustments(body)
     budget_stretch = getattr(body, "budget_stretch", None)
 
@@ -424,6 +429,9 @@ def execute(
             budget_stretch=budget_stretch,
             unpriced_cards=unpriced_cards,
         )
+    except DetailNeeded as need:
+        # 계산 자리를 놓고 상세를 받은 뒤 다시 계산한다.
+        return need
     except RunStopped:
         return error_outcome("request_deadline")
     except Exception as exc:
@@ -684,27 +692,47 @@ def create_agent_app(
 
             try:
                 yield sequence.started()
-                extra, timed_out = {}, False
-                if keys:
-                    runtime = service.material
-                    waited = monotonic() + runtime.wait_seconds
-                    shown = None
-                    while True:
-                        if await request.is_disconnected():
-                            # 넣은 작업은 수집 스레드가 끝까지 받아 저장한다.
-                            return
-                        done, expected, finished = await asyncio.to_thread(
-                            runtime.progress, keys
+                runtime = None if plan is None else service.material
+                # 요청 하나가 수집을 기다리는 기한. 가격과 상세가 함께 쓴다.
+                waited, timed_out = None, False
+                wanted, detailing = keys, False
+                requested, skipped, fetch = set(), set(), True
+                if runtime is not None:
+                    fetch = await asyncio.to_thread(runtime.blocked_reason) is None
+                while True:
+                    if wanted:
+                        if waited is None:
+                            waited = monotonic() + runtime.wait_seconds
+                        measure = (
+                            runtime.detail_progress if detailing else runtime.progress
                         )
-                        if expected and (done, expected) != shown:
-                            shown = (done, expected)
-                            yield sequence.progress("collect", done, expected)
-                        if finished:
-                            break
-                        if monotonic() >= waited:
-                            timed_out = True
-                            break
-                        await asyncio.sleep(0.2)
+                        shown, late = None, False
+                        while True:
+                            if await request.is_disconnected():
+                                # 넣은 작업은 수집 스레드가 끝까지 받아 저장한다.
+                                return
+                            done, expected, finished = await asyncio.to_thread(
+                                measure, wanted
+                            )
+                            if expected and (done, expected) != shown:
+                                shown = (done, expected)
+                                yield sequence.progress(
+                                    "collect", done, expected, detail=detailing
+                                )
+                            if finished:
+                                break
+                            if monotonic() >= waited:
+                                late = True
+                                break
+                            await asyncio.sleep(0.2)
+                        if detailing:
+                            skipped |= await asyncio.to_thread(
+                                runtime.unfetched_details, wanted
+                            )
+                            fetch = fetch and not late
+                        else:
+                            timed_out = late
+                        wanted = ()
                     # 계산의 제한 시간은 계산 자리를 얻은 때부터 센다.
                     queued = monotonic() + REQUEST_DEADLINE_SECONDS
                     while held.lease is None:
@@ -719,48 +747,88 @@ def create_agent_app(
                             yield terminal(error_outcome("request_deadline"))
                             return
                         await asyncio.sleep(0.05)
-                lease = held.lease
-                lease.check()
-                start = t0
-                if plan is not None:
-                    snapshot = await asyncio.to_thread(
-                        live_snapshot, service, body, plan, clock
-                    )
-                    verdict = await asyncio.to_thread(
-                        runtime_verdict, service, snapshot, plan, timed_out
-                    )
-                    if verdict.error is not None:
-                        record["reason"] = service.material.blocked_reason()
-                        yield terminal(
-                            collection_outcome(verdict.error, verdict.last_checked())
-                        )
-                        return
-                    start = snapshot.t0
-                    extra = dict(
-                        snapshot=snapshot, plan=plan, unpriced_cards=verdict.unpriced
-                    )
-                future = app.state.executor.submit(
-                    execute, service, body, lease, clock, start, **extra
-                )
-                lease.future = future
-                future.add_done_callback(lease.completed)
-                yield sequence.progress("agent")
-                rendered = False
-                while True:
-                    if await request.is_disconnected():
-                        return
+                    lease = held.lease
                     lease.check()
-                    if lease.rendering.is_set() and not rendered:
-                        yield sequence.progress("render")
-                        rendered = True
-                    if future.done():
-                        outcome = future.result()
+                    start, extra = t0, {}
+                    if plan is not None:
+                        snapshot = await asyncio.to_thread(
+                            live_snapshot, service, body, plan, clock
+                        )
+                        verdict = await asyncio.to_thread(
+                            runtime_verdict, service, snapshot, plan, timed_out
+                        )
+                        if verdict.error is not None:
+                            record["reason"] = runtime.blocked_reason()
+                            yield terminal(
+                                collection_outcome(
+                                    verdict.error, verdict.last_checked()
+                                )
+                            )
+                            return
+                        start = snapshot.t0
+                        extra = dict(
+                            snapshot=snapshot,
+                            plan=plan,
+                            unpriced_cards=verdict.unpriced,
+                            detail=dict(
+                                fetch_detail=fetch,
+                                skipped_detail=frozenset(skipped),
+                            ),
+                        )
+                    future = app.state.executor.submit(
+                        execute, service, body, lease, clock, start, **extra
+                    )
+                    lease.future = future
+                    future.add_done_callback(lease.completed)
+                    yield sequence.progress("agent")
+                    rendered = False
+                    while True:
+                        if await request.is_disconnected():
+                            return
                         lease.check()
+                        if lease.rendering.is_set() and not rendered:
+                            yield sequence.progress("render")
+                            rendered = True
+                        if future.done():
+                            outcome = future.result()
+                            lease.check()
+                            break
+                        await asyncio.sleep(
+                            min(0.025, max(0, lease.deadline - monotonic()))
+                        )
+                    if not isinstance(outcome, DetailNeeded):
                         yield terminal(outcome)
                         return
-                    await asyncio.sleep(
-                        min(0.025, max(0, lease.deadline - monotonic()))
-                    )
+                    # 상세를 받는 동안에는 계산 자리를 놓는다.
+                    held.close()
+                    held.lease = None
+                    new = [
+                        spid
+                        for spid in outcome.spids
+                        if spid not in requested and spid not in skipped
+                    ]
+                    if not new:
+                        # 이미 받았는데도 상세가 없는 카드는 뺀다.
+                        skipped.update(outcome.spids)
+                        continue
+                    late = waited is not None and monotonic() >= waited
+                    if (
+                        late
+                        or len(requested) + len(new) > runtime.detail_limit
+                        or await asyncio.to_thread(runtime.blocked_reason) is not None
+                    ):
+                        fetch = False
+                        continue
+                    # 남은 상한 안에서 다음 후보도 함께 받아 반복을 줄인다.
+                    spare = runtime.detail_limit - len(requested) - len(new)
+                    new += [
+                        spid
+                        for spid in outcome.alternatives
+                        if spid not in requested and spid not in skipped
+                    ][:spare]
+                    wanted = await asyncio.to_thread(runtime.submit_details, new)
+                    requested.update(new)
+                    detailing = True
             except RunStopped:
                 yield terminal(error_outcome("request_deadline"))
             except Exception as exc:

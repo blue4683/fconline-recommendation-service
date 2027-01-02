@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "body": {
+    "weights": {"height": 40, "weight": 30, "physical": 30},
+    "physical": {"마름": 0, "보통": 50, "건장": 100, "unique": 50},
+    "profiles": {
+      "st": {"rule": "max", "max_units": 300, "height": [176, 191], "weight": [72, 89]},
+      "wide": {"rule": "small", "max_units": 300, "height": [170, 184], "weight": [67, 78]},
+      "cam": {"rule": "small", "max_units": 300, "height": [172, 188], "weight": [67, 83]},
+      "central": {"rule": "large", "max_units": 200, "height": [174, 189], "weight": [69, 84]},
+      "fullback": {"rule": "small", "max_units": 200, "height": [170, 185], "weight": [65, 79]},
+      "center_back": {"rule": "large", "max_units": 300, "height": [182, 194], "weight": [76, 94]},
+      "gk": {"rule": "height", "max_units": 300, "height": [186, 199], "weight": null}
+    }
+  },
+  "traits": {
+    "first_percent": 100,
+    "second_percent": 50,
+    "selectable_from_level": 8,
+    "profiles": {
+      "st": {"스피드스터": 300, "아크로바틱 피니셔": 300, "라인 브레이커": 300, "트릭스터": 300},
+      "wide": {"스피드스터": 300, "트릭스터": 300, "2개의 심장": 300},
+      "cam": {"스피드스터": 300, "트릭스터": 300, "2개의 심장": 300},
+      "central": {"레이저 슈터": 300, "2개의 심장": 300, "파이터": 300},
+      "fullback": {"파이터": 300, "2개의 심장": 300, "체이서": 300},
+      "center_back": {"파이터": 300, "체이서": 300, "프레데터": 100},
+      "gk": {"GK 데드아이": 300, "GK 빠른 반응": 300}
+    }
+  }
+}

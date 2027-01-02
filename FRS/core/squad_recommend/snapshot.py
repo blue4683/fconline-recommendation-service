@@ -587,7 +587,9 @@ def build_snapshot(
             metadata["objective"] = ovr_value_spec()
         else:
             metadata["objective"] = (
-                stat_score_spec() if stat_mode else objective_spec(objective)
+                stat_score_spec(objective.body_trait)
+                if stat_mode
+                else objective_spec(objective)
             )
     # 팀컬러 반영은 OVR만 쓰는 목적의 여러 강화 요청에만 표시한다.
     if (

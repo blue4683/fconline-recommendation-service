@@ -5,6 +5,7 @@ DB는 메모리 대역, 공식 사이트는 합성 응답이며 네트워크를 
 
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
@@ -23,6 +24,7 @@ from test_synthetic_material import config
 
 from FRS.agent.live_material import LiveMaterial
 from FRS.agent.material import generate_synthetic_material
+from FRS.agent.presentation import stat_score_policy
 from FRS.api import agent_runtime
 from FRS.api.agent_app import create_agent_app
 from FRS.api.agent_events import EventSequence
@@ -38,6 +40,7 @@ from FRS.schema.live import (
     TeamColorDoc,
     TeamColorMember,
 )
+from FRS.utils.crawling.ability_parser import keyword_map
 from FRS.utils.crawling.realdata_catalog import LIST_STAT_NAMES
 
 CHELSEA, LIVERPOOL = "affiliation:1001", "affiliation:1002"
@@ -143,6 +146,31 @@ def fill(database, observed):
     return site_cards
 
 
+def detail_html(spid, card):
+    """목록 값(급여, 능력치 18개, 양발)이 같은 합성 상세 화면."""
+    stats = "".join(
+        f'<li class="ab"><span class="txt">{label}</span>'
+        f'<span class="value">{card["stats"].get(name, 100)}</span></li>'
+        for label, name in keyword_map().items()
+    )
+    position, ovr = card["position"], card["ovr"]
+    return f"""
+    <div class="info_name"><span class="name">{card["name"]}</span></div>
+    <div class="info_ab"><div class="position"><span class="txt">{position}</span>
+    <span class="txt">+0</span><span class="skillData_{spid} value">{ovr}</span></div></div>
+    <a class="ability en_level5"></a>
+    <div class="info_etc"><span class="height">180cm</span>
+    <span class="weight">75kg</span><span class="physical">보통</span>
+    <span class="skill">★★★★</span><span class="foot">L3 – <strong>R5</strong></span></div>
+    <span class="etc nation"><span class="txt">가상국가</span></span>
+    <div class="skill_wrap"></div>
+    <div class="pay"><span>{card["salary"]}</span></div>
+    <div class="pay_side"><span>{card["salary"]}</span></div>
+    <div class="ovr_set"><span class="position value {position.lower()}">{ovr}</span></div>
+    <div class="content_bottom"><ul class="data_wrap_playerinfo">{stats}</ul></div>
+    """
+
+
 class ClubSite(Site):
     """자료에 넣은 카드를 돌려주는 합성 검색. `gate`를 닫으면 응답을 미룬다."""
 
@@ -153,12 +181,20 @@ class ClubSite(Site):
         self.gate, self.entered = threading.Event(), threading.Event()
         self.gate.set()
 
+    def detail(self, spid):
+        return detail_html(spid, self.cards[spid])
+
+    def details(self):
+        return [call for call in self.calls if "PlayerAbility" in call[1]]
+
     def request(self, method, url, data=None, **options):
         self.entered.set()
         assert self.gate.wait(30)
         self.calls.append((method, url, data))
         if self.status.get(len(self.calls), 200) != 200:
             return Response(self.status[len(self.calls)], "차단")
+        if "PlayerAbility" in url:
+            return Response(200, self.detail(int(data["spid"])))
         low, high = int(data["n4SalaryMin"]), int(data["n4SalaryMax"])
         columns = tuple(data[f"strSkill{i}"] for i in range(1, 5))
         level = int(data["n1Strong"])
@@ -236,10 +272,16 @@ def events(response):
     ]
 
 
-def recommend(client, club="첼시", contract="web-agent.v2", request_id="request-1"):
+def recommend(
+    client,
+    club="첼시",
+    contract="web-agent.v2",
+    request_id="request-1",
+    objective="ovr",
+):
     body = dict(contract_version=contract, request_id=request_id, message=message(club))
     if contract == "web-agent.v2":
-        body["objective"] = "ovr"
+        body["objective"] = objective
     return events(client.post("/recommend/squad/stream", json=body))
 
 
@@ -431,3 +473,81 @@ def test_only_registered_collection_messages_are_sent():
     )
     with pytest.raises(ValueError):
         forged.to_dict(clock=lambda: NOW)
+
+
+def test_stat_score_fetches_only_the_picked_details(tmp_path):
+    live = Live(tmp_path, {"첼시": FRESH})
+    total = len(live.site.cards)
+    with TestClient(live.app()) as client:
+        listed = client.get("/objectives").json()
+        found = recommend(client, objective="stat_score")
+        again = recommend(client, objective="stat_score", request_id="request-2")
+
+    payload = found[-1]["payload"]
+    assert payload["status"] == "optimal", payload
+    assert "data_notice" not in payload
+    fetched = len(live.site.details())
+    assert 11 <= fetched <= total and len(live.site.calls) == fetched
+    assert collected(found)[-1].startswith("선수 정보 확인 중 ")
+    # 저장한 상세는 다시 받지 않는다.
+    assert again[-1]["payload"]["squad"] == payload["squad"]
+    assert not collected(again)
+    # 특성이 없는 합성 카드라 8강 이상 선수는 고른 특성을 알린다.
+    graded = [r for r in payload["squad"]["rows"] if r["reinforce_level"] >= 8]
+    assert graded and all(r["assumed_trait"] for r in graded)
+    assert all(
+        "assumed_trait" not in r
+        for r in payload["squad"]["rows"]
+        if r["reinforce_level"] < 8
+    )
+    policy = payload["objective"]["policy"]
+    assert policy == stat_score_policy(body_trait=True)
+    assert policy in [entry["policy"] for entry in listed["objectives"]]
+
+
+def test_the_gate_is_free_while_details_are_fetched(tmp_path):
+    live = Live(tmp_path, {"첼시": FRESH})
+    live.site.gate.clear()
+    with TestClient(live.app()) as client, ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(recommend, client, objective="stat_score")
+        assert live.site.entered.wait(30)
+        busy = client.get("/health").json()["busy"]
+        live.site.gate.set()
+        found = waiting.result(60)
+
+    assert busy is False
+    assert found[-1]["payload"]["status"] == "optimal"
+
+
+def test_details_over_the_limit_leave_cards_out(tmp_path):
+    full = Live(tmp_path, {"첼시": FRESH})
+    with TestClient(full.app()) as client:
+        recommend(client, objective="stat_score")
+    stored = [
+        d for d in full.database["player_card"].documents if d.get("detail_observation")
+    ]
+    # 앞서 저장한 상세만 있고 더 받지 못하는 상태
+    live = Live(tmp_path, {"첼시": FRESH}, auto=False)
+    cards = live.database["player_card"]
+    keep = {d["_id"]: d for d in stored}
+    cards.documents = [keep.get(d["_id"], d) for d in cards.documents]
+    with TestClient(live.app()) as client:
+        found = recommend(client, objective="stat_score")
+
+    payload = found[-1]["payload"]
+    assert not live.site.calls
+    assert payload["status"] == "feasible", payload
+    assert payload["data_notice"]["unchecked_cards"] > 0
+    assert {int(r["spid"]) for r in payload["squad"]["rows"]} <= set(keep)
+
+
+def test_without_any_detail_and_no_crawl_nothing_is_decided(tmp_path):
+    live = Live(tmp_path, {"첼시": FRESH}, detail_limit=0)
+    with TestClient(live.app()) as client:
+        found = recommend(client, objective="stat_score")
+
+    payload = found[-1]["payload"]
+    assert not live.site.calls
+    assert payload["status"] == "unknown", payload
+    assert payload["squad"] is None
+    assert payload["answer"].startswith("상세를 확인하지 못한 카드를 빼면")

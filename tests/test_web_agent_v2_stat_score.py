@@ -243,9 +243,10 @@ def rescore(data, units, extra=0):
 
 def test_stat_score_limits_are_per_player_and_total(shown):
     data = json.loads(json.dumps(shown))
-    rescore(data, 20300)
+    # 능력치 200점 + 약발 3점 + 신체 3점 + 특성 4.5점
+    rescore(data, 21050)
     WebFinalV2.model_validate(data)
-    rescore(data, 20300, 1)
+    rescore(data, 21050, 1)
     with pytest.raises(ValidationError):
         WebFinalV2.model_validate(data)
 

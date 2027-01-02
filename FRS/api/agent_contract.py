@@ -33,6 +33,7 @@ from FRS.core.squad_recommend.snapshot import (
     over_budget,
     stretched_cap,
 )
+from FRS.core.squad_recommend.stat_score import stat_score_limits
 from FRS.schema.models import Position
 from FRS.schema.scope import FORMATION_SLOTS, SERVICE_CLUBS
 
@@ -299,10 +300,10 @@ SCORED_OBJECTIVES = ("gk_priority_multi_factor", "stat_score")
 # 방식별 (선수당, 11명 합) 점수 상한. 웹과 같은 값이며 넘으면 자르지 않고 거부한다.
 SCORE_LIMITS = {
     "gk_priority_multi_factor": (10000, 110000),
-    # 능력치 상한 200(OVR 계약)×100 + 약발 가산점 300.
-    "stat_score": (20300, 223300),
+    # 능력치 상한과 약발·신체·특성 가산점의 최댓값에서 계산한다.
+    "stat_score": stat_score_limits(),
 }
-ScoreUnits = Annotated[int, Field(ge=0, le=20300)]
+ScoreUnits = Annotated[int, Field(ge=0, le=SCORE_LIMITS["stat_score"][0])]
 ScoreText = Annotated[str, Field(pattern=r"^(0|[1-9][0-9]*)\.[0-9]{2}$")]
 Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
@@ -350,11 +351,14 @@ class WebRowV2(WebRow):
     # 약발 조건이 있는 응답만 싣는다. 관측이 없으면 null이므로 생략과 구분한다.
     weak_foot: Annotated[int, Field(ge=1, le=5)] | None = None
     owned: Literal[True] | None = None
+    # 8강에서 고른 것으로 계산한 특성. 능력치 점수에 신체·특성을 쓴 결과만 싣는다.
+    assumed_trait: Text | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent(self, handler):
         data = _without_absent(
-            handler(self), ("team_color_bonus", "team_color_ovr", "owned")
+            handler(self),
+            ("team_color_bonus", "team_color_ovr", "owned", "assumed_trait"),
         )
         if "weak_foot" not in self.model_fields_set:
             data.pop("weak_foot", None)
@@ -379,7 +383,9 @@ class WebSquadV2(WebSquad):
     rows: Annotated[list[WebRowV2], Field(min_length=11, max_length=11)]
     outfield_ovr: Annotated[int, Field(ge=0, le=2000)]
     gk_ovr: Annotated[int, Field(ge=0, le=200)]
-    total_score_units: Annotated[int, Field(ge=0, le=223300)] | None
+    total_score_units: (
+        Annotated[int, Field(ge=0, le=SCORE_LIMITS["stat_score"][1])] | None
+    )
     total_score: ScoreText | None
     team_color: WebTeamColor | None = None
     purchase_price: (
@@ -560,8 +566,22 @@ class WebTie(WireModel):
 
 
 class WebDataNotice(WireModel):
+    """일부 카드를 뺀 추천의 안내. 하나 이상 있어야 한다."""
+
     # 가격을 확인하지 못해 뺀 카드 수
-    unpriced_cards: Annotated[int, Field(strict=True, ge=1)]
+    unpriced_cards: Annotated[int, Field(strict=True, ge=1)] | None = None
+    # 상세를 확인하지 못해 뺀 카드 수
+    unchecked_cards: Annotated[int, Field(strict=True, ge=1)] | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent(self, handler):
+        return _without_absent(handler(self), ("unpriced_cards", "unchecked_cards"))
+
+    @model_validator(mode="after")
+    def given(self):
+        if self.unpriced_cards is None and self.unchecked_cards is None:
+            raise ValueError("안내할 카드 수가 없습니다.")
+        return self
 
 
 class WebFinalV2(WebFinal):
@@ -631,6 +651,7 @@ class WebFinalV2(WebFinal):
                                 "team_color_ovr",
                                 "weak_foot",
                                 "owned",
+                                "assumed_trait",
                             }
                         },
                     },

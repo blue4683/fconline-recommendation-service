@@ -385,6 +385,17 @@ def _issue(prefix, issue, kind):
     )
 
 
+def _unchecked_cards(snapshot):
+    """상세를 확인하지 못해 뺀 카드 수."""
+    return len(
+        {
+            row["spid"]
+            for row in snapshot.to_dict()["exclusions"]
+            if row["reason"] == "missing_detail"
+        }
+    )
+
+
 def _final(body, snapshot, *, contract, objective, presented=None):
     """v1은 기존 DTO로, v2는 방식·점수 필드를 더한 DTO로 검증한다."""
     if contract == WEB_CONTRACT:
@@ -394,7 +405,7 @@ def _final(body, snapshot, *, contract, objective, presented=None):
     objective_id = _OBJECTIVE_IDS[type(objective)]
     policy = None
     if objective_id == STAT_SCORE:
-        policy = stat_score_policy()
+        policy = stat_score_policy(objective.body_trait)
     elif objective_id == GK_PRIORITY:
         policy = dict(
             policy_id=objective.policy.policy_id,
@@ -718,8 +729,14 @@ def _project(
     }
     body["versions"] = versions
     # 일부 카드를 뺀 추천에만 알린다. v1 응답에는 싣지 않는다.
-    if unpriced_cards and contract == WEB_CONTRACT_V2 and body["squad"] is not None:
-        body["data_notice"] = dict(unpriced_cards=unpriced_cards)
+    if contract == WEB_CONTRACT_V2 and body["squad"] is not None:
+        notice = dict(
+            unpriced_cards=unpriced_cards,
+            unchecked_cards=0 if snapshot is None else _unchecked_cards(snapshot),
+        )
+        notice = {name: count for name, count in notice.items() if count}
+        if notice:
+            body["data_notice"] = notice
     if body["supported"] is None:
         body["supported"] = SupportedConditions(
             clubs=supported_clubs(fixed_salary_cap),

@@ -120,15 +120,15 @@ def missing_abilities(policy, cards):
     return tuple(name for name in policy.required_stats() if name not in stored)
 
 
-def stat_score_objective(data_mode):
+def stat_score_objective(data_mode, body_trait=False):
     """정책 파일 없이 고정 사양을 쓴다. (목적, 사용 불가 사유)를 반환한다."""
     if data_mode != "observed":
         # 합성 자료는 양발 정보를 만들지 않아 약발 보정을 계산할 수 없다.
         return None, "synthetic_material"
-    return StatScoreObjective(), None
+    return StatScoreObjective(body_trait=body_trait), None
 
 
-def objectives_listing(objective, reason, data_mode=None):
+def objectives_listing(objective, reason, data_mode=None, body_trait=False):
     multi_factor = dict(
         id=GK_PRIORITY,
         available=objective is not None,
@@ -151,7 +151,7 @@ def objectives_listing(objective, reason, data_mode=None):
     stat, stat_reason = (
         (None, ovr_reason)
         if ovr_reason is not None
-        else stat_score_objective(data_mode)
+        else stat_score_objective(data_mode, body_trait)
     )
     return dict(
         schema_version=OBJECTIVES_SCHEMA,
@@ -169,7 +169,7 @@ def objectives_listing(objective, reason, data_mode=None):
                 id=STAT_SCORE,
                 available=stat is not None,
                 reason=stat_reason,
-                policy=None if stat is None else stat_score_policy(),
+                policy=None if stat is None else stat_score_policy(body_trait),
                 parameters=None,
             ),
             # OVR만 쓰므로 자료 모드와 무관하게 서버 준비 실패일 때만 막는다.
@@ -426,7 +426,9 @@ class AgentService:
         )
 
     def objectives(self):
-        return objectives_listing(self.objective, self.objective_reason, self.data_mode)
+        return objectives_listing(
+            self.objective, self.objective_reason, self.data_mode, self.live
+        )
 
     def objective_for(self, name):
         """요청한 방식의 (목적, 사용 불가 사유). OVR은 둘 다 None이다."""
@@ -435,7 +437,8 @@ class AgentService:
         if name == GK_PRIORITY:
             return self.objective, self.objective_reason
         if name == STAT_SCORE:
-            return stat_score_objective(self.data_mode)
+            # 상세를 저장하는 live 자료에서만 신체·특성 점수를 쓴다.
+            return stat_score_objective(self.data_mode, self.live)
         return None, None
 
     def health(self, now, *, schema=HEALTH_SCHEMA_V3):

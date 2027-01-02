@@ -110,6 +110,10 @@ class TeamColorMember(LiveDocument):
     observed_at: AwareDatetime
     source_sha256: Sha256
 
+    @classmethod
+    def from_document(cls, document):
+        return cls.model_validate({k: v for k, v in document.items() if k != "_id"})
+
 
 class PlayerDoc(LiveDocument):
     id: PersonId = Field(alias="_id")

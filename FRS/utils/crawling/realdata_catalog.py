@@ -671,6 +671,54 @@ def bonus_delta(level):
     return BONUSES[level - 1] - BONUSES[4]
 
 
+def graded_records(card, salary):
+    """5강 카드와 급여에서 (5~11강 급여, 6~11강 능력치)를 만든다.
+
+    급여는 강화와 무관하고 능력치와 OVR은 강화 보너스의 차이만큼 오른다.
+    """
+    salaries, reinforcements = [], []
+    for level in SUPPORTED_REINFORCEMENTS:
+        salaries.append(
+            salary
+            if level == 5
+            else CardSalary.model_validate(
+                {
+                    **salary.model_dump(),
+                    "reinforce_level": level,
+                    "version": f"{salary.version}-same-salary-{level}",
+                }
+            )
+        )
+        if level == 5:
+            continue
+        delta = bonus_delta(level)
+        reinforcements.append(
+            ReinforceStats(
+                **card.model_dump(
+                    include={
+                        "batch_id",
+                        "source",
+                        "observed_at",
+                        "delete_after",
+                        "spid",
+                        "status",
+                        "valid_until",
+                    }
+                ),
+                version=f"{card.version}-derived-{level}",
+                reinforce_level=level,
+                baseline_reinforce_level=5,
+                baseline_card_version=card.version,
+                stats_delta={name: delta for name in card.stats},
+                position_ovr={
+                    position: value + delta
+                    for position, value in card.position_ovr.items()
+                },
+            )
+        )
+    return salaries, reinforcements
+
+
 def _identity(row):
     """회차·칸이 달라도 같아야 하는 목록 값."""
     return (
@@ -1350,47 +1398,11 @@ class RealDataRun:
             )
 
     def add_card(self, parsed):
-        card, salary = parsed.card, parsed.salary
+        card = parsed.card
+        salaries, reinforcements = graded_records(card, parsed.salary)
         self.records["player_card"].append(card)
-        for level in SUPPORTED_REINFORCEMENTS:
-            self.records["card_salary"].append(
-                salary
-                if level == 5
-                else CardSalary.model_validate(
-                    {
-                        **salary.model_dump(),
-                        "reinforce_level": level,
-                        "version": f"{salary.version}-same-salary-{level}",
-                    }
-                )
-            )
-            if level == 5:
-                continue
-            delta = bonus_delta(level)
-            self.records["reinforce_stats"].append(
-                ReinforceStats(
-                    **card.model_dump(
-                        include={
-                            "batch_id",
-                            "source",
-                            "observed_at",
-                            "delete_after",
-                            "spid",
-                            "status",
-                            "valid_until",
-                        }
-                    ),
-                    version=f"{card.version}-derived-{level}",
-                    reinforce_level=level,
-                    baseline_reinforce_level=5,
-                    baseline_card_version=card.version,
-                    stats_delta={name: delta for name in card.stats},
-                    position_ovr={
-                        position: value + delta
-                        for position, value in card.position_ovr.items()
-                    },
-                )
-            )
+        self.records["card_salary"].extend(salaries)
+        self.records["reinforce_stats"].extend(reinforcements)
 
     def catalog_salaries(self):
         """목록의 5강 급여를 관측 그대로 남긴다. 합칠 때 기존 배치 급여와 대조한다."""

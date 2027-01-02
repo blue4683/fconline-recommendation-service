@@ -24,6 +24,8 @@ from FRS.api.agent_projection import (
     projection_spec,
 )
 
+pytestmark = pytest.mark.windows
+
 
 @pytest.fixture(scope="module")
 def material():

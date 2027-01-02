@@ -31,6 +31,8 @@ from FRS.core.squad_recommend.solver import (
 )
 from FRS.schema.abilities import STAT_NAMES
 
+pytestmark = pytest.mark.windows
+
 EXAMPLE = (
     Path(__file__).resolve().parents[1] / "docs/examples/multi-factor-core-policy.json"
 )
@@ -391,7 +393,13 @@ def lexicographic(snap):
     return best_outfield, best_keeper, outfield, best_score, best_price
 
 
-@pytest.mark.parametrize("seed", range(12))
+@pytest.mark.parametrize(
+    "seed",
+    [
+        *range(3),
+        *(pytest.param(seed, marks=pytest.mark.full) for seed in range(3, 12)),
+    ],
+)
 def test_small_random_problems_match_exhaustive_lexicographic_optimum(seed):
     rng = random.Random(seed)
     data = base()

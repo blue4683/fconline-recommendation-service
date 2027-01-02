@@ -14,6 +14,8 @@ from FRS.agent.real_material import ObservedMaterial, RealMaterialError
 from FRS.utils.db.client import DatabaseConfig
 from FRS.utils.db.load_observed import LOAD_LOG, load_observed_run
 
+pytestmark = pytest.mark.windows
+
 
 class Cursor:
     def __init__(self, rows):

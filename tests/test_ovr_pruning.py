@@ -74,12 +74,12 @@ def exhaustive(snap):
     [
         (1, 160, 60),
         (2, 130, 100),
-        (3, 1000, 55),
-        (4, 125, 52),
-        (5, 110, 100),
-        (6, 90, 100),
-        (7, 1000, 100),
-        (8, 1000, 40),
+        pytest.param(3, 1000, 55, marks=pytest.mark.full),
+        pytest.param(4, 125, 52, marks=pytest.mark.full),
+        pytest.param(5, 110, 100, marks=pytest.mark.full),
+        pytest.param(6, 90, 100, marks=pytest.mark.full),
+        pytest.param(7, 1000, 100, marks=pytest.mark.full),
+        pytest.param(8, 1000, 40, marks=pytest.mark.full),
     ],
 )
 def test_pruned_solver_matches_exhaustive_search_when_many_candidates_drop(

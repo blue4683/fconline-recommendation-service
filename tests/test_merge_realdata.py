@@ -30,6 +30,8 @@ from FRS.utils.crawling.realdata_catalog import (
     RealDataRun,
 )
 
+pytestmark = pytest.mark.windows
+
 FIRST, SECOND = "real-data-synthetic-a", "real-data-synthetic-b"
 MERGED = "real-data-synthetic-merged"
 

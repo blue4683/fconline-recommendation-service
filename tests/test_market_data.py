@@ -15,6 +15,8 @@ from FRS.schema.models import CardPrice, CardSalary, TeamColor
 from FRS.utils.crawling.ability_parser import ParseError
 from FRS.utils.crawling.price_parser import parse_price
 
+pytestmark = pytest.mark.windows
+
 
 def price_html(value):
     return f'<div class="txt"><span>현재가</span><strong alt="{value}" title="{value}">가상 표시</strong></div>'

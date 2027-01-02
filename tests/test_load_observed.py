@@ -17,6 +17,8 @@ from FRS.utils.db.load_observed import (
     main,
 )
 
+pytestmark = pytest.mark.windows
+
 
 def _matches(document, selector):
     return all(

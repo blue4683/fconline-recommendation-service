@@ -15,6 +15,8 @@ from FRS.evaluation import model
 from FRS.evaluation.corpus import load_cases
 from FRS.evaluation.offline import OracleSelector
 
+pytestmark = [pytest.mark.full, pytest.mark.windows]
+
 
 @pytest.fixture(scope="module", autouse=True)
 def no_network():

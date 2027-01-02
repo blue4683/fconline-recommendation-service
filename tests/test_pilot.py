@@ -21,6 +21,8 @@ from FRS.utils.crawling.pilot import (
 )
 from FRS.utils.crawling.verify_pilot import VerificationError, displayed_stats, verify
 
+pytestmark = pytest.mark.windows
+
 http = importlib.import_module("FRS.utils.crawling.get_response")
 
 
@@ -100,6 +102,7 @@ def test_stratification_requires_position_coverage():
         stratified_ids(cards)
 
 
+@pytest.mark.full
 def test_full_offline_pilot_records_seven_levels_and_separate_colors(
     pilot, monkeypatch
 ):

@@ -125,7 +125,13 @@ def outcome(snap):
     )
 
 
-@pytest.mark.parametrize("seed", range(20))
+@pytest.mark.parametrize(
+    "seed",
+    [
+        *range(4),
+        *(pytest.param(seed, marks=pytest.mark.full) for seed in range(4, 20)),
+    ],
+)
 def test_pruned_and_full_candidates_reach_the_same_result(seed):
     data, caps = random_case(seed)
     full, pruned = unpruned(data, **caps), scored(data, **caps)
@@ -136,6 +142,7 @@ def test_pruned_and_full_candidates_reach_the_same_result(seed):
     )
 
 
+@pytest.mark.full
 def test_random_cases_cover_removal_optimal_and_infeasible():
     statuses, removed = set(), 0
     for seed in range(20):

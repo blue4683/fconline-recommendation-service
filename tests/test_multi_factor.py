@@ -20,6 +20,8 @@ from FRS.core.squad_recommend.performance import PerformanceQuery, score_perform
 from FRS.schema.abilities import STAT_NAMES
 from FRS.schema.scope import FORMATION_SLOTS
 
+pytestmark = pytest.mark.windows
+
 EXAMPLE = (
     Path(__file__).resolve().parents[1] / "docs/examples/multi-factor-core-policy.json"
 )

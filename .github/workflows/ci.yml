@@ -2,42 +2,70 @@ name: Python 검증
 
 on:
   pull_request:
-    branches: [develop, master, feat/real-data]
+    branches: [develop, master]
   push:
-    branches: [develop, master, feat/real-data]
+    branches: [develop]
+  schedule:
+    - cron: "0 18 * * *" # 매일 03:00 KST, develop 전체 검증
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  # 같은 PR에 새 커밋이 오면 이전 실행을 멈춘다. push·정기 실행은 멈추지 않는다.
+  group: python-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # 정기 실행은 기본 브랜치(master)의 설정으로 돌지만 develop을 검증한다.
+  TARGET_REF: ${{ github.event_name == 'schedule' && 'develop' || '' }}
+
 jobs:
-  quality:
+  scope:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.scope.outputs.python }}
+      full: ${{ steps.scope.outputs.full }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.11.15"
-          cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
-      - name: 의존성 설치
+          ref: ${{ env.TARGET_REF }}
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: 린트·포맷 검사
         run: |
-          python -m pip install pip==26.2.1
-          python -m pip install -r requirements-dev.txt
-          python -m pip check
-      - name: 단위 테스트
-        run: python -m pytest
-      - name: 린트 검사
-        run: python -m ruff check .
-      - name: 포맷 검사
-        run: python -m ruff format --check .
-      - name: 환경 실행 확인
-        run: python -m FRS --check-environment
+          ruff=$(grep '^ruff==' requirements-dev.txt)
+          uvx --from "$ruff" ruff check .
+          uvx --from "$ruff" ruff format --check .
+      - name: 검증 범위 결정
+        id: scope
+        env:
+          ALWAYS_FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.base_ref == 'master' }}
+        run: |
+          if [ "$ALWAYS_FULL" = true ]; then
+            printf 'python=true\nfull=true\n' | tee -a "$GITHUB_OUTPUT"
+          else
+            .github/scripts/python_scope.sh HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
+          fi
 
-  quality-windows:
-    runs-on: windows-latest
+  quality:
+    needs: scope
+    if: needs.scope.outputs.python == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            venv_bin: .venv/bin
+            pr_tests: not full
+          - os: windows-latest
+            venv_bin: .venv/Scripts
+            pr_tests: windows and not full
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
       run:
@@ -45,24 +73,40 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # setup-python에는 Windows용 3.11.15가 없어 uv로 설치한다.
+        with:
+          ref: ${{ env.TARGET_REF }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: Python 설치
-        run: |
-          uv python install 3.11.15
-          uv venv --python 3.11.15 --seed .venv
-          cygpath -w "$PWD/.venv/Scripts" >> "$GITHUB_PATH"
+        with:
+          enable-cache: true
+          cache-dependency-glob: requirements*.txt
       - name: 의존성 설치
         run: |
-          python --version
-          python -m pip install pip==26.2.1
-          python -m pip install -r requirements-dev.txt
-          python -m pip check
+          uv venv --python 3.11.15 .venv
+          uv pip install -r requirements-dev.txt
+          uv pip check
       - name: 단위 테스트
-        run: python -m pytest
-      - name: 린트 검사
-        run: python -m ruff check .
-      - name: 포맷 검사
-        run: python -m ruff format --check .
+        env:
+          TESTS: ${{ needs.scope.outputs.full == 'true' && 'full or not full' || github.event_name == 'pull_request' && matrix.pr_tests || 'not full' }}
+        run: ${{ matrix.venv_bin }}/python -m pytest -m "$TESTS"
       - name: 환경 실행 확인
-        run: python -m FRS --check-environment
+        run: ${{ matrix.venv_bin }}/python -m FRS --check-environment
+
+  python-gate:
+    # 병합 판단은 이 결과 하나로 한다. 건너뛴 검증은 scope가 허용한 경우에만 통과다.
+    needs: [scope, quality]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          SCOPE: ${{ needs.scope.result }}
+          PYTHON: ${{ needs.scope.outputs.python }}
+          QUALITY: ${{ needs.quality.result }}
+        run: |
+          echo "scope=$SCOPE python=$PYTHON quality=$QUALITY"
+          [ "$SCOPE" = success ]
+          if [ "$PYTHON" = false ]; then
+            [ "$QUALITY" = skipped ]
+          else
+            [ "$QUALITY" = success ]
+          fi

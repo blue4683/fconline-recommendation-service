@@ -117,6 +117,7 @@ def run(root, server, cards, **options):
     )
 
 
+@pytest.mark.full
 def test_birth_year_and_height_reach_every_card_and_verify(tmp_path):
     cards = live_cards()
     raw, processed, report = run(tmp_path, DetailServer(cards), cards, list_stats=True)

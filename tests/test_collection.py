@@ -18,6 +18,8 @@ from FRS.utils.crawling.pilot import PilotStopped
 from FRS.utils.crawling.verify_collection import verify
 from FRS.utils.crawling.verify_pilot import VerificationError
 
+pytestmark = pytest.mark.windows
+
 http = importlib.import_module("FRS.utils.crawling.get_response")
 
 

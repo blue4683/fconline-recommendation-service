@@ -27,6 +27,8 @@ from FRS.evaluation.preference_prep import (
     select_pairs,
 )
 
+pytestmark = [pytest.mark.full, pytest.mark.windows]
+
 FAMILIES = dict(
     st="ST", wide="LW", cam="CAM", cm="CM", cdm="CDM", cb="CB", fb="LB", gk="GK"
 )

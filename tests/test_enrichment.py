@@ -19,6 +19,8 @@ from FRS.utils.crawling.enrich_cards import (
 )
 from FRS.utils.crawling.pilot import PilotStopped
 
+pytestmark = pytest.mark.windows
+
 http = importlib.import_module("FRS.utils.crawling.get_response")
 
 

@@ -9,6 +9,7 @@
 ### 기준·범위
 
 - [기준 설계도(§5 결정, §11 검증 로그)](FRS_2.0_설계도.md)
+- [DB 우선 추천·자동 크롤링 작업 지시서(2027-01-02, 구현 중)](db-first-recommendation.md)
 - [MVP 범위](mvp-scope.md)
 - [Git 운영 정책](git-workflow-policy.md)
 - [웹·통합 담당 공용 기록](agent-collaboration.md)

@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from langsmith.run_helpers import get_tracing_context
 
 from FRS.agent.ollama_transport import ChatSample
+from FRS.api.agent_events import REQUEST_DEADLINE_SECONDS
 from FRS.knowledge.api import create_knowledge_app
 from FRS.knowledge.retrieval import load_index
 from FRS.knowledge.service import KnowledgeService, OllamaAnswerGenerator
@@ -181,23 +182,25 @@ def test_busy_has_no_queue_and_slot_releases_after_worker_finishes():
     assert gen.calls == 2
 
 
-def test_deadline_keeps_slot_until_inflight_model_finishes(monkeypatch):
-    import FRS.knowledge.api as api
-
-    monkeypatch.setattr(api, "REQUEST_DEADLINE_SECONDS", 0.1)
+def test_deadline_keeps_slot_until_inflight_model_finishes():
     release, finished = threading.Event(), threading.Event()
+    # 실제 시간으로 마감을 줄이면 느린 러너에서는 모델에 들어가기 전에 중단되어
+    # 칸이 풀린다. 시계는 모델 호출이 시작된 뒤에만 마감을 넘긴다.
+    now = [0.0]
 
     class Blocking(Generator):
         def generate(self, *args):
             try:
-                assert release.wait(3)
+                now[0] += REQUEST_DEADLINE_SECONDS + 1
+                assert release.wait(10)
                 return super().generate(*args)
             finally:
                 finished.set()
 
     with TestClient(
         create_knowledge_app(
-            service_factory=lambda: KnowledgeService(load_index(), Blocking())
+            service_factory=lambda: KnowledgeService(load_index(), Blocking()),
+            monotonic=lambda: now[0],
         )
     ) as client:
         try:

@@ -4,6 +4,7 @@ import type { ObjectiveOption, ObjectiveReason } from '../contracts/agentObjecti
 import type { ObjectiveId } from '../contracts/webAgentV2';
 import type { ObjectivesCheck } from '../services/objectives';
 import { OBJECTIVE_COPY } from '../utils/objective';
+import ActivitySpinner from './ActivitySpinner.vue';
 
 const props = defineProps<{
   check: ObjectivesCheck | null;
@@ -47,7 +48,10 @@ function choose(id: ObjectiveId): void {
 <template>
   <fieldset class="objective" :disabled="disabled" data-testid="objective-picker">
     <legend class="visually-hidden">추천 방식</legend>
-    <p v-if="status" class="status" data-testid="objective-status">{{ status }}</p>
+    <p v-if="status" class="status" data-testid="objective-status">
+      <ActivitySpinner v-if="checking || check === null" :size="13" />
+      <span>{{ status }}</span>
+    </p>
 
     <div v-if="options.length" class="bar">
       <span class="bar-label">추천 방식</span>
@@ -97,7 +101,7 @@ function choose(id: ObjectiveId): void {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 0.375rem;
+  gap: 0.4375rem;
   font-size: 0.8125rem;
   min-width: 0;
 }
@@ -110,8 +114,9 @@ function choose(id: ObjectiveId): void {
 }
 
 .bar-label {
-  font-weight: 700;
-  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-muted);
 }
 
 .seg-group {
@@ -119,47 +124,45 @@ function choose(id: ObjectiveId): void {
   flex-wrap: wrap;
   padding: 3px;
   gap: 2px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-canvas);
+  border-radius: 11px;
+  background: var(--seg-bg);
 }
 
 .seg-option {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  padding: 0.25rem 0.625rem;
-  min-height: 1.875rem;
+  padding: 0.3125rem 0.75rem;
+  min-height: 2rem;
   border-radius: var(--radius-sm);
   color: var(--ink-secondary);
   cursor: pointer;
-  font-weight: 600;
-  transition: background-color 140ms ease, color 140ms ease;
+  font-weight: 500;
+  transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
 }
 
 .seg-option:hover:not(.off) {
   color: var(--ink-primary);
-  background: var(--bg-elevated);
 }
 
 .seg-option.active {
-  background: var(--bg-hover);
-  color: var(--status-verified);
-  border: 1px solid rgba(52, 211, 153, 0.35);
+  background: var(--seg-thumb);
+  color: var(--ink-primary);
+  font-weight: 600;
+  box-shadow: var(--seg-shadow);
 }
 
 .seg-option.off {
   color: var(--ink-muted);
   cursor: not-allowed;
-  opacity: 0.65;
+  opacity: 0.55;
 }
 
 .badge {
-  border: 1px solid rgba(251, 191, 36, 0.45);
   background: var(--status-warn-bg);
   color: var(--status-warn);
-  border-radius: var(--radius-sm);
-  padding: 0 0.25rem;
+  border-radius: 6px;
+  padding: 0.0625rem 0.3125rem;
   font-size: 0.6875rem;
   font-weight: 700;
 }
@@ -182,6 +185,9 @@ function choose(id: ObjectiveId): void {
 }
 
 .status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
   color: var(--ink-secondary);
 }
 </style>

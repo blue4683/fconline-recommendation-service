@@ -5,6 +5,7 @@ import { paidPrice, type FinalResultV2 } from '../contracts/webAgentV2';
 import type { Outcome } from '../services/agentSession';
 import { groupDigits, koreanUnits } from '../utils/format';
 import { compareStretch } from '../utils/stretch';
+import ActivitySpinner from './ActivitySpinner.vue';
 
 const props = defineProps<{
   base: FinalResultV2;
@@ -71,8 +72,16 @@ const view = computed(() => {
 </script>
 
 <template>
-  <section class="stretch" data-testid="stretch" aria-label="예산 10% 확장">
-    <p v-if="running" role="status" data-testid="stretch-running">예산의 110%까지 다시 찾고 있습니다.</p>
+  <section class="stretch" :class="{ busy: running }" data-testid="stretch" aria-label="예산 10% 확장">
+    <div v-if="running" class="stretch-running-wrap">
+      <p class="running-row" role="status" data-testid="stretch-running">
+        <ActivitySpinner :size="15" class="stretch-spinner" />
+        <span>예산의 110%까지 다시 찾고 있습니다.</span>
+      </p>
+      <div class="apple-progress-track" aria-hidden="true">
+        <div class="apple-progress-indeterminate" />
+      </div>
+    </div>
     <template v-else-if="result === null">
       <p v-if="failure" class="warn" data-testid="stretch-failure">확장 결과를 받지 못했습니다. {{ failure }}</p>
       <button type="button" data-testid="stretch-ask" @click="emit('ask')">예산 10%까지 넘겨 보기</button>
@@ -119,12 +128,34 @@ const view = computed(() => {
 .stretch {
   display: grid;
   gap: 0.5rem;
-  padding: 0.75rem 1rem;
+  padding: 0.875rem 1.125rem;
   background: var(--bg-shell);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
   font-size: 0.8125rem;
   color: var(--ink-primary);
+}
+
+.stretch.busy {
+  border-color: var(--accent-emerald-ring);
+  background: var(--accent-emerald-dim);
+}
+
+.stretch-running-wrap {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.running-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+
+.stretch-spinner {
+  color: var(--accent-emerald);
 }
 
 .stretch p {
@@ -133,14 +164,20 @@ const view = computed(() => {
 
 .stretch button {
   justify-self: start;
-  min-height: 2.5rem;
-  padding: 0 1rem;
+  min-height: 2.375rem;
+  padding: 0 1.125rem;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-pill);
   background: var(--bg-elevated);
   color: var(--ink-primary);
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.stretch button:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 
 .headline {
@@ -161,9 +198,8 @@ const view = computed(() => {
 .tag {
   display: inline-block;
   margin-left: 0.375rem;
-  padding: 0 0.375rem;
-  border: 1px solid rgba(251, 191, 36, 0.35);
-  border-radius: var(--radius-sm);
+  padding: 0.0625rem 0.4375rem;
+  border-radius: var(--radius-pill);
   background: var(--status-warn-bg);
   color: var(--status-warn);
   font-size: 0.75rem;
@@ -180,7 +216,7 @@ const view = computed(() => {
   display: grid;
   grid-template-columns: 3rem minmax(0, 1fr) auto;
   gap: 0.5rem;
-  padding: 0.3125rem 0;
+  padding: 0.375rem 0;
   border-top: 1px solid var(--border-subtle);
   overflow-wrap: anywhere;
 }

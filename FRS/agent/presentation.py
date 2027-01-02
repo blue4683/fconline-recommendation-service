@@ -24,6 +24,7 @@ from FRS.core.squad_recommend.solver import EngineResult
 from FRS.core.squad_recommend.stat_score import (
     STAT_SCORE,
     StatScoreObjective,
+    assumed_trait,
     stat_score_spec,
 )
 from FRS.core.squad_recommend.validator import (
@@ -120,6 +121,25 @@ def missing_data_presentation_spec():
     }
 
 
+# 상세를 확인하지 못한 카드를 빼고는 해를 확정하지 못한 경우다.
+_MISSING_DETAIL = (
+    "상세를 확인하지 못한 카드를 빼면 조건을 만족하는 11명을 확인하지 못했습니다."
+)
+
+
+def missing_detail_presentation_spec():
+    spec = dict(
+        base=presentation_spec()["presentation_version"],
+        condition="score_objective_unknown_after_skipping_cards_without_detail",
+        status="unchanged",
+        message=_MISSING_DETAIL,
+    )
+    return {
+        **spec,
+        "presentation_version": hashlib.sha256(_canonical(spec)).hexdigest(),
+    }
+
+
 def player_presentation_spec():
     spec = dict(
         base=presentation_spec()["presentation_version"],
@@ -133,9 +153,9 @@ def player_presentation_spec():
     }
 
 
-def stat_score_policy():
+def stat_score_policy(body_trait=False):
     """응답에 싣는 능력치 점수 정책 출처. 버전은 엔진 사양의 objective_version이다."""
-    spec = stat_score_spec()
+    spec = stat_score_spec(body_trait)
     return dict(
         policy_id=STAT_POLICY_ID,
         version=spec["objective_version"],
@@ -327,6 +347,20 @@ def _squad_payload(report, formation, prepared, *, rules, scored):
         for row in squad["rows"]:
             row["weak_foot"] = feet[(row["slot"], int(row["spid"]))]
     if scored:
+        # 신체·특성 점수를 쓴 결과에는 8강에서 고른 것으로 계산한 특성을 알린다.
+        if getattr(prepared.objective, "body_trait", False):
+            cards = {
+                (c.slot, c.spid): c.observations.player_card
+                for c in prepared.candidates
+            }
+            for row in squad["rows"]:
+                name = assumed_trait(
+                    cards[(row["slot"], int(row["spid"]))],
+                    row["slot"],
+                    row["reinforce_level"],
+                )
+                if name is not None:
+                    row["assumed_trait"] = name
         for row in squad["rows"]:
             row["score"] = score_text(row["score_units"])
         squad.update(
@@ -475,6 +509,7 @@ def present_agent_result(
     player = {}
     adjusted = False
     missing_data = False
+    missing_detail = False
     team_color = False
     diagnosis = None
     tie = None
@@ -532,6 +567,8 @@ def present_agent_result(
             answer += _PRICE_INCOMPLETE
         if missing_data and status == "infeasible":
             answer = _MISSING_DATA
+        if missing_detail and status == "unknown":
+            answer = _MISSING_DETAIL
         if budget_stretch is not None and status == "infeasible":
             answer += _STRETCH_INFEASIBLE
         if status in ("optimal", "feasible"):
@@ -691,6 +728,14 @@ def present_agent_result(
             "valid_until": contents["metadata"]["valid_until"],
         }
         counts = Counter(candidate.slot for candidate in prepared.candidates)
+        if stat_mode and engine.status == "unknown":
+            missing_detail = any(
+                row["reason"] == "missing_detail" for row in contents["exclusions"]
+            )
+            if missing_detail:
+                payload["presentation_version"] = missing_detail_presentation_spec()[
+                    "presentation_version"
+                ]
         if (multi_factor or stat_mode) and engine.status == "infeasible":
             empty = {s for s in FORMATION_SLOTS[query["formation"]] if not counts[s]}
             missing_data = any(

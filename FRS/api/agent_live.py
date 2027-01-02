@@ -129,6 +129,36 @@ class LiveRuntime:
             keys.append(need.key)
         return tuple(keys)
 
+    @property
+    def detail_limit(self):
+        return 0 if self.crawler is None else self.crawler.settings.detail_limit
+
+    def submit_details(self, spids):
+        """뽑힌 선수의 상세 작업 키들."""
+        keys = []
+        for spid in spids:
+            key = f"detail:{spid}"
+            self.crawler.submit(key, reason="missing")
+            keys.append(key)
+        return tuple(keys)
+
+    def unfetched_details(self, keys):
+        """상세를 받지 못한 카드 번호. 실패했거나 아직 끝나지 않은 작업이다."""
+        return frozenset(
+            int(key.partition(":")[2])
+            for key in keys
+            if self.crawler.store.job(key)["state"] != states.DONE
+        )
+
+    def detail_progress(self, keys):
+        """(끝난 카드 수, 받을 카드 수, 모두 끝났는가)."""
+        states_now = [self.crawler.store.job(key)["state"] for key in keys]
+        done = sum(state not in states.ACTIVE for state in states_now)
+        finished = done == len(keys)
+        if not finished and self.blocked_reason() is not None:
+            finished = states.RUNNING not in states_now
+        return done, len(keys), finished
+
     def progress(self, keys):
         """(끝난 요청 수, 예상 요청 수, 모두 끝났는가)."""
         jobs = [self.crawler.store.job(key) for key in keys]

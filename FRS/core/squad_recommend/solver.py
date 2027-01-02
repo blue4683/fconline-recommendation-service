@@ -39,6 +39,8 @@ from FRS.core.squad_recommend.stat_score import (
     GK_CONCESSION_UNITS,
     STAT_SCORE,
     Contender,
+    DetailNeeded,
+    detail_pending,
     undominated,
 )
 from FRS.core.squad_recommend.validator import (
@@ -768,6 +770,20 @@ def _solve_stat_score(snapshot, prepared, *, config, clock):
     focus = _focus(prepared.query)
     targets = GROUP_SLOTS[focus.group] if focus else ()
     attack = [c.score_units if c.slot in targets else 0 for c in candidates]
+    body_trait = getattr(prepared.objective, "body_trait", False)
+    pending = [
+        body_trait and detail_pending(c.observations.player_card) for c in candidates
+    ]
+
+    def require_detail(values, *, keeper=True):
+        """고른 카드의 상세가 없으면 받아야 그 점수를 확정할 수 있다."""
+        wanted = [
+            c.spid
+            for c, x, waiting in zip(candidates, values, pending, strict=True)
+            if x and waiting and (keeper or c.slot != GK_SLOT)
+        ]
+        if wanted:
+            raise DetailNeeded(wanted)
 
     def total(weights, values):
         return sum(w * x for w, x in zip(weights, values, strict=True))
@@ -807,7 +823,10 @@ def _solve_stat_score(snapshot, prepared, *, config, clock):
                 status = "internal_error"
             return finish(status, raw=name)
         if raw != cp_model.OPTIMAL:
+            require_detail(chosen)
             return finish("feasible", chosen=chosen, raw=name, price_status="not_run")
+        # 필드 최댓값은 뽑힌 필드 선수의 상세가 있어야 확정된다. GK는 아직 고르지 않았다.
+        require_detail(chosen, keeper=False)
 
         def improve(bounds, major, scale, chosen):
             """하한 제약 안에서 'scale×major + 필드'를 높이고 증명 여부를 돌려준다."""
@@ -838,9 +857,11 @@ def _solve_stat_score(snapshot, prepared, *, config, clock):
                 [(outfield, floor)], attack, ATTACK_CONCESSION_UNITS + 1, chosen
             )
             if not proven:
+                require_detail(chosen)
                 return finish(
                     "feasible", chosen=chosen, raw=name, price_status="not_run"
                 )
+            require_detail(chosen, keeper=False)
             kept = [(attack, total(attack, chosen))]
 
         # 필드를 GK_CONCESSION_UNITS까지 양보해 GK를 최대화하고, 같은 GK면 필드를
@@ -849,6 +870,7 @@ def _solve_stat_score(snapshot, prepared, *, config, clock):
         proven, chosen = improve(
             [(outfield, floor), *kept], goalkeeper, GK_CONCESSION_UNITS + 1, chosen
         )
+        require_detail(chosen)
         if not proven:
             return finish("feasible", chosen=chosen, raw=name, price_status="not_run")
 
@@ -862,6 +884,10 @@ def _solve_stat_score(snapshot, prepared, *, config, clock):
             model.add(
                 sum(w * x for w, x in zip(fixed, variables, strict=True)) >= floor
             )
+        # 상세가 없는 카드는 점수가 확정되지 않아 동점인지 알 수 없다.
+        for variable, waiting in zip(variables, pending, strict=True):
+            if waiting:
+                model.add(variable == 0)
         chosen, price_status = _maximize_price(
             model,
             variables,
@@ -1294,6 +1320,16 @@ def _solve_team_color(snapshot, prepared, *, config, clock, concession):
     return finish(status, chosen=chosen, raw=status.upper(), **top)
 
 
+def _without_unchecked(snapshot, result):
+    """상세를 확인하지 못한 카드를 뺀 결과는 전체 카드의 최적이나 해 없음이 아니다."""
+    status = {"optimal": "feasible", "infeasible": "unknown"}.get(result.status)
+    if status is None or not any(
+        row["reason"] == "missing_detail" for row in snapshot.to_dict()["exclusions"]
+    ):
+        return result
+    return result.model_copy(update={"status": status})
+
+
 def solve_squad(
     snapshot: RequestSnapshot,
     *,
@@ -1315,7 +1351,7 @@ def solve_squad(
         return invalid.model_copy(update={"config": config})
     missing = tuple(slot for slot, count in _coverage(prepared) if count == 0)
     if missing:
-        return _finish(
+        result = _finish(
             snapshot,
             prepared,
             config=config,
@@ -1324,6 +1360,7 @@ def solve_squad(
             clock=clock,
             reasons=tuple(f"empty_slot:{slot}" for slot in missing),
         )
+        return _without_unchecked(snapshot, result)
     named = _label(prepared.objective).get("objective")
     stretch = prepared.query.budget_stretch is not None
     if prepared.team_color:
@@ -1344,7 +1381,8 @@ def solve_squad(
         return _solve_ovr_value(snapshot, prepared, config=config, clock=clock)
     if named == STAT_SCORE:
         # 점수 목적은 스냅샷에서 이미 축소했다.
-        return _solve_stat_score(snapshot, prepared, config=config, clock=clock)
+        result = _solve_stat_score(snapshot, prepared, config=config, clock=clock)
+        return _without_unchecked(snapshot, result)
     if prepared.objective is not None:
         return _solve_gk_priority(snapshot, prepared, config=config, clock=clock)
     searched = _without_dominated(prepared)
